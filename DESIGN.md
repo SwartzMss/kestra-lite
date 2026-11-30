@@ -10,7 +10,7 @@
 | [Executor 与 Worker](https://kestra.io/docs/architecture/server-components/executor) | Web 接收操作，worker 跑外部任务。SQLite 事务串行化状态修改，单 worker 领取任务。 |
 | [流程修订](https://kestra.io/docs/concepts/revision) | 每个运行保存流程版本及源码提交。MVP 只有一份代码定义。 |
 | [人工审批](https://kestra.io/docs/use-cases/approval-processes) | 草稿落库后运行进入待审。人审绑定草稿版本，退回时把新任务和审查决定一起提交。 |
-| [执行拓扑](https://kestra.io/docs/ui/executions) | 固定步骤条和尝试记录，点开查看对应日志、Wiki 引用和草稿差异。 |
+| [执行界面](https://kestra.io/docs/ui/executions) | 深色执行列表、运行摘要、可点击的拓扑，以及执行记录、日志、输入 / 输出和审查标签。列表总览、节点状态和输出均来自实际运行。 |
 
 ## 运行和恢复
 

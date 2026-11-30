@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -22,6 +23,10 @@ WIKI_API = os.environ.get("KESTRA_LITE_WIKI_API")
 STATUS = {
     "queued": "排队中", "running": "运行中", "succeeded": "已完成",
     "failed": "失败", "awaiting_review": "待审查", "waiting": "等待审查", "approved": "已批准",
+}
+RUN_STATES = ("queued", "running", "awaiting_review", "approved", "failed")
+TABS = {
+    "overview": "概览", "tasks": "执行记录", "logs": "日志", "outputs": "输入 / 输出", "review": "审查",
 }
 
 
@@ -48,11 +53,34 @@ def redirect(run_id):
 
 
 @app.get("/")
-def index(request: Request):
+def index(request: Request, q: str = "", status: str = "", launch: bool = False):
+    q = q.strip()[:160]
+    status = status if status in RUN_STATES else ""
+    days = [(datetime.now(timezone.utc).date() - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
     with store.connection() as db:
-        runs = db.execute("SELECT * FROM runs ORDER BY id DESC").fetchall()
+        runs = db.execute(
+            """SELECT * FROM runs WHERE (? = '' OR status = ?)
+               AND (? = '' OR instr(lower(topic), lower(?)) OR CAST(id AS TEXT) = ?)
+               ORDER BY id DESC""",
+            (status, status, q, q, q.removeprefix("#")),
+        ).fetchall()
+        activity = db.execute(
+            """SELECT date(created_at) AS day, status, count(*) AS total FROM runs
+               WHERE created_at >= ? GROUP BY day, status""",
+            (days[0],),
+        ).fetchall()
+    by_day = {day: {key: 0 for key in RUN_STATES} for day in days}
+    for item in activity:
+        if item["day"] in by_day:
+            by_day[item["day"]][item["status"]] = item["total"]
+    peak = max(1, *(sum(counts.values()) for counts in by_day.values()))
     return templates.TemplateResponse(
-        request=request, name="index.html", context={"runs": runs, "real_enabled": bool(REPOSITORY and WIKI_API)}
+        request=request, name="index.html", context={
+            "runs": runs, "real_enabled": bool(REPOSITORY and WIKI_API),
+            "q": q, "status": status, "run_states": RUN_STATES, "launch": launch,
+            "activity": by_day, "peak": peak,
+            "recent_total": sum(sum(counts.values()) for counts in by_day.values()),
+        }
     )
 
 
@@ -82,7 +110,8 @@ def tail_log(step_id):
 
 
 @app.get("/runs/{run_id}")
-def detail(request: Request, run_id: int, step: int | None = None, version: int | None = None):
+def detail(request: Request, run_id: int, step: int | None = None, version: int | None = None, tab: str = "overview"):
+    tab = tab if tab in TABS else "overview"
     with store.connection() as db:
         db.execute("BEGIN")
         run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
@@ -91,7 +120,8 @@ def detail(request: Request, run_id: int, step: int | None = None, version: int 
         steps = db.execute("SELECT * FROM steps WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
         drafts = db.execute("SELECT * FROM drafts WHERE run_id = ? ORDER BY version", (run_id,)).fetchall()
         reviews = db.execute("SELECT * FROM reviews WHERE run_id = ? ORDER BY version", (run_id,)).fetchall()
-    selected = next((item for item in steps if item["id"] == step), steps[-1])
+    default_step = next((item for item in reversed(steps) if item["kind"] != "review"), steps[-1]) if tab == "logs" else steps[-1]
+    selected = next((item for item in steps if item["id"] == step), default_step)
     latest_steps = {item["kind"]: item for item in steps}
     if latest_steps.get("generate") and latest_steps.get("review"):
         if latest_steps["review"]["draft_version"] < latest_steps["generate"]["draft_version"]:
@@ -108,6 +138,7 @@ def detail(request: Request, run_id: int, step: int | None = None, version: int 
         "run": run, "steps": steps, "latest_steps": latest_steps, "active": selected, "draft": draft,
         "sources": json.loads(run["sources"]) if run["sources"] else [],
         "drafts": drafts, "reviews": reviews, "diff": diff, "log": tail_log(selected["id"]),
+        "tab": tab, "tabs": TABS, "step_selected": step is not None,
     })
 
 

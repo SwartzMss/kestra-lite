@@ -1,87 +1,118 @@
 {% extends "base.html" %}
 {% block title %}{{ run.topic }} · Kestra Lite{% endblock %}
+{% block actions %}
+{% if run.approved_version %}<a class="button primary" href="/runs/{{ run.id }}/approved.md">{{ icon('download') }} 下载批准版 v{{ run.approved_version }}</a>
+{% elif run.status == 'awaiting_review' %}<a class="button primary" href="?tab=review">{{ icon('review') }} 审查 v{{ run.version }}</a>
+{% else %}<a class="button ghost" href="?tab={{ tab }}">{{ icon('refresh') }} 刷新</a>{% endif %}
+{% endblock %}
 {% block content %}
-<nav aria-label="当前位置"><a href="/">← 运行记录</a></nav>
-<div class="heading">
-  <h1>{{ run.topic }}</h1><span class="status {{ run.status }}">{{ statuses[run.status] }}</span>
-</div>
-<p class="subtle meta">#{{ run.id }} · {{ run.flow_version }} · {{ '样例' if run.mode == 'demo' else 'TRAE' }}
-  {% if run.commit_sha %} · 代码版本 <code>{{ run.commit_sha }}</code>{% endif %}</p>
-<section class="panel" aria-labelledby="flow">
-  <div class="section-head"><h2 id="flow">执行步骤</h2>
-    {% if run.status in ('queued', 'running') %}<a href="/runs/{{ run.id }}">刷新进度</a>{% endif %}
-  </div>
-  <ol class="steps">
-    {% for key, label in labels.items() %}
-      {% set node = latest_steps.get(key) %}
-      <li>
-        {% if node %}
-        <a class="node {{ node.status }}" href="?step={{ node.id }}#step-output" {% if node.id == active.id %}aria-current="step"{% endif %}>
-          <strong>{{ label }}</strong><small>{{ statuses[node.status] }}{% if key in ('generate', 'review') %} · v{{ node.draft_version }}{% endif %}</small>
-        </a>
-        {% else %}<span class="node"><strong>{{ label }}</strong><small>未开始</small></span>{% endif %}
-      </li>
-    {% endfor %}
-  </ol>
-  <div id="step-output">
-    <h3>{{ labels[active.kind] }} · 第 {{ active.attempt }} 次</h3>
-    {% if active.kind == 'wiki' and sources %}
-    <ul class="sources">{% for source in sources %}<li><a href="{{ source.url }}" rel="noreferrer">{{ source.title }}</a><p>{{ source.excerpt }}</p></li>{% endfor %}</ul>
-    {% endif %}
-    {% if active.detail %}<p>{{ {'approve': '已批准', 'revise': '已退回'}.get(active.detail, active.detail) }}</p>{% endif %}
-    {% if log %}<details {% if active.status == 'failed' %}open{% endif %}><summary>运行日志</summary><pre>{{ log }}</pre></details>{% endif %}
-    {% if run.status == 'failed' and steps[-1].id == active.id %}
-    <form action="/runs/{{ run.id }}/retry" method="post" aria-label="重试失败步骤">
-      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="step_id" value="{{ active.id }}">
-      <button type="submit">重试此步骤</button>
-    </form>
-    {% endif %}
-    {% if steps|length > 1 %}
-    <details><summary>步骤与尝试记录</summary><ul>
-      {% for step in steps %}
-        <li><a href="?step={{ step.id }}#step-output">{{ labels[step.kind] }} · v{{ step.draft_version }} · 第 {{ step.attempt }} 次</a> · {{ statuses[step.status] }}</li>
-      {% endfor %}
-    </ul></details>
-    {% endif %}
-  </div>
-</section>
-
-{% if draft %}
-<div class="layout detail-grid">
-  <section class="panel" aria-labelledby="draft-title">
-    <div class="section-head"><h2 id="draft-title">Markdown 草稿 · v{{ draft.version }}</h2>
-      {% if run.approved_version %}<a href="/runs/{{ run.id }}/approved.md">下载批准版 v{{ run.approved_version }}</a>{% endif %}
+<nav class="section-tabs" aria-label="执行详情">
+  {% for key, label in tabs.items() %}<a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>
+<div class="content detail">
+  <section class="surface execution-header" aria-labelledby="run-title">
+    <div class="execution-main">
+      {{ state_badge(run.status) }}
+      <div><h1 id="run-title">{{ run.topic }} <span class="run-id mono">#{{ run.id }}</span></h1>
+        <div class="metadata"><span>{{ icon('file') }} {{ run.flow_version }}</span><span>{{ icon('play') }} {{ '样例运行' if run.mode == 'demo' else 'TRAE' }}</span><span>{{ icon('clock') }} {{ run.created_at }} UTC</span></div>
+      </div>
     </div>
-    <nav class="versions" aria-label="草稿版本">{% for item in drafts %}
-      <a href="?version={{ item.version }}#draft-title" {% if item.version == draft.version %}aria-current="page"{% endif %}>v{{ item.version }}</a>
-    {% endfor %}</nav>
-    <pre class="draft">{{ draft.body }}</pre>
-    {% if diff %}<details><summary>与上一版的差异</summary><pre>{{ diff }}</pre></details>{% endif %}
+    <div class="execution-meta">
+      <div><span class="tag">ref: {{ run.ref }}</span>{% if run.commit_sha %} <span class="tag mono">commit: {{ run.commit_sha }}</span>{% endif %}</div>
+      <div><span>{{ steps|length }} 条执行记录</span>{% if run.version %} · <span>{{ run.version }} 个草稿版本</span>{% endif %}</div>
+    </div>
   </section>
-  <section class="panel" aria-labelledby="review-title">
-    <h2 id="review-title">人工审查</h2>
-    {% if run.status == 'awaiting_review' and draft.version == run.version %}
-    <form class="form" action="/runs/{{ run.id }}/review" method="post" aria-labelledby="review-title">
-      <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="version" value="{{ draft.version }}">
-      <div class="field"><label for="reviewer">审查人（必填）</label><input id="reviewer" name="reviewer" maxlength="80" autocomplete="name" required></div>
-      <div class="field"><label for="feedback">修改意见</label><textarea id="feedback" name="feedback" rows="4" maxlength="5000" aria-describedby="feedback-help"></textarea>
-        <small id="feedback-help">退回 v{{ draft.version }} 时必填。</small>
-      </div>
-      <div class="actions">
-        <button type="submit" class="secondary" name="decision" value="revise">退回修改</button>
-        <button type="submit" name="decision" value="approve">批准 v{{ draft.version }}</button>
-      </div>
-    </form>
+  {% if tab == 'overview' %}
+  <section class="surface topology" aria-label="执行拓扑">
+    <div class="topology-toolbar"><h2>执行拓扑</h2><a class="plain" href="?tab=tasks">查看执行记录</a></div>
+    <div class="canvas" role="region" aria-label="可滚动的流程图" tabindex="0">
+      <ol class="graph">
+        {% set symbols = {'snapshot': 'git', 'wiki': 'search', 'generate': 'terminal', 'review': 'review'} %}
+        {% for key, label in labels.items() %}
+        {% set node = latest_steps.get(key) %}
+        <li>
+          {% if node %}
+          <a class="node {{ node.status }}" href="?tab=overview&amp;step={{ node.id }}#step-output" {% if step_selected and node.id == active.id %}aria-current="step"{% endif %}>
+            <span class="task-icon">{{ icon(symbols[key]) }}</span><span class="node-body"><strong>{{ label }}</strong>{{ state_badge(node.status) }}</span>
+            {% if key in ('generate', 'review') %}<span class="muted mono">v{{ node.draft_version }}</span>{% endif %}
+          </a>
+          {% else %}<span class="node inactive"><span class="task-icon">{{ icon(symbols[key]) }}</span><span class="node-body"><strong>{{ label }}</strong><small>未开始</small></span></span>{% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+    </div>
+  </section>
+  {% if run.status == 'awaiting_review' and not step_selected %}
+    <section class="surface callout"><div><h2>等待人工审查</h2><p class="muted">草稿 v{{ run.version }} 已保存。</p></div><a class="button" href="?tab=review">查看草稿</a></section>
+  {% endif %}
+  {% if step_selected or run.status == 'failed' %}
+  <section id="step-output" class="surface panel">
+    <header class="panel-heading"><h2>{{ labels[active.kind] }}</h2>{{ state_badge(active.status) }}</header>
+    <p class="muted">草稿 v{{ active.draft_version }} · 第 {{ active.attempt }} 次尝试</p>
+    {% if active.kind == 'wiki' and sources %}
+      <ul class="sources">{% for source in sources %}<li><a href="{{ source.url }}" rel="noreferrer">{{ source.title }}</a><p>{{ source.excerpt }}</p></li>{% endfor %}</ul>
+    {% elif active.kind == 'generate' and active.status == 'succeeded' %}
+      <a href="?tab=outputs&amp;version={{ active.draft_version }}">查看草稿 v{{ active.draft_version }}</a>
+    {% elif active.kind == 'review' %}
+      <a href="?tab=review">打开审查</a>
     {% endif %}
-    {% if reviews %}
-    <ol class="reviews">{% for review in reviews %}
-      <li><strong>v{{ review.version }} · {{ '已批准' if review.decision == 'approve' else '要求修改' }}</strong>
-        <small>{{ review.reviewer }} · {{ review.created_at }} UTC</small>
+    {% if active.status == 'failed' %}<p class="error-text">{{ active.detail }}</p>{% endif %}
+    {% if log %}<a href="?tab=logs&amp;step={{ active.id }}">查看日志</a>{% endif %}
+    {% if run.status == 'failed' and steps[-1].id == active.id %}
+      <form action="/runs/{{ run.id }}/retry" method="post" aria-label="重试失败步骤">
+        <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="step_id" value="{{ active.id }}">
+        <button class="primary" type="submit">{{ icon('refresh') }} 重试此步骤</button>
+      </form>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% elif tab == 'tasks' %}
+  <div class="table-scroll surface" role="region" aria-label="步骤执行记录" tabindex="0">
+    <table><thead><tr><th scope="col">步骤</th><th scope="col">草稿版本</th><th scope="col">尝试</th><th scope="col">开始（UTC）</th><th scope="col">结束（UTC）</th><th scope="col">状态</th></tr></thead>
+      <tbody>{% for item in steps %}<tr><th scope="row"><a href="?step={{ item.id }}#step-output">{{ labels[item.kind] }}</a></th><td>v{{ item.draft_version }}</td><td>{{ item.attempt }}</td><td>{{ item.started_at or '—' }}</td><td>{{ item.ended_at or '—' }}</td><td>{{ state_badge(item.status) }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% elif tab == 'logs' %}
+  <section class="surface panel">
+    <h2>运行日志</h2>
+    <nav class="inline-tabs" aria-label="日志步骤">{% for item in steps if item.kind != 'review' %}<a href="?tab=logs&amp;step={{ item.id }}" {% if item.id == active.id %}aria-current="page"{% endif %}>{{ labels[item.kind] }} · v{{ item.draft_version }}/{{ item.attempt }}</a>{% endfor %}</nav>
+    {% if log %}<pre class="terminal">{{ log }}</pre>{% else %}<p class="muted">该步骤暂无日志。</p>{% endif %}
+  </section>
+  {% elif tab in ('outputs', 'review') %}
+  <div class="detail-columns">
+    <section class="surface panel" aria-labelledby="draft-title">
+      <h2 id="draft-title">Markdown 草稿{% if draft %} · v{{ draft.version }}{% endif %}</h2>
+      {% if draft %}
+        <nav class="inline-tabs" aria-label="草稿版本">{% for item in drafts %}<a href="?tab={{ tab }}&amp;version={{ item.version }}" {% if item.version == draft.version %}aria-current="page"{% endif %}>v{{ item.version }}</a>{% endfor %}</nav>
+        <pre>{{ draft.body }}</pre>
+        {% if diff %}<details><summary>与上一版的差异</summary><pre>{{ diff }}</pre></details>{% endif %}
+      {% else %}<p class="muted">草稿尚未生成。</p>{% endif %}
+    </section>
+    {% if tab == 'outputs' %}
+    <section class="surface panel">
+      <h2>Wiki 来源</h2>
+      {% if sources %}<ul class="sources">{% for source in sources %}<li><a href="{{ source.url }}" rel="noreferrer">{{ source.title }}</a><p>{{ source.excerpt }}</p></li>{% endfor %}</ul>
+      {% else %}<p class="muted">Wiki 检索尚未完成。</p>{% endif %}
+    </section>
+    {% else %}
+    <section class="surface panel" aria-labelledby="review-title">
+      <h2 id="review-title">人工审查</h2>
+      {% if draft and run.status == 'awaiting_review' and draft.version == run.version %}
+        <form class="form" action="/runs/{{ run.id }}/review" method="post" aria-labelledby="review-title">
+          <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="version" value="{{ draft.version }}">
+          <div class="field"><label for="reviewer">审查人（必填）</label><input id="reviewer" name="reviewer" maxlength="80" autocomplete="name" required></div>
+          <div class="field"><label for="feedback">修改意见</label><textarea id="feedback" name="feedback" rows="4" maxlength="5000" aria-describedby="feedback-help"></textarea><small id="feedback-help" class="muted">退回 v{{ draft.version }} 时必填。</small></div>
+          <div class="actions"><button type="submit" name="decision" value="revise">退回修改</button><button class="primary" type="submit" name="decision" value="approve">批准 v{{ draft.version }}</button></div>
+        </form>
+      {% elif not reviews %}<p class="muted">暂无可审查的草稿。</p>{% endif %}
+      {% if reviews %}<ol class="reviews">{% for review in reviews %}<li>
+        <strong>v{{ review.version }} · {{ '已批准' if review.decision == 'approve' else '要求修改' }}</strong>
+        <small class="muted">{{ review.reviewer }} · {{ review.created_at }} UTC</small>
         {% if review.feedback %}<p>{{ review.feedback }}</p>{% endif %}
-      </li>
-    {% endfor %}</ol>
+      </li>{% endfor %}</ol>{% endif %}
+    </section>
     {% endif %}
-  </section>
+  </div>
+  {% endif %}
 </div>
-{% endif %}
 {% endblock %}

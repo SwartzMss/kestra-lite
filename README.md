@@ -1,6 +1,6 @@
 # Kestra Lite
 
-受 Kestra 的执行模型启发，用 TRAE CLI 从 Git 代码和 Wiki 生成文档。运行详情展示每个步骤的状态、输入资料和产物，人可以批准具体版本或退回修改。
+受 [Kestra 开源版的执行界面与模型](https://kestra.io/docs/ui/executions)启发，用 TRAE CLI 从 Git 代码和 Wiki 生成文档。执行列表可按状态和主题筛选，运行详情在拓扑、日志、输入 / 输出和审查页面展示实时记录。审查人可以批准具体版本或退回修改。
 
 ## 本地启动
 

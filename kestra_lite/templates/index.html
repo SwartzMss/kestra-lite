@@ -1,43 +1,62 @@
 {% extends "base.html" %}
-{% block title %}运行记录 · Kestra Lite{% endblock %}
+{% block title %}执行记录 · Kestra Lite{% endblock %}
+{% block actions %}<a class="button primary" href="/?launch=true#launch">{{ icon('play') }} 新建运行</a>{% endblock %}
 {% block content %}
-<h1>运行记录</h1>
-<div class="layout">
-  <section class="panel" aria-labelledby="runs-title">
-    <h2 id="runs-title">文档任务</h2>
-    {% if runs %}
-    <ul class="runs">
-      {% for run in runs %}
-      <li><a href="/runs/{{ run.id }}">
-        <div><strong>{{ run.topic }}</strong><small>#{{ run.id }} · {{ '样例' if run.mode == 'demo' else 'TRAE' }} · {{ run.created_at }} UTC</small></div>
-        <span class="status {{ run.status }}">{{ statuses[run.status] }}</span>
-      </a></li>
-      {% endfor %}
-    </ul>
-    {% else %}<p class="subtle">还没有运行。创建一条文档任务开始。</p>{% endif %}
-  </section>
-  <form class="panel form" action="/runs" method="post" aria-labelledby="new-run">
-    <h2 id="new-run">新建运行</h2>
+<div class="content">
+  <form method="get" action="/" class="filters" aria-label="筛选执行记录">
+    <div class="search-field">{{ icon('search') }}<input aria-label="搜索执行记录" name="q" type="search" value="{{ q }}" placeholder="搜索主题或运行 ID" maxlength="160"></div>
+    <select name="status" aria-label="运行状态">
+      <option value="">所有状态</option>
+      {% for item in run_states %}<option value="{{ item }}" {% if item == status %}selected{% endif %}>{{ statuses[item] }}</option>{% endfor %}
+    </select>
+    <button type="submit">筛选</button>
+    {% if q or status %}<a class="plain" href="/">清除</a>{% endif %}
+    <a class="button ghost refresh" href="/?{{ {'q': q, 'status': status}|urlencode }}">{{ icon('refresh') }} 刷新</a>
+  </form>
+  {% if launch %}
+  <form id="launch" class="surface launch-form" action="/runs" method="post" aria-labelledby="new-run">
+    <header><h1 id="new-run">新建运行</h1><a class="plain" href="/">取消</a></header>
     <input type="hidden" name="token" value="{{ csrf }}">
     {% if real_enabled %}
-    <fieldset>
-      <legend>生成模式</legend>
-      <div class="choice"><input type="radio" name="mode" id="demo" value="demo" checked><label for="demo">样例</label></div>
-      <div class="choice"><input type="radio" name="mode" id="real" value="real"><label for="real">TRAE + Wiki</label></div>
+    <fieldset><legend>生成模式</legend>
+      <label><input type="radio" name="mode" value="demo" checked> 样例</label>
+      <label><input type="radio" name="mode" value="real"> TRAE + Wiki</label>
     </fieldset>
-    {% else %}
-    <input type="hidden" name="mode" value="demo">
-    <p class="subtle">样例模式使用固定资料，适合体验审查。</p>
-    {% endif %}
-    <div class="field"><label for="topic">文档主题（必填）</label>
-      <input id="topic" name="topic" value="订单状态查询" maxlength="160" required>
-    </div>
-    {% if real_enabled %}
-    <div class="field"><label for="ref">Git 分支、标签或提交</label>
-      <input id="ref" name="ref" value="HEAD" maxlength="160" spellcheck="false" autocapitalize="none">
-    </div>
-    {% endif %}
-    <button type="submit">开始运行</button>
+    {% else %}<input type="hidden" name="mode" value="demo">{% endif %}
+    <div class="field"><label for="topic">文档主题（必填）</label><input id="topic" name="topic" value="订单状态查询" maxlength="160" required></div>
+    {% if real_enabled %}<div class="field"><label for="ref">Git 分支、标签或提交</label><input id="ref" name="ref" value="HEAD" maxlength="160" spellcheck="false" autocapitalize="none"></div>{% endif %}
+    <button class="primary" type="submit">{{ icon('play') }} 开始运行</button>
   </form>
+  {% endif %}
+  <section class="surface activity" aria-labelledby="activity-title">
+    <h1 id="activity-title">执行总览</h1>
+    <p class="muted">近 7 天 · {{ recent_total }} 次运行 · UTC</p>
+    <div class="legend">{% for item in run_states %}<span><i class="{{ item }}"></i>{{ statuses[item] }}</span>{% endfor %}</div>
+    <div class="histogram">
+      {% for day, counts in activity.items() %}
+      {% set total = counts.values()|sum %}
+      <div class="day" aria-label="{{ day }}，共 {{ total }} 次{% for state, count in counts.items() if count %}，{{ statuses[state] }} {{ count }} 次{% endfor %}">
+        <div class="bar-stack" style="--level: {{ total / peak * 100 }}%" aria-hidden="true">
+          {% for state, count in counts.items() if count %}<span class="{{ state }}" style="flex: {{ count }}" title="{{ statuses[state] }} {{ count }}"></span>{% endfor %}
+        </div>
+        <small>{{ day[5:] }}</small>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  <div class="table-scroll surface" role="region" aria-label="运行记录表" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">ID</th><th scope="col">创建时间（UTC）</th><th scope="col">文档主题</th><th scope="col">流程</th><th scope="col">模式</th><th scope="col">状态</th></tr></thead>
+      <tbody>
+      {% for run in runs %}
+      <tr><th scope="row"><a class="mono" href="/runs/{{ run.id }}">#{{ run.id }}</a></th>
+        <td>{{ run.created_at }}</td><td><a href="/runs/{{ run.id }}">{{ run.topic }}</a></td>
+        <td><span class="tag">{{ icon('file') }} {{ run.flow_version }}</span></td>
+        <td>{{ '样例' if run.mode == 'demo' else 'TRAE' }}</td><td>{{ state_badge(run.status) }}</td></tr>
+      {% else %}<tr><td colspan="6" class="empty">没有匹配的运行记录。</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="footer-count muted">共 {{ runs|length }} 条记录</p>
 </div>
 {% endblock %}
