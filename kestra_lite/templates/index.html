@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}运行记录 · Kestra Lite{% endblock %}
+{% block content %}
+<h1>运行记录</h1>
+<div class="layout">
+  <section class="panel" aria-labelledby="runs-title">
+    <h2 id="runs-title">文档任务</h2>
+    {% if runs %}
+    <ul class="runs">
+      {% for run in runs %}
+      <li><a href="/runs/{{ run.id }}">
+        <div><strong>{{ run.topic }}</strong><small>#{{ run.id }} · {{ '样例' if run.mode == 'demo' else 'TRAE' }} · {{ run.created_at }} UTC</small></div>
+        <span class="status {{ run.status }}">{{ statuses[run.status] }}</span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="subtle">还没有运行。创建一条文档任务开始。</p>{% endif %}
+  </section>
+  <form class="panel form" action="/runs" method="post" aria-labelledby="new-run">
+    <h2 id="new-run">新建运行</h2>
+    <input type="hidden" name="token" value="{{ csrf }}">
+    {% if real_enabled %}
+    <fieldset>
+      <legend>生成模式</legend>
+      <div class="choice"><input type="radio" name="mode" id="demo" value="demo" checked><label for="demo">样例</label></div>
+      <div class="choice"><input type="radio" name="mode" id="real" value="real"><label for="real">TRAE + Wiki</label></div>
+    </fieldset>
+    {% else %}
+    <input type="hidden" name="mode" value="demo">
+    <p class="subtle">样例模式使用固定资料，适合体验审查。</p>
+    {% endif %}
+    <div class="field"><label for="topic">文档主题（必填）</label>
+      <input id="topic" name="topic" value="订单状态查询" maxlength="160" required>
+    </div>
+    {% if real_enabled %}
+    <div class="field"><label for="ref">Git 分支、标签或提交</label>
+      <input id="ref" name="ref" value="HEAD" maxlength="160" spellcheck="false" autocapitalize="none">
+    </div>
+    {% endif %}
+    <button type="submit">开始运行</button>
+  </form>
+</div>
+{% endblock %}
