@@ -610,6 +610,7 @@ class WorkbenchStoreTests(unittest.TestCase):
 
         self.assertIn("/opt/trae/skills/lp-component-docs/SKILL.md", prompt)
         self.assertIn("必须先读取这个 SKILL.md", prompt)
+        self.assertIn("以该 SKILL.md 所在目录为基准解析", prompt)
         self.assertIn("不要改用其他目录中的同名 Skill", prompt)
 
     def test_trae_prompt_includes_dependency_outputs(self):
