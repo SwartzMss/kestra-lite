@@ -824,6 +824,14 @@ def complete_task_run(execution_id, task_run_id, output_text):
                AND status = 'running'""",
             (execution_id, task_run_id),
         )
+        db.execute(
+            """UPDATE task_runs SET status = 'not_reported',
+               error = 'The Agent completed without reporting this Skill phase.',
+               ended_at = CURRENT_TIMESTAMP
+               WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
+               AND status IN ('queued', 'running')""",
+            (execution_id, task_run_id),
+        )
         _event(db, execution_id, "task.succeeded", {
             "task_run_id": task_run_id,
         }, task_run_id)
@@ -855,14 +863,21 @@ def authenticate_event(execution_id, token):
 
 def record_agent_event(execution_id, event):
     event_type = event.get("event")
-    if event_type not in {"step_started", "step_completed", "step_failed", "log", "message"}:
+    supported = {
+        "step_started", "step_completed", "step_failed",
+        "phase_started", "phase_completed", "log", "message",
+    }
+    if event_type not in supported:
         raise ValueError("Unsupported Agent event.")
     with connection(write=True) as db:
         execution = db.execute(
-            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+            "SELECT status, pending_input_json FROM executions WHERE id = ?",
+            (execution_id,),
         ).fetchone()
         if execution is None or execution["status"] != "running":
             raise Conflict("Execution is no longer running.")
+        if execution["pending_input_json"]:
+            raise Conflict("Execution has reached a human confirmation gate.")
 
         requested_task_id = event.get("task_run_id")
         if requested_task_id is not None:
@@ -889,7 +904,9 @@ def record_agent_event(execution_id, event):
 
         task_run_id = parent_task_id
         external_id = (event.get("step_id") or "").strip()
-        scoped_external_id = f"agent:{task_scope}:{external_id}" if task_scope != "legacy" else external_id
+        scoped_external_id = (
+            f"agent:{task_scope}:{external_id}" if task_scope != "legacy" else external_id
+        )
 
         if event_type == "step_started":
             if not external_id or len(external_id) > 120:
@@ -925,6 +942,7 @@ def record_agent_event(execution_id, event):
                     json.dumps(event.get("input", {}), ensure_ascii=False),
                 ),
             ).lastrowid
+
         elif event_type in {"step_completed", "step_failed"}:
             if not external_id:
                 raise ValueError("step_id is required.")
@@ -949,6 +967,54 @@ def record_agent_event(execution_id, event):
                        ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
                     (error, task_run_id),
                 )
+
+        elif event_type in {"phase_started", "phase_completed"}:
+            phase_id = (event.get("phase_id") or "").strip()
+            if not phase_id or len(phase_id) > 80:
+                raise ValueError("phase_id must contain 1 to 80 characters.")
+            phase_external_id = f"phase:{parent_task_id}:{phase_id}"
+            phase = db.execute(
+                """SELECT * FROM task_runs WHERE execution_id = ? AND parent_id = ?
+                   AND external_id = ? AND task_type = 'skill_phase'""",
+                (execution_id, parent_task_id, phase_external_id),
+            ).fetchone()
+            if phase is None:
+                raise Conflict(f"Declared Skill phase '{phase_id}' was not found.")
+            if phase["status"] not in {"queued", "running"}:
+                raise Conflict(f"Skill phase '{phase_id}' is not available.")
+            if event_type == "phase_started":
+                db.execute(
+                    """UPDATE task_runs SET status = 'running',
+                       started_at = COALESCE(started_at, CURRENT_TIMESTAMP)
+                       WHERE id = ?""",
+                    (phase["id"],),
+                )
+            else:
+                output = event.get("output", {})
+                db.execute(
+                    """UPDATE task_runs SET status = 'succeeded', output_json = ?,
+                       ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                    (json.dumps(output, ensure_ascii=False), phase["id"]),
+                )
+                phase_definition = json.loads(phase["input_json"] or "{}")
+                if phase_definition.get("confirm_after"):
+                    pending = {
+                        "task_run_id": parent_task_id,
+                        "phase_id": phase_id,
+                        "phase_name": phase["name"],
+                        "message": (
+                            event.get("message")
+                            or phase_definition.get("confirmation_message")
+                            or f"请确认“{phase['name']}”阶段结果，是否继续？"
+                        ),
+                        "output": output,
+                    }
+                    db.execute(
+                        "UPDATE executions SET pending_input_json = ? WHERE id = ?",
+                        (json.dumps(pending, ensure_ascii=False), execution_id),
+                    )
+            task_run_id = phase["id"]
+
         elif event_type == "log":
             if external_id:
                 task = db.execute(
@@ -961,6 +1027,8 @@ def record_agent_event(execution_id, event):
         payload = dict(event)
         _event(db, execution_id, event_type, payload, task_run_id)
         return task_run_id
+
+
 
 
 def append_output(execution_id, task_run_id, line):
@@ -1023,7 +1091,7 @@ def complete_execution(execution_id, root_task_run_id, output_text):
             return False
         updated = db.execute(
             """UPDATE executions SET status = 'succeeded', output_text = ?,
-               event_token_hash = '', ended_at = CURRENT_TIMESTAMP
+               pending_input_json = '', event_token_hash = '', ended_at = CURRENT_TIMESTAMP
                WHERE id = ? AND status = 'running'""",
             (output_text, execution_id),
         )
@@ -1046,33 +1114,33 @@ def request_cancel_execution(execution_id):
             return status
         if status == "cancelling":
             return status
-        if status not in {"queued", "running"}:
-            raise Conflict("Only queued or running Executions can be cancelled.")
+        if status not in {"queued", "running", "awaiting_input"}:
+            raise Conflict("Only queued, running or awaiting-input Executions can be cancelled.")
 
-        if status == "queued":
+        if status in {"queued", "awaiting_input"}:
             root = db.execute(
                 """SELECT id, attempt FROM task_runs WHERE execution_id = ?
-                   AND external_id = '__workflow__' AND status = 'queued'
+                   AND external_id = '__workflow__' AND status IN ('queued', 'waiting')
                    ORDER BY attempt DESC LIMIT 1""",
                 (execution_id,),
             ).fetchone()
             if root is None:
-                raise Conflict("Queued Workflow root Task Run does not exist.")
+                raise Conflict("Queued or waiting Workflow root Task Run does not exist.")
             db.execute(
                 """UPDATE task_runs SET status = 'cancelled',
-                   error = 'Execution was cancelled before the Worker started.',
+                   error = 'Execution was cancelled by user.',
                    ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
-                   AND attempt = ? AND status IN ('queued', 'blocked')""",
+                   AND attempt = ? AND status IN ('queued', 'blocked', 'waiting', 'running')""",
                 (execution_id, root["attempt"]),
             )
             db.execute(
-                """UPDATE executions SET status = 'cancelled', event_token_hash = '',
-                   error = 'Cancelled by user.', ended_at = CURRENT_TIMESTAMP
-                   WHERE id = ? AND status = 'queued'""",
+                """UPDATE executions SET status = 'cancelled', pending_input_json = '',
+                   event_token_hash = '', error = 'Cancelled by user.',
+                   ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'awaiting_input')""",
                 (execution_id,),
             )
             _event(db, execution_id, "execution.cancelled", {
-                "reason": "cancelled_before_start",
+                "reason": "cancelled_before_start_or_confirmation",
             })
             return "cancelled"
 
@@ -1085,6 +1153,8 @@ def request_cancel_execution(execution_id):
             "message": "Cancellation requested by user.",
         })
         return "cancelling"
+
+
 
 
 def is_execution_cancelling(execution_id):
@@ -1119,8 +1189,8 @@ def finish_cancel_execution(execution_id, root_task_run_id):
             """UPDATE task_runs SET status = 'cancelled',
                error = 'Execution was cancelled by user.',
                ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
-               AND attempt = ? AND task_type = 'workflow_task'
-               AND status IN ('queued', 'blocked', 'running')""",
+               AND attempt = ? AND task_type IN ('workflow_task', 'skill_phase')
+               AND status IN ('queued', 'blocked', 'running', 'waiting')""",
             (execution_id, root["attempt"]),
         )
         db.execute(
@@ -1133,12 +1203,12 @@ def finish_cancel_execution(execution_id, root_task_run_id):
         db.execute(
             """UPDATE task_runs SET status = 'cancelled',
                error = 'Execution was cancelled by user.',
-               ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')""",
+               ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running', 'waiting')""",
             (root_task_run_id,),
         )
         db.execute(
             """UPDATE executions SET status = 'cancelled', error = 'Cancelled by user.',
-               event_token_hash = '', ended_at = CURRENT_TIMESTAMP
+               pending_input_json = '', event_token_hash = '', ended_at = CURRENT_TIMESTAMP
                WHERE id = ? AND status = 'cancelling'""",
             (execution_id,),
         )
@@ -1146,6 +1216,8 @@ def finish_cancel_execution(execution_id, root_task_run_id):
             "reason": "cancelled_by_user",
         }, root_task_run_id)
         return True
+
+
 
 
 def fail_task_run(execution_id, task_run_id, error):
@@ -1174,6 +1246,21 @@ def fail_task_run(execution_id, task_run_id, error):
                WHERE execution_id = ? AND parent_id = ? AND task_type = 'agent_step'
                AND status = 'running'""",
             (error, execution_id, task_run_id),
+        )
+        db.execute(
+            """UPDATE task_runs SET status = 'failed', error = ?,
+               ended_at = CURRENT_TIMESTAMP
+               WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
+               AND status = 'running'""",
+            (error, execution_id, task_run_id),
+        )
+        db.execute(
+            """UPDATE task_runs SET status = 'not_reported',
+               error = 'The Agent failed before reporting this Skill phase.',
+               ended_at = CURRENT_TIMESTAMP
+               WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
+               AND status = 'queued'""",
+            (execution_id, task_run_id),
         )
         db.execute(
             """UPDATE task_runs SET status = 'cancelled',
@@ -1433,7 +1520,7 @@ def retry_task_run(execution_id, task_run_id):
             )
 
         db.execute(
-            """UPDATE executions SET status = 'queued', error = '', output_text = '',
+            """UPDATE executions SET status = 'queued', error = '', output_text = '', pending_input_json = '',
                ended_at = NULL, event_token_hash = '' WHERE id = ?""",
             (execution_id,),
         )
@@ -1491,7 +1578,7 @@ def retry_execution(execution_id):
                 ),
             )
         db.execute(
-            """UPDATE executions SET status = 'queued', error = '', ended_at = NULL,
+            """UPDATE executions SET status = 'queued', error = '', pending_input_json = '', ended_at = NULL,
                event_token_hash = '' WHERE id = ?""",
             (execution_id,),
         )
