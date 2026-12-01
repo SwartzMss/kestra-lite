@@ -489,6 +489,163 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIn("模块入口是 main", prompt)
         self.assertIn("梳理模块主线", prompt)
 
+    def test_trae_adapter_runs_exec_and_captures_jsonl_and_final_message(self):
+        class FakeStdin:
+            def __init__(self):
+                self.content = ""
+                self.closed = False
+
+            def write(self, value):
+                self.content += value
+                return len(value)
+
+            def close(self):
+                self.closed = True
+
+        class FakeProcess:
+            pid = 4321
+
+            def __init__(self):
+                self.stdin = FakeStdin()
+                self.stdout = io.StringIO(
+                    '{"type":"thread.started"}\n'
+                    '{"type":"turn.completed"}\n'
+                )
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                raise AssertionError("A successful process must not be killed.")
+
+        process = FakeProcess()
+        observed = {}
+        output_lines = []
+        prompt = "梳理模块入口、核心流程和关键接口。"
+
+        def fake_popen(command, **kwargs):
+            observed["command"] = command
+            observed["cwd"] = kwargs["cwd"]
+            observed["env"] = kwargs["env"]
+            output_path = Path(
+                command[command.index("--output-last-message") + 1]
+            )
+            output_path.write_text("模块入口是 main。", encoding="utf-8")
+            return process
+
+        with tempfile.TemporaryDirectory() as workspace:
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="/usr/bin/traecli"),
+                patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=fake_popen),
+            ):
+                result = TraeAdapter().run({
+                    "id": 42,
+                    "event_token": "event-token",
+                    "task_run_id": 9,
+                    "workspace": workspace,
+                    "skill_name": "module-map",
+                    "prompt": prompt,
+                }, output_lines.append)
+
+        command = observed["command"]
+        self.assertEqual(
+            command[:4],
+            ["/usr/bin/traecli", "exec", "--json", "--skip-git-repo-check"],
+        )
+        self.assertIn("--output-last-message", command)
+        self.assertEqual(command[-1], "-")
+        self.assertEqual(observed["cwd"], Path(workspace))
+        self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
+        self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
+        self.assertEqual(process.stdin.content, self._expected_prompt_for_test(prompt))
+        self.assertTrue(process.stdin.closed)
+        self.assertEqual(
+            output_lines,
+            ['{"type":"thread.started"}', '{"type":"turn.completed"}'],
+        )
+        self.assertEqual(result, "模块入口是 main。")
+
+    @staticmethod
+    def _expected_prompt_for_test(prompt):
+        return TraeAdapter._build_prompt(
+            {
+                "task_name": "module-map",
+                "skill_name": "module-map",
+                "prompt": prompt,
+            },
+            "python event_cli.py",
+        )
+
+    def test_trae_adapter_reports_missing_cli_before_starting_process(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value=None),
+                patch("orchestrator.adapters.agents.trae.subprocess.Popen") as popen,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "找不到 traecli"):
+                    TraeAdapter().run({"workspace": workspace}, lambda line: None)
+
+        popen.assert_not_called()
+
+    def test_trae_adapter_reports_nonzero_exit_after_forwarding_jsonl(self):
+        class FakeStdin:
+            def write(self, value):
+                return len(value)
+
+            def close(self):
+                pass
+
+        class FakeProcess:
+            pid = 4322
+
+            def __init__(self):
+                self.stdin = FakeStdin()
+                self.stdout = io.StringIO('{"type":"turn.failed"}\n')
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def poll(self):
+                return 7
+
+            def wait(self, timeout=None):
+                return 7
+
+            def kill(self):
+                raise AssertionError("An exited process must not be killed.")
+
+        process = FakeProcess()
+        output_lines = []
+
+        with tempfile.TemporaryDirectory() as workspace:
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
+                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "exit code=7"):
+                    TraeAdapter().run({
+                        "id": 43,
+                        "event_token": "event-token",
+                        "task_run_id": 10,
+                        "workspace": workspace,
+                        "skill_name": "module-map",
+                        "prompt": "梳理模块。",
+                    }, output_lines.append)
+
+        self.assertEqual(output_lines, ['{"type":"turn.failed"}'])
+
     def test_trae_adapter_terminates_process_when_task_times_out(self):
         class FakeProcess:
             pid = 1234
