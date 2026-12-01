@@ -164,12 +164,14 @@ class TraeAdapter(AgentAdapter):
                 except OSError:
                     pass
             try:
-                process.wait(timeout=5)
+                process.wait(timeout=0.5)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except OSError:
-                    pass
+                pass
+            # Kill remaining descendants even if the CLI parent exited on SIGTERM.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:

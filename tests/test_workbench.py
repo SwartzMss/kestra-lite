@@ -1,7 +1,9 @@
 from pathlib import Path
+import os
+import signal
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
@@ -340,6 +342,39 @@ class WorkbenchStoreTests(unittest.TestCase):
         }, "python event_cli.py")
         self.assertIn("模块入口是 main", prompt)
         self.assertIn("梳理模块主线", prompt)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process-group behavior")
+    def test_trae_termination_kills_remaining_process_group_after_parent_exits(self):
+        class FakeProcess:
+            pid = 1234
+
+            def __init__(self):
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                self.returncode = -signal.SIGTERM
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = -signal.SIGTERM
+
+            def kill(self):
+                self.returncode = -signal.SIGKILL
+
+        process = FakeProcess()
+        with patch("orchestrator.adapters.agents.trae.os.killpg") as killpg:
+            TraeAdapter._terminate_process(process)
+
+        self.assertEqual(
+            killpg.call_args_list,
+            [
+                call(1234, signal.SIGTERM),
+                call(1234, signal.SIGKILL),
+            ],
+        )
 
     def test_task_timeout_seconds_is_optional_and_bounded(self):
         valid = store.validate_workflow_tasks([
