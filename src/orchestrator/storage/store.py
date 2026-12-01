@@ -250,23 +250,23 @@ def _migrate_event_count():
                        WHERE execution_id = executions.id
                    )"""
             )
-            db.execute(
-                """DELETE FROM execution_events
-                   WHERE execution_id IN (
-                       SELECT id FROM executions WHERE event_count > ?
-                   )
-                   AND id NOT IN (
-                       SELECT event_id FROM (
-                           SELECT e.id AS event_id, e.execution_id,
-                                  ROW_NUMBER() OVER (
-                                      PARTITION BY e.execution_id ORDER BY e.id DESC
-                                  ) AS position
-                           FROM execution_events e
-                       ) ranked
-                       WHERE position <= ?
-                   )""",
-                (MAX_EVENTS_PER_EXECUTION, MAX_EVENTS_PER_EXECUTION),
-            )
+            over_limit = db.execute(
+                "SELECT id FROM executions WHERE event_count > ?",
+                (MAX_EVENTS_PER_EXECUTION,),
+            ).fetchall()
+            for execution in over_limit:
+                db.execute(
+                    """DELETE FROM execution_events
+                       WHERE execution_id = ? AND id NOT IN (
+                           SELECT id FROM execution_events
+                           WHERE execution_id = ? ORDER BY id DESC LIMIT ?
+                       )""",
+                    (
+                        execution["id"],
+                        execution["id"],
+                        MAX_EVENTS_PER_EXECUTION,
+                    ),
+                )
 
 
 def _hash_token(token):

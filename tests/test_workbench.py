@@ -155,7 +155,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             "code-review", "Generate a long event stream.", str(self.data_dir), "trae"
         )
         with store.connection(write=True) as db:
-            for index in range(store.EVENT_PAGE_SIZE + 1):
+            for index in range(store.EVENT_PAGE_SIZE):
                 store._event(db, execution_id, "test.event", {"index": index})
 
         first_page = store.snapshot(execution_id)
@@ -164,6 +164,19 @@ class WorkbenchStoreTests(unittest.TestCase):
         second_page = store.snapshot(execution_id, first_page["events"][-1]["id"])
         self.assertEqual(len(second_page["events"]), 1)
         self.assertFalse(second_page["has_more_events"])
+
+    def test_event_count_migration_backfills_existing_event_rows(self):
+        execution_id = store.create_execution(
+            "code-review", "Migrate event count.", str(self.data_dir), "trae"
+        )
+        with store.connection(write=True) as db:
+            store._event(db, execution_id, "test.event", {"index": 1})
+            db.execute("ALTER TABLE executions DROP COLUMN event_count")
+
+        store.initialize()
+
+        execution = store.get_execution(execution_id)
+        self.assertEqual(execution["event_count"], 2)
 
     def test_event_retention_keeps_only_the_most_recent_events(self):
         execution_id = store.create_execution(
