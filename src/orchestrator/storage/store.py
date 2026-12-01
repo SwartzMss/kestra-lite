@@ -812,6 +812,28 @@ def complete_task_run(execution_id, task_run_id, output_text):
         ).fetchone()
         if task is None or task["status"] != "running":
             raise Conflict("Only a running Workflow Task can be completed.")
+        pending = db.execute(
+            "SELECT pending_input_json FROM executions WHERE id = ?",
+            (execution_id,),
+        ).fetchone()["pending_input_json"]
+        if pending:
+            raise Conflict("Workflow Task cannot complete while human confirmation is pending.")
+        phases = db.execute(
+            """SELECT name, status, input_json FROM task_runs
+               WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
+               ORDER BY id""",
+            (execution_id, task_run_id),
+        ).fetchall()
+        incomplete_gates = []
+        for phase in phases:
+            definition = json.loads(phase["input_json"] or "{}")
+            if definition.get("confirm_after") and phase["status"] != "succeeded":
+                incomplete_gates.append(phase["name"])
+        if incomplete_gates:
+            raise Conflict(
+                "Required human-confirmation phase(s) were not completed: "
+                + ", ".join(incomplete_gates)
+            )
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
@@ -983,6 +1005,27 @@ def record_agent_event(execution_id, event):
                 raise Conflict(f"Declared Skill phase '{phase_id}' was not found.")
             if phase["status"] not in {"queued", "running"}:
                 raise Conflict(f"Skill phase '{phase_id}' is not available.")
+            ordered_phases = db.execute(
+                """SELECT id, name, status FROM task_runs
+                   WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
+                   ORDER BY id""",
+                (execution_id, parent_task_id),
+            ).fetchall()
+            phase_position = next(
+                (index for index, item in enumerate(ordered_phases) if item["id"] == phase["id"]),
+                None,
+            )
+            if phase_position is None:
+                raise Conflict(f"Skill phase '{phase_id}' is not part of the current Task.")
+            incomplete_predecessors = [
+                item["name"] for item in ordered_phases[:phase_position]
+                if item["status"] != "succeeded"
+            ]
+            if incomplete_predecessors:
+                raise Conflict(
+                    "Skill phases must complete in declared order; finish first: "
+                    + ", ".join(incomplete_predecessors)
+                )
             if event_type == "phase_started":
                 db.execute(
                     """UPDATE task_runs SET status = 'running',
@@ -1625,8 +1668,8 @@ def retry_execution(execution_id):
                 ),
             )
         db.execute(
-            """UPDATE executions SET status = 'queued', error = '', pending_input_json = '', ended_at = NULL,
-               event_token_hash = '' WHERE id = ?""",
+            """UPDATE executions SET status = 'queued', error = '', output_text = '',
+               pending_input_json = '', ended_at = NULL, event_token_hash = '' WHERE id = ?""",
             (execution_id,),
         )
         _event(db, execution_id, "execution.retried", {"attempt": attempt})
