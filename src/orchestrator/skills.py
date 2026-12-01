@@ -65,8 +65,10 @@ def parse_skill_phases(markdown):
         markdown,
     )
     if section:
-        fence = re.escape(chr(96) * 3)
-        code = re.search(r"(?is)" + fence + r"json\s*(.*?)" + fence, section.group(1))
+        code = re.search(
+            r"(?is)(?:`{3,}|~{3,})json\s*(.*?)\1",
+            section.group(1),
+        )
         if not code:
             raise ValueError(
                 "The 'Kestra Lite Workflow' section must contain a fenced JSON declaration."

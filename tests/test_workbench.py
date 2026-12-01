@@ -30,6 +30,17 @@ class WorkbenchStoreTests(unittest.TestCase):
         for item in self.patches:
             item.start()
         store.initialize()
+        skill_names = (
+            "code-review", "module-doc", "module-map", "skill-a", "skill-analyze",
+            "skill-b", "skill-c", "skill-document", "skill-independent", "skill-map",
+        )
+        for skill_name in skill_names:
+            skill_dir = self.data_dir / ".trae" / "skills" / skill_name
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            (skill_dir / "SKILL.md").write_text(
+                f"# {skill_name}\n",
+                encoding="utf-8",
+            )
 
     def tearDown(self):
         for item in reversed(self.patches):

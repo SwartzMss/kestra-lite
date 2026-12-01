@@ -121,6 +121,13 @@ def execute(execution):
             store.initialize_skill_phases(execution_id, task_run_id, skill["phases"])
             adapter = get_agent_adapter(definition["agent"])
             output = adapter.run(task_execution, record_output)
+            if store.has_pending_confirmation(execution_id, task_run_id):
+                store.await_confirmation(execution_id, task_run_id)
+                print(
+                    f"Execution #{execution_id} is awaiting confirmation for Task={definition['id']}.",
+                    flush=True,
+                )
+                return
             if store.is_execution_cancelling(execution_id):
                 store.finish_cancel_execution(execution_id, root_task_run_id)
                 return
