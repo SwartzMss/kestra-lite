@@ -243,3 +243,11 @@ summary { cursor: pointer; }
   .workflow-run-form input { width: 10rem; }
   .workflow-builder { padding-inline: .8rem; }
 }
+
+
+/* Execution lifecycle controls */
+.danger { border-color: #8b4855; background: #39232c; color: #ffb0b7; }
+.danger:hover { border-color: #b65b69; background: #4a2733; color: #ffd4d8; }
+.state.cancelling { color: #ffd181; background: #3a3024; }
+.state.cancelling .state-dot { background: #e3ad58; }
+.task-run-item.cancelled .task-run-marker { border-color: #8986a2; background: #8986a2; }

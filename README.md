@@ -28,6 +28,8 @@
 - Artifact 关联到具体 Task Run，并在 Web 中查看和下载。
 - SQLite 持久化 Workflow、Execution、Task Run、Event 和 Artifact。
 - Worker 单实例锁、失败状态和整次 Execution 重试。
+- 支持取消排队中的 Execution，或请求 Worker 终止正在运行的 Agent 进程。
+- 支持为每个 Workflow Task 配置超时时间；超时会终止 TRAE CLI 进程树并将 Task 标记为失败。
 - 执行详情轮询更新执行状态、Task、日志和产物。
 
 ## 本地启动
@@ -65,7 +67,8 @@ Workflow 页面使用一个轻量 JSON Task Definition，不要求编写 YAML，
     "skill": "module-map",
     "agent": "trae",
     "prompt": "梳理模块入口、核心流程和关键接口。",
-    "depends_on": []
+    "depends_on": [],
+    "timeout_seconds": 1800
   },
   {
     "id": "write-doc",
@@ -86,6 +89,7 @@ Workflow 页面使用一个轻量 JSON Task Definition，不要求编写 YAML，
 - agent：当前固定为 trae。
 - prompt：本 Task 的具体任务描述。
 - depends_on：前置 Task ID 数组；为空表示没有依赖。
+- timeout_seconds：可选，1–86400 秒；不填写表示不限制 Task 执行时间。
 
 一个 Workflow 最多包含 20 个 Task。依赖必须指向已定义 Task，且不能存在循环。执行时，上游 Task 的最终文本输出会作为上下文传给直接依赖的下游 Task。
 
@@ -130,6 +134,6 @@ kestra-lite/
 
 ## 当前边界
 
-当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 支持静态依赖 DAG 和顺序调度，但不支持并行 Task、条件分支、循环、子 Workflow、多 Worker、暂停 / 取消、定时触发或其他 Agent CLI Adapter。
+当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 支持静态依赖 DAG 和顺序调度，但不支持并行 Task、条件分支、循环、子 Workflow、多 Worker、暂停 / 恢复、定时触发或其他 Agent CLI Adapter。
 
-后续优先补齐任务级重试、执行取消 / 超时和更多 Agent Adapter；只有真实场景需要时，再考虑并行调度与条件分支。
+后续优先补齐任务级重试和更多 Agent Adapter；只有真实场景需要时，再考虑并行调度与条件分支。

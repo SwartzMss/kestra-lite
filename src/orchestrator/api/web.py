@@ -24,11 +24,12 @@ STATUS = {
     "queued": "排队中",
     "blocked": "等待依赖",
     "running": "运行中",
+    "cancelling": "取消中",
     "succeeded": "成功",
     "failed": "失败",
     "cancelled": "已取消",
 }
-RUN_STATES = ("queued", "running", "succeeded", "failed", "cancelled")
+RUN_STATES = ("queued", "running", "cancelling", "succeeded", "failed", "cancelled")
 TABS = {
     "overview": "概览",
     "steps": "步骤",
@@ -255,14 +256,18 @@ def receive_agent_event(
             destination = destination_dir / f"{uuid.uuid4().hex[:10]}-{display_name}"
             shutil.copy2(source, destination)
             media_type = mimetypes.guess_type(display_name)[0] or "application/octet-stream"
-            artifact_id = store.add_artifact(
-                execution_id,
-                event.task_run_id,
-                display_name,
-                destination,
-                media_type,
-                destination.stat().st_size,
-            )
+            try:
+                artifact_id = store.add_artifact(
+                    execution_id,
+                    event.task_run_id,
+                    display_name,
+                    destination,
+                    media_type,
+                    destination.stat().st_size,
+                )
+            except store.Conflict:
+                destination.unlink(missing_ok=True)
+                raise
             return {"accepted": True, "artifact_id": artifact_id}
         if event.event not in {"step_started", "step_completed", "step_failed", "log", "message"}:
             raise HTTPException(422, "不支持的 Agent event 类型。")
@@ -287,6 +292,19 @@ def download_artifact(execution_id: int, artifact_id: int):
         media_type=artifact["media_type"],
         filename=artifact["name"],
     )
+
+
+@app.post("/executions/{execution_id}/cancel")
+def cancel_execution(
+    execution_id: int,
+    token: str = Form(max_length=128),
+):
+    protect(token)
+    try:
+        store.request_cancel_execution(execution_id)
+    except store.Conflict as error:
+        raise HTTPException(409, str(error)) from error
+    return redirect_execution(execution_id)
 
 
 @app.post("/executions/{execution_id}/retry")

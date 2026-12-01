@@ -4,6 +4,7 @@ import time
 from contextlib import contextmanager
 
 from orchestrator.adapters.agents import get_agent_adapter
+from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.storage import store
 
 
@@ -26,14 +27,18 @@ def _write_artifact(execution_id, task_run_id, name, output, filename):
     artifact_dir.mkdir(parents=True, exist_ok=True)
     output_path = artifact_dir / filename
     output_path.write_text(output, encoding="utf-8")
-    store.add_artifact(
-        execution_id,
-        task_run_id,
-        name,
-        output_path,
-        "text/markdown; charset=utf-8",
-        output_path.stat().st_size,
-    )
+    try:
+        store.add_artifact(
+            execution_id,
+            task_run_id,
+            name,
+            output_path,
+            "text/markdown; charset=utf-8",
+            output_path.stat().st_size,
+        )
+    except Exception:
+        output_path.unlink(missing_ok=True)
+        raise
 
 
 def execute(execution):
@@ -44,6 +49,10 @@ def execute(execution):
     while True:
         task = store.claim_next_task(execution_id)
         if task is None:
+            current = store.get_execution(execution_id)
+            if current and current["status"] == "cancelling":
+                store.finish_cancel_execution(execution_id, root_task_run_id)
+                return
             task_runs = store.get_task_runs(execution_id)
             current_tasks = [
                 row for row in task_runs
@@ -68,7 +77,9 @@ def execute(execution):
                     output,
                     f"final-output-attempt-{attempt}.md",
                 )
-                store.complete_execution(execution_id, root_task_run_id, output)
+                completed = store.complete_execution(execution_id, root_task_run_id, output)
+                if not completed and store.is_execution_cancelling(execution_id):
+                    store.finish_cancel_execution(execution_id, root_task_run_id)
             else:
                 current = store.get_execution(execution_id)
                 if current and current["status"] == "running":
@@ -89,6 +100,8 @@ def execute(execution):
             "task_name": task["name"],
             "task_run_id": task_run_id,
             "dependency_outputs": definition.get("dependency_outputs", []),
+            "timeout_seconds": definition.get("timeout_seconds"),
+            "should_cancel": lambda: store.is_execution_cancelling(execution_id),
         })
 
         def record_output(line):
@@ -97,6 +110,9 @@ def execute(execution):
         try:
             adapter = get_agent_adapter(definition["agent"])
             output = adapter.run(task_execution, record_output)
+            if store.is_execution_cancelling(execution_id):
+                store.finish_cancel_execution(execution_id, root_task_run_id)
+                return
             _write_artifact(
                 execution_id,
                 task_run_id,
@@ -105,9 +121,21 @@ def execute(execution):
                 f"task-{definition['id']}-attempt-{task['attempt']}.md",
             )
             store.complete_task_run(execution_id, task_run_id, output)
+        except AgentExecutionCancelled:
+            store.finish_cancel_execution(execution_id, root_task_run_id)
+            return
         except Exception as error:
+            if store.is_execution_cancelling(execution_id):
+                store.finish_cancel_execution(execution_id, root_task_run_id)
+                return
             detail = f"{type(error).__name__}: {error}"
-            store.fail_task_run(execution_id, task_run_id, detail)
+            try:
+                store.fail_task_run(execution_id, task_run_id, detail)
+            except store.Conflict:
+                if store.is_execution_cancelling(execution_id):
+                    store.finish_cancel_execution(execution_id, root_task_run_id)
+                    return
+                raise
             print(
                 f"Execution #{execution_id} · Task={definition['id']} failed: {detail}",
                 flush=True,
@@ -132,6 +160,11 @@ def main():
             try:
                 execute(execution)
             except Exception as error:
+                if store.is_execution_cancelling(execution["id"]):
+                    store.finish_cancel_execution(
+                        execution["id"], execution["root_task_run_id"]
+                    )
+                    continue
                 detail = f"{type(error).__name__}: {error}"
                 store.fail_execution(
                     execution["id"], execution["root_task_run_id"], detail

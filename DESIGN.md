@@ -28,7 +28,8 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
     "skill": "module-map",
     "agent": "trae",
     "prompt": "梳理模块入口、核心流程和关键接口。",
-    "depends_on": []
+    "depends_on": [],
+    "timeout_seconds": 1800
   },
   {
     "id": "write-doc",
@@ -41,7 +42,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 ]
 ~~~
 
-当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。Workflow 创建后当前不提供编辑入口，避免修改已被 Execution 引用的定义。
+当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。timeout_seconds 为可选字段，范围 1–86400 秒；未设置时不限制该 Task 的执行时间。Workflow 创建后当前不提供编辑入口，避免修改已被 Execution 引用的定义。
 
 ## 执行架构
 
@@ -115,9 +116,13 @@ TRAE CLI 的 --json 输出按原始行保存为 Agent stream，不对未公开�
 
 ## 状态、重试与恢复
 
-Execution 状态：queued、running、succeeded、failed。
+Execution 状态：queued、running、cancelling、succeeded、failed、cancelled。
 
 Task Run 状态：queued、blocked、running、succeeded、failed、cancelled。
+
+取消规则：排队中的 Execution 可直接进入 cancelled；运行中的 Execution 先进入 cancelling，Worker 检测到请求后终止当前 Agent 进程树，再将当前 Task、未执行 Task 和 Workflow 根 Task Run 标记为 cancelled。取消请求会立即使 Agent event token 失效。Worker 在取消过程中异常退出时，下一次启动会将遗留的 cancelling Execution 收敛为 cancelled。
+
+超时规则：每个 Task 可独立配置 timeout_seconds（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置超时时间时不限制执行时间。
 
 当前重试粒度仍是整次 Execution：保留之前的尝试记录，重新创建 Workflow 根 Task 和全部 Workflow Task Runs。失败 Task 及其依赖链会在新 attempt 中重新执行。
 
@@ -126,7 +131,7 @@ Worker 启动时会将上次异常退出留下的 running Execution 标记为 fa
 ## 安全与数据边界
 
 - 每次 Execution 使用独立随机 event token；数据库只保存 token hash。
-- Agent event API 只接受当前运行中的 Execution 的有效 token。
+- Agent event API 只接受当前运行中的 Execution 的有效 token；进入 cancelling 后立即拒绝新的 Agent event。
 - Agent event 必须关联当前正在运行的 Workflow Task。
 - Artifact 只允许从本次 Execution 的工作目录内复制，拒绝越界路径，单文件限制 50 MiB。
 - TRAE CLI 的审批和沙箱策略沿用 CLI 配置，不由平台静默放宽。
@@ -137,13 +142,13 @@ Worker 启动时会将上次异常退出留下的 running Execution 标记为 fa
 - 并行 Task 调度和多 Worker。
 - 条件分支、循环、动态 Task 生成和子 Workflow。
 - YAML DSL、拖拽式 DAG 编辑器。
-- 单 Task 重试、暂停 / 恢复、取消和定时触发。
+- 单 Task 重试、暂停 / 恢复和定时触发。
 - Codex CLI / Claude Code 等其他 Agent Adapter。
 - 复杂权限、用户体系和多租户。
 
 ## 后续演进顺序
 
 1. 稳定 Workflow / Execution / Task Run / Event / Artifact 模型和依赖调度。
-2. 补充任务级重试、执行取消、超时和恢复。
+2. 补充任务级重试和更细粒度的失败恢复。
 3. 增加 Codex CLI / Claude Code Adapter。
 4. 在真实使用场景需要时再加入并行调度和条件分支。

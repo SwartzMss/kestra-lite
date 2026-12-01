@@ -1,8 +1,14 @@
 from pathlib import Path
+import io
+import os
+import signal
 import tempfile
+import threading
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
+from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.storage import store
@@ -341,6 +347,295 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIn("模块入口是 main", prompt)
         self.assertIn("梳理模块主线", prompt)
 
+    def test_trae_adapter_terminates_process_when_task_times_out(self):
+        class FakeProcess:
+            pid = 1234
+
+            def __init__(self):
+                self.stopped = threading.Event()
+                self.stdin = io.StringIO()
+                self.stdout = self
+
+            def __iter__(self):
+                while not self.stopped.is_set():
+                    time.sleep(0.005)
+                    yield ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def poll(self):
+                return -15 if self.stopped.is_set() else None
+
+            def terminate(self):
+                self.stopped.set()
+
+            def kill(self):
+                self.stopped.set()
+
+            def wait(self, timeout=None):
+                if not self.stopped.is_set():
+                    raise TimeoutError("process is still running")
+                return -15
+
+        process = FakeProcess()
+        with tempfile.TemporaryDirectory() as workspace:
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
+                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
+                patch.object(
+                    TraeAdapter, "_terminate_process",
+                    side_effect=lambda child: child.terminate(),
+                ),
+            ):
+                with self.assertRaisesRegex(TimeoutError, "0.01 秒"):
+                    TraeAdapter().run({
+                        "id": 1,
+                        "event_token": "token",
+                        "task_run_id": 1,
+                        "workspace": workspace,
+                        "skill_name": "demo",
+                        "prompt": "do work",
+                        "timeout_seconds": 0.01,
+                    }, lambda line: None)
+
+        self.assertTrue(process.stopped.is_set())
+
+    def test_trae_adapter_terminates_process_when_cancel_requested(self):
+        class FakeProcess:
+            pid = 1234
+
+            def __init__(self):
+                self.stopped = threading.Event()
+                self.stdin = io.StringIO()
+                self.stdout = self
+
+            def __iter__(self):
+                while not self.stopped.is_set():
+                    time.sleep(0.005)
+                    yield ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def poll(self):
+                return -15 if self.stopped.is_set() else None
+
+            def terminate(self):
+                self.stopped.set()
+
+            def kill(self):
+                self.stopped.set()
+
+            def wait(self, timeout=None):
+                if not self.stopped.is_set():
+                    raise TimeoutError("process is still running")
+                return -15
+
+        process = FakeProcess()
+        with tempfile.TemporaryDirectory() as workspace:
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
+                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
+                patch.object(
+                    TraeAdapter, "_terminate_process",
+                    side_effect=lambda child: child.terminate(),
+                ),
+            ):
+                with self.assertRaises(AgentExecutionCancelled):
+                    TraeAdapter().run({
+                        "id": 1,
+                        "event_token": "token",
+                        "task_run_id": 1,
+                        "workspace": workspace,
+                        "skill_name": "demo",
+                        "prompt": "do work",
+                        "should_cancel": lambda: True,
+                    }, lambda line: None)
+
+        self.assertTrue(process.stopped.is_set())
+
+    @unittest.skipIf(os.name == "nt", "POSIX process-group behavior")
+    def test_trae_termination_kills_remaining_process_group_after_parent_exits(self):
+        class FakeProcess:
+            pid = 1234
+
+            def __init__(self):
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                self.returncode = -signal.SIGTERM
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = -signal.SIGTERM
+
+            def kill(self):
+                self.returncode = -signal.SIGKILL
+
+        process = FakeProcess()
+        with patch("orchestrator.adapters.agents.trae.os.killpg") as killpg:
+            TraeAdapter._terminate_process(process)
+
+        self.assertEqual(
+            killpg.call_args_list,
+            [
+                call(1234, signal.SIGTERM),
+                call(1234, signal.SIGKILL),
+            ],
+        )
+
+    def test_task_timeout_seconds_is_optional_and_bounded(self):
+        valid = store.validate_workflow_tasks([
+            {
+                "id": "bounded",
+                "skill": "skill-a",
+                "prompt": "A",
+                "timeout_seconds": 60,
+            },
+            {
+                "id": "unbounded",
+                "skill": "skill-b",
+                "prompt": "B",
+            },
+        ])
+        self.assertEqual(valid[0]["timeout_seconds"], 60)
+        self.assertIsNone(valid[1]["timeout_seconds"])
+
+        for invalid in (0, -1, 86401, True, "60"):
+            with self.subTest(timeout_seconds=invalid):
+                with self.assertRaisesRegex(ValueError, "timeout_seconds"):
+                    store.validate_workflow_tasks([
+                        {
+                            "id": "invalid",
+                            "skill": "skill-a",
+                            "prompt": "A",
+                            "timeout_seconds": invalid,
+                        },
+                    ])
+
+    def test_queued_execution_can_be_cancelled_without_worker(self):
+        execution_id = store.create_execution(
+            "code-review", "Review the change.", str(self.data_dir), "trae"
+        )
+        self.assertEqual(store.request_cancel_execution(execution_id), "cancelled")
+        self.assertEqual(store.get_execution(execution_id)["status"], "cancelled")
+        self.assertIsNone(store.claim())
+        task_statuses = [row["status"] for row in store.get_task_runs(execution_id)]
+        self.assertTrue(task_statuses)
+        self.assertTrue(all(status == "cancelled" for status in task_statuses))
+        events = store.get_events(execution_id)
+        self.assertTrue(any(row["event_type"] == "execution.cancelled" for row in events))
+
+    def test_running_execution_cancel_waits_for_worker_finalization(self):
+        execution, task = self.create_and_claim()
+        store.record_agent_event(execution["id"], {
+            "event": "step_started",
+            "task_run_id": task["id"],
+            "step_id": "inspect",
+            "name": "检查文件",
+        })
+
+        self.assertEqual(
+            store.request_cancel_execution(execution["id"]), "cancelling"
+        )
+        self.assertEqual(store.get_execution(execution["id"])["status"], "cancelling")
+        self.assertFalse(store.authenticate_event(execution["id"], execution["event_token"]))
+        self.assertIsNone(store.claim_next_task(execution["id"]))
+        self.assertFalse(
+            store.complete_execution(execution["id"], execution["root_task_run_id"], "late output")
+        )
+        with self.assertRaises(store.Conflict):
+            store.complete_task_run(execution["id"], task["id"], "late output")
+
+        self.assertTrue(
+            store.finish_cancel_execution(execution["id"], execution["root_task_run_id"])
+        )
+        self.assertEqual(store.get_execution(execution["id"])["status"], "cancelled")
+        statuses = [row["status"] for row in store.get_task_runs(execution["id"])]
+        self.assertTrue(all(status == "cancelled" for status in statuses))
+        self.assertFalse(
+            store.finish_cancel_execution(execution["id"], execution["root_task_run_id"])
+        )
+
+    def test_worker_stops_workflow_when_active_task_requests_cancellation(self):
+        workflow_id = store.create_workflow("cancel-flow", [
+            {"id": "first", "skill": "skill-a", "prompt": "A", "depends_on": []},
+            {"id": "second", "skill": "skill-b", "prompt": "B", "depends_on": ["first"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        execution = store.claim()
+        calls = []
+
+        class CancellingAdapter:
+            def run(self, task_execution, on_output):
+                calls.append(task_execution["skill_name"])
+                store.request_cancel_execution(execution_id)
+                return "This output must not be committed."
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=CancellingAdapter()):
+            execute(execution)
+
+        self.assertEqual(calls, ["skill-a"])
+        self.assertEqual(store.get_execution(execution_id)["status"], "cancelled")
+        task_states = {
+            row["external_id"]: row["status"]
+            for row in store.get_task_runs(execution_id)
+            if row["task_type"] == "workflow_task"
+        }
+        self.assertEqual(task_states["workflow:first"], "cancelled")
+        self.assertEqual(task_states["workflow:second"], "cancelled")
+        self.assertFalse(any(item["name"] == "Final output" for item in store.get_artifacts(execution_id)))
+
+    def test_worker_passes_task_timeout_to_agent_adapter(self):
+        workflow_id = store.create_workflow("timeout-flow", [
+            {
+                "id": "bounded",
+                "skill": "skill-a",
+                "prompt": "A",
+                "depends_on": [],
+                "timeout_seconds": 15,
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        execution = store.claim()
+        observed = {}
+
+        class TimeoutAdapter:
+            def run(self, task_execution, on_output):
+                observed["timeout_seconds"] = task_execution["timeout_seconds"]
+                raise TimeoutError("Task 超时：运行时间超过 15 秒。")
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=TimeoutAdapter()):
+            execute(execution)
+
+        self.assertEqual(observed["timeout_seconds"], 15)
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+        task = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["task_type"] == "workflow_task"
+        )
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("15 秒", task["error"])
+
+    def test_worker_recovery_finalizes_pending_cancellation(self):
+        execution, task = self.create_and_claim()
+        store.request_cancel_execution(execution["id"])
+        store.recover_worker()
+        self.assertEqual(store.get_execution(execution["id"])["status"], "cancelled")
+        self.assertTrue(
+            all(row["status"] == "cancelled" for row in store.get_task_runs(execution["id"]))
+        )
+
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())
@@ -352,6 +647,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             "/api/executions/{execution_id}/events",
             "/api/executions/{execution_id}/snapshot",
             "/executions/{execution_id}/retry",
+            "/executions/{execution_id}/cancel",
         }
         self.assertTrue(expected.issubset(paths))
 
