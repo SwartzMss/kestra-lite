@@ -202,6 +202,10 @@ def execute(execution):
                     f"finalize cancellation for Execution #{execution_id}",
                 )
                 return
+            if not isinstance(output, str) or not output.strip():
+                raise RuntimeError(
+                    "TRAE CLI returned an empty final message; Task cannot succeed without output."
+                )
             _write_artifact(
                 execution_id,
                 task_run_id,
