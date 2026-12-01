@@ -566,7 +566,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(observed["cwd"], Path(workspace))
         self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
         self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
-        self.assertIn("用户任务：\\n" + prompt, process.stdin.content)
+        self.assertIn("用户任务：\n" + prompt, process.stdin.content)
         self.assertIn("step-start --id", process.stdin.content)
         self.assertIn("event_cli.py", process.stdin.content)
         self.assertTrue(process.stdin.closed)
