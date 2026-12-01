@@ -113,7 +113,7 @@ Skill 按以下顺序查找，使用第一个找到的文件：
 5. 当前进程用户目录下的 `~/.trae/skills/<name>/SKILL.md`。
 6. 当前进程用户目录下的 `~/.agents/skills/<name>/SKILL.md`。
 
-**发现文件不等于 Agent 已加载该 Skill。** 当前平台读取 `SKILL.md` 以解析阶段，但 Adapter 提示词只传递 Skill 名称，尚未传递解析出的文件路径或完整正文。因此还需要确认 TRAE 能按名称加载预期的 Skill，尤其是多个目录存在同名 Skill 时。
+**平台解析与 Agent 加载是两个动作。** Worker 会把最终解析出的 `SKILL.md` 绝对路径显式传给 Agent，并要求 Agent 开始工作前读取该文件，避免仅凭名称猜测 Skill 内容或误用其他目录中的同名 Skill。Worker 用户必须能够访问这个路径。
 
 ### 执行权限与输出
 
