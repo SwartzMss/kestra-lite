@@ -35,7 +35,7 @@
     "depends_on": ["map-module"]
   }
 ]' required></textarea>
-        <small class="muted">每个 Task 由一个已安装 Skill 执行。depends_on 声明前置 Task ID；timeout_seconds 可选，单位秒，未设置表示不限制执行时间。</small>
+        <small class="muted">每个 Task 必须能在工作目录的 .trae/skills、.agents/skills，或 Worker 用户目录的 .trae-cn/skills、.trae/skills、.agents/skills 中找到 SKILL.md。depends_on 声明前置 Task ID；timeout_seconds 可选。</small>
       </div>
       <details class="definition-help">
         <summary>查看字段说明</summary>

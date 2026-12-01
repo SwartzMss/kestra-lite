@@ -15,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from orchestrator.skills import SkillNotFound, resolve_skill
 from orchestrator.storage import store
 
 
@@ -24,12 +25,15 @@ STATUS = {
     "queued": "排队中",
     "blocked": "等待依赖",
     "running": "运行中",
+    "awaiting_input": "等待人工确认",
+    "waiting": "等待确认",
+    "not_reported": "未上报",
     "cancelling": "取消中",
     "succeeded": "成功",
     "failed": "失败",
     "cancelled": "已取消",
 }
-RUN_STATES = ("queued", "running", "cancelling", "succeeded", "failed", "cancelled")
+RUN_STATES = ("queued", "running", "awaiting_input", "cancelling", "succeeded", "failed", "cancelled")
 TABS = {
     "overview": "概览",
     "steps": "步骤",
@@ -42,6 +46,7 @@ class AgentEvent(BaseModel):
     event: str = Field(min_length=1, max_length=40)
     task_run_id: int | None = Field(default=None, gt=0)
     step_id: str | None = Field(default=None, max_length=120)
+    phase_id: str | None = Field(default=None, max_length=80)
     name: str | None = Field(default=None, max_length=160)
     parent_step_id: str | None = Field(default=None, max_length=120)
     input_data: object | None = Field(default=None, alias="input")
@@ -149,10 +154,18 @@ def create_workflow_execution(
 ):
     protect(token)
     working_dir = _resolve_workspace(workspace)
+    workflow = store.get_workflow(workflow_id)
+    if workflow is None or workflow["agent"] != "workflow":
+        raise HTTPException(404, "Workflow 不存在。")
     try:
+        definition = json.loads(workflow["definition_json"])
+        for task in definition.get("tasks", []):
+            resolve_skill(working_dir, task["skill"])
         execution_id = store.create_workflow_execution(workflow_id, working_dir)
     except store.Conflict as error:
         raise HTTPException(404, str(error)) from error
+    except SkillNotFound as error:
+        raise HTTPException(422, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return redirect_execution(execution_id)
@@ -174,7 +187,10 @@ def create_execution(
         raise HTTPException(422, "请填写本次执行任务。")
     working_dir = _resolve_workspace(workspace)
     try:
+        resolve_skill(working_dir, skill_name)
         execution_id = store.create_execution(skill_name, prompt, working_dir, "trae")
+    except SkillNotFound as error:
+        raise HTTPException(422, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return redirect_execution(execution_id)
@@ -197,6 +213,12 @@ def execution_detail(
     )
     events = _event_rows(store.get_events(execution_id))
     artifacts = store.get_artifacts(execution_id)
+    pending_input = None
+    if execution["pending_input_json"]:
+        try:
+            pending_input = json.loads(execution["pending_input_json"])
+        except (TypeError, ValueError):
+            pending_input = None
     return templates.TemplateResponse(
         request=request,
         name="detail.html",
@@ -206,6 +228,7 @@ def execution_detail(
             "current_attempt": current_attempt,
             "events": events,
             "artifacts": artifacts,
+            "pending_input": pending_input,
             "tab": tab,
             "tabs": TABS,
             "statuses": STATUS,
@@ -274,7 +297,10 @@ def receive_agent_event(
                 destination.unlink(missing_ok=True)
                 raise
             return {"accepted": True, "artifact_id": artifact_id}
-        if event.event not in {"step_started", "step_completed", "step_failed", "log", "message"}:
+        if event.event not in {
+            "step_started", "step_completed", "step_failed",
+            "phase_started", "phase_completed", "log", "message",
+        }:
             raise HTTPException(422, "不支持的 Agent event 类型。")
         task_run_id = store.record_agent_event(execution_id, payload)
         return {"accepted": True, "task_run_id": task_run_id}
@@ -297,6 +323,23 @@ def download_artifact(execution_id: int, artifact_id: int):
         media_type=artifact["media_type"],
         filename=artifact["name"],
     )
+
+
+@app.post("/executions/{execution_id}/confirm")
+def confirm_execution(
+    execution_id: int,
+    token: str = Form(max_length=128),
+    decision: str = Form(max_length=20),
+    response: str = Form(default="", max_length=8000),
+):
+    protect(token)
+    try:
+        store.resume_execution(execution_id, decision, response)
+    except store.Conflict as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return redirect_execution(execution_id)
 
 
 @app.post("/executions/{execution_id}/cancel")
