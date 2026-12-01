@@ -461,6 +461,24 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(rows["workflow:next"], "cancelled")
         self.assertEqual(store.get_execution(execution_id)["status"], "failed")
 
+    def test_worker_rejects_empty_final_output(self):
+        execution_id = store.create_execution(
+            "code-review", "Return a non-empty summary.", str(self.data_dir), "trae"
+        )
+        execution = store.claim()
+
+        class EmptyOutputAdapter:
+            def run(self, task_execution, on_output):
+                return "  \n"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=EmptyOutputAdapter()):
+            execute(execution)
+
+        current = store.get_execution(execution_id)
+        self.assertEqual(current["status"], "failed")
+        self.assertIn("empty final message", current["error"])
+        self.assertEqual(store.get_artifacts(execution_id), [])
+
     def test_worker_executes_a_multi_task_workflow(self):
         workflow_id = store.create_workflow("worker-flow", [
             {"id": "first", "skill": "skill-a", "prompt": "A", "depends_on": []},

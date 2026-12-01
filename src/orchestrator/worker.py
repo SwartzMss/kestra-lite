@@ -131,6 +131,10 @@ def execute(execution):
             if store.is_execution_cancelling(execution_id):
                 store.finish_cancel_execution(execution_id, root_task_run_id)
                 return
+            if not isinstance(output, str) or not output.strip():
+                raise RuntimeError(
+                    "TRAE CLI returned an empty final message; Task cannot succeed without output."
+                )
             _write_artifact(
                 execution_id,
                 task_run_id,
