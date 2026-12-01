@@ -2,7 +2,7 @@
 {% block title %}{{ execution.skill_name }} · Execution #{{ execution.id }} · Kestra Lite{% endblock %}
 {% block actions %}
 <a class="button ghost" href="/executions/{{ execution.id }}">{{ icon('refresh') }} 刷新</a>
-{% if execution.status in ['queued', 'running'] %}
+{% if execution.status in ['queued', 'running', 'awaiting_input'] %}
 <form action="/executions/{{ execution.id }}/cancel" method="post" class="inline-form" onsubmit="return confirm('确定取消这次 Execution 吗？')">
   <input type="hidden" name="token" value="{{ csrf }}"><button class="danger" type="submit">取消执行</button>
 </form>
@@ -31,6 +31,26 @@
     <div class="execution-meta"><span>任务：{{ execution.prompt }}</span></div>
   </section>
 
+  {% if execution.status == 'awaiting_input' and pending_input %}
+  <section class="surface panel approval-panel">
+    <div class="section-heading"><h2>等待人工确认</h2><span class="state awaiting_input">暂停中</span></div>
+    <p>{{ pending_input.message }}</p>
+    <p class="muted">阶段：{{ pending_input.phase_name }}（{{ pending_input.phase_id }}）</p>
+    <details open><summary>阶段结果</summary><pre>{{ pending_input.output|tojson(indent=2) }}</pre></details>
+    <form id="confirmation-form" action="/executions/{{ execution.id }}/confirm" method="post">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <div class="field">
+        <label for="confirmation-response">确认意见 / 修改要求</label>
+        <textarea id="confirmation-response" name="response" rows="3" maxlength="8000" placeholder="确认可留空；如需修改，请填写具体意见。"></textarea>
+      </div>
+      <div class="inline-form">
+        <button class="primary" type="submit" name="decision" value="approve">确认并继续</button>
+        <button class="secondary" type="submit" name="decision" value="revise">退回当前阶段修改</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
+
   {% if tab == 'overview' or tab == 'steps' %}
   <section class="surface panel">
     <div class="section-heading"><h2>Task Runs</h2><span class="muted" id="task-run-count">{{ task_runs|length }} 个步骤</span></div>
@@ -39,7 +59,7 @@
       <li class="task-run-item {{ task.status }} {% if task.parent_id %}nested{% endif %}" data-task-run-id="{{ task.id }}" {% if task.parent_id %}style="margin-inline-start: 1.4rem"{% endif %}>
         <div class="task-run-marker"></div>
         <div class="task-run-content">
-          <div class="task-run-heading"><strong>{{ task.name }}</strong>{{ state_badge(task.status) }}{% if task.reused_from_task_run_id %}<span class="tag">复用历史结果</span>{% endif %}</div>
+          <div class="task-run-heading"><strong>{{ task.name }}</strong>{{ state_badge(task.status) }}{% if task.task_type == 'skill_phase' %}<span class="tag">Skill 阶段</span>{% endif %}{% if task.reused_from_task_run_id %}<span class="tag">复用历史结果</span>{% endif %}</div>
           <div class="metadata"><span>{% if task.reused_from_task_run_id %}复用来源 #{{ task.reused_from_task_run_id }}{% else %}尝试 {{ task.attempt }}{% endif %}</span><span>{{ task.started_at or '等待执行' }}</span>{% if task.ended_at %}<span>{{ task.ended_at }}</span>{% endif %}</div>
           {% if execution.status == 'failed' and task.task_type == 'workflow_task' and task.attempt == current_attempt and task.status == 'failed' %}
           <form action="/executions/{{ execution.id }}/tasks/{{ task.id }}/retry" method="post" class="inline-form task-retry-form">
@@ -85,7 +105,7 @@
   const executionId = root.dataset.executionId;
   const csrfToken = root.dataset.csrf || "";
   let lastEventId = Number(root.dataset.initialEventId || 0);
-  const terminal = new Set(["succeeded", "failed", "cancelled"]);
+  const terminal = new Set(["succeeded", "failed", "cancelled", "awaiting_input"]);
   const statusLabels = {{ statuses|tojson }};
   const statusNode = document.getElementById("execution-status");
   const taskList = document.getElementById("task-run-list");
@@ -117,6 +137,7 @@
       const heading = addText(body, "div", "task-run-heading", "");
       addText(heading, "strong", "", task.name);
       addText(heading, "span", "state " + task.status, statusLabels[task.status] || task.status);
+      if (task.task_type === "skill_phase") addText(heading, "span", "tag", "Skill 阶段");
       if (task.reused_from_task_run_id) addText(heading, "span", "tag", "复用历史结果");
       const attemptText = task.reused_from_task_run_id
         ? "复用来源 #" + task.reused_from_task_run_id
@@ -185,6 +206,10 @@
       if (!response.ok) return;
       const data = await response.json();
       const execution = data.execution;
+      if (execution.status === "awaiting_input" && !document.getElementById("confirmation-form")) {
+        window.location.reload();
+        return;
+      }
       statusNode.className = "state " + execution.status;
       statusNode.textContent = statusLabels[execution.status] || execution.status;
       renderTasks(data.task_runs, execution.status);

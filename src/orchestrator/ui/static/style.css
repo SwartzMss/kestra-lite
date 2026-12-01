@@ -121,7 +121,10 @@ td a { text-decoration: none; }
 .state .icon { inline-size: 1rem; block-size: 1rem; }
 .state.approved, .state.succeeded { color: var(--success); background: #203a39; }
 .state.failed { color: var(--failed); background: #482933; }
-.state.awaiting_review, .state.waiting { color: var(--waiting); background: #42372e; }
+.state.awaiting_review, .state.awaiting_input, .state.waiting { color: var(--waiting); background: #42372e; }
+.approval-panel { border-color: var(--waiting); }
+.approval-panel form { margin-top: 1rem; }
+.approval-panel .inline-form { display: flex; flex-wrap: wrap; gap: .6rem; }
 .state.running { color: var(--info); background: #262f4d; }
 .section-tabs { display: flex; gap: .28rem; padding: .5rem; overflow: auto; border-bottom: 1px solid var(--line); background: var(--surface); }
 .section-tabs a, .inline-tabs a { padding: .38rem .7rem; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted); text-decoration: none; white-space: nowrap; }
