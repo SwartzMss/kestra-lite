@@ -62,10 +62,12 @@ Workflow Worker
          └── TRAE CLI exec --json
                 ├── raw JSONL -> Task Events
                 └── Skill progress helper
-                       ├── step_started
-                       ├── step_completed / step_failed
+                       ├── step_started / step_completed / step_failed
+                       ├── phase_started / phase_completed
                        ├── log / message
                        └── artifact
+                              │
+                              └── confirm_after -> awaiting_input -> approve / revise
   │
   ▼
 SQLite Repository
@@ -114,15 +116,19 @@ Workflow Task 是引擎控制的调度单元；Agent 阶段是 Task 执行期间
 
 TRAE CLI 的 --json 输出按原始行保存为 Agent stream，不对未公开的 CLI JSON 字段作假设。进度上报协议是平台自己的稳定契约。
 
+Skill 阶段由平台在 Agent 启动前从 `SKILL.md` 解析并创建子 Task Run。Worker 将解析到的绝对文件路径传给 Agent，要求先读取该文件及其相对资源；阶段事件必须按声明顺序上报。标记 `confirm_after` 的阶段完成后，Execution 进入 `awaiting_input`，Agent 进程停止，等待用户确认或退回修改。
+
 ## 状态、重试与恢复
 
-Execution 状态：queued、running、cancelling、succeeded、failed、cancelled。
+Execution 状态：queued、running、awaiting_input、cancelling、succeeded、failed、cancelled。
 
-Task Run 状态：queued、blocked、running、succeeded、failed、cancelled。
+Task Run 状态：queued、blocked、running、waiting、succeeded、failed、cancelled；Skill 阶段还使用 not_reported 表示 Agent 未上报该阶段。
 
-取消规则：排队中的 Execution 可直接进入 cancelled；运行中的 Execution 先进入 cancelling，Worker 检测到请求后终止当前 Agent 进程树，再将当前 Task、未执行 Task 和 Workflow 根 Task Run 标记为 cancelled。取消请求会立即使 Agent event token 失效。Worker 在取消过程中异常退出时，下一次启动会将遗留的 cancelling Execution 收敛为 cancelled。
+取消规则：排队中或等待人工确认的 Execution 可直接进入 cancelled；运行中的 Execution 先进入 cancelling，Worker 检测到请求后终止当前 TRAE CLI 进程树，再将当前 Task、未执行 Task 和 Workflow 根 Task Run 标记为 cancelled。取消请求会立即使 Agent event token 失效。Worker 收到 SIGTERM 时会先执行 Adapter 清理；Worker 在异常退出后重启时，会将遗留的 cancelling Execution 收敛为 cancelled。
 
-超时规则：每个 Task 可独立配置 timeout_seconds（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置超时时间时不限制执行时间。
+人工确认规则：confirm_after 阶段完成后，当前 Workflow Task 和根 Task Run 进入 waiting，Execution 进入 awaiting_input。用户 approve 后从下一阶段继续；revise 会重新排队当前阶段并附带修改意见。必需确认阶段未完成时，Task 不允许成功结束。
+
+超时规则：每个 Task 可独立配置 timeout_seconds（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制执行时间。
 
 重试支持两种粒度：
 
@@ -131,15 +137,16 @@ Task Run 状态：queued、blocked、running、succeeded、failed、cancelled。
 
 每次重试仍创建新的 Workflow 根 Task Run，所有 Task Run 属于同一个 Workflow Attempt；复用结果通过 reused_from_task_run_id 指向来源 Task Run。
 
-Worker 启动时会将上次异常退出留下的 running Execution 标记为 failed。旧版单 Agent Execution 会在初始化时迁移为单 Task Workflow，历史终态记录保留。
+Worker 启动时会优先恢复带有待确认请求的 Execution，使其继续保持 awaiting_input；其他异常退出留下的 running Execution 标记为 failed。旧版单 Agent Execution 会在初始化时迁移为单 Task Workflow，历史终态记录保留。
 
 ## 安全与数据边界
 
 - 每次 Execution 使用独立随机 event token；数据库只保存 token hash。
 - Agent event API 只接受当前运行中的 Execution 的有效 token；进入 cancelling 后立即拒绝新的 Agent event。
 - Agent event 必须关联当前正在运行的 Workflow Task。
-- Artifact 只允许从本次 Execution 的工作目录内复制，拒绝越界路径，单文件限制 50 MiB。
-- TRAE CLI 的审批和沙箱策略沿用 CLI 配置，不由平台静默放宽。
+- Artifact 只允许从本次 Execution 的工作目录内登记，拒绝越界路径，单文件限制 50 MiB，并按所属 Task Run / Attempt 展示。
+- TRAE CLI Adapter 固定使用 `--sandbox read-only` 与 `--ask-for-approval never`，不继承用户默认策略。read-only 模式适合分析类 Skill，不允许 Agent 写入工作目录；需要 Agent 生成工作区文件的场景当前不支持。
+- 每个 Execution 最多保留最近 10,000 条 Event；详情页按游标分页读取事件。
 - SQLite 保存业务状态和事件；Artifact 文件存放在本地数据目录。
 
 ## 当前不做
@@ -147,13 +154,13 @@ Worker 启动时会将上次异常退出留下的 running Execution 标记为 fa
 - 并行 Task 调度和多 Worker。
 - 条件分支、循环、动态 Task 生成和子 Workflow。
 - YAML DSL、拖拽式 DAG 编辑器。
-- 暂停 / 恢复和定时触发。
-- Codex CLI / Claude Code 等其他 Agent Adapter。
+- 定时触发。
+- Codex CLI / Claude Code 等其他 Agent Adapter；当前只维护 TRAE CLI Adapter。
 - 复杂权限、用户体系和多租户。
 
 ## 后续演进顺序
 
-1. 稳定 Workflow / Execution / Task Run / Event / Artifact 模型和依赖调度。
-2. 补充任务级重试和更细粒度的失败恢复。
-3. 增加 Codex CLI / Claude Code Adapter。
-4. 在真实使用场景需要时再加入并行调度和条件分支。
+1. 稳定 TRAE CLI 执行、Skill 阶段、人工确认和 Worker 生命周期。
+2. 补齐 Event / Artifact 的历史查询、保留策略与磁盘清理。
+3. 增强真实 TRAE CLI 环境下的端到端验证。
+4. 只有真实场景需要时，再评估并行调度或其他 Workflow 能力；当前不扩展其他 Agent CLI。
