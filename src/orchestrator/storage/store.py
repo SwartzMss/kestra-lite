@@ -1331,7 +1331,7 @@ def fail_execution(execution_id, root_task_run_id, error):
 def recover_worker():
     with connection(write=True) as db:
         interrupted = db.execute(
-            "SELECT id, status FROM executions WHERE status IN ('running', 'cancelling')"
+            "SELECT id, status, pending_input_json FROM executions WHERE status IN ('running', 'cancelling')"
         ).fetchall()
         for execution in interrupted:
             roots = db.execute(
@@ -1356,6 +1356,52 @@ def recover_worker():
                     "reason": "worker_recovered_cancellation",
                 })
                 continue
+
+            if execution["pending_input_json"]:
+                try:
+                    pending = json.loads(execution["pending_input_json"])
+                except (TypeError, ValueError):
+                    pending = None
+                if pending:
+                    task = db.execute(
+                        """SELECT parent_id, status FROM task_runs WHERE id = ?
+                           AND execution_id = ? AND task_type = 'workflow_task'""",
+                        (pending.get("task_run_id"), execution["id"]),
+                    ).fetchone()
+                    root = next(
+                        (item for item in roots if task and item["id"] == task["parent_id"]),
+                        None,
+                    )
+                    if task and task["status"] == "running" and root:
+                        resume_state = {
+                            "resume_context": json.dumps(
+                                pending.get("output", {}), ensure_ascii=False
+                            )[:12000],
+                            "resume_from_phase": pending.get("phase_id", ""),
+                            "resume_action": "approve",
+                        }
+                        db.execute(
+                            """UPDATE task_runs SET status = 'waiting', output_json = ?
+                               WHERE id = ? AND status = 'running'""",
+                            (json.dumps(resume_state, ensure_ascii=False), pending["task_run_id"]),
+                        )
+                        db.execute(
+                            "UPDATE task_runs SET status = 'waiting' WHERE id = ? AND status = 'running'",
+                            (root["id"],),
+                        )
+                        db.execute(
+                            """UPDATE executions SET status = 'awaiting_input',
+                               event_token_hash = '' WHERE id = ? AND status = 'running'""",
+                            (execution["id"],),
+                        )
+                        _event(db, execution["id"], "execution.awaiting_input", {
+                            "task_run_id": pending["task_run_id"],
+                            "phase_id": pending.get("phase_id", ""),
+                            "phase_name": pending.get("phase_name", ""),
+                            "message": pending.get("message", "请确认阶段结果。"),
+                            "recovered": True,
+                        }, pending["task_run_id"])
+                        continue
 
             for root in roots:
                 db.execute(

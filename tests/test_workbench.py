@@ -551,6 +551,27 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(retried["workflow_attempt"], 2)
         self.assertEqual(task["definition"]["prompt"], "old prompt")
 
+    def test_worker_recovery_preserves_pending_skill_confirmation(self):
+        execution, task = self.create_and_claim()
+        store.initialize_skill_phases(execution["id"], task["id"], [
+            {"id": "collect", "name": "收集", "confirm_after": True},
+        ])
+        store.record_agent_event(execution["id"], {
+            "event": "phase_completed",
+            "task_run_id": task["id"],
+            "phase_id": "collect",
+            "output": {"summary": "收集结果"},
+        })
+
+        store.recover_worker()
+
+        current = store.get_execution(execution["id"])
+        self.assertEqual(current["status"], "awaiting_input")
+        self.assertTrue(current["pending_input_json"])
+        statuses = {row["id"]: row["status"] for row in store.get_task_runs(execution["id"])}
+        self.assertEqual(statuses[task["id"]], "waiting")
+        self.assertEqual(statuses[execution["root_task_run_id"]], "waiting")
+
     def test_worker_recovery_closes_running_task_and_agent_steps(self):
         execution, task = self.create_and_claim()
         store.record_agent_event(execution["id"], {
