@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "kestra-lite"
 version = "0.1.0"
-description = "A lightweight execution and review UI for coding-agent workflows."
+description = "A lightweight workflow orchestrator for Agent and Skill execution."
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115,<1",

@@ -46,6 +46,7 @@ class TraeAdapter(AgentAdapter):
                 f"{base_url}/api/executions/{execution['id']}/events"
             )
             env["KESTRA_LITE_EVENT_TOKEN"] = execution["event_token"]
+            env["KESTRA_LITE_TASK_RUN_ID"] = str(execution["task_run_id"])
 
             with subprocess.Popen(
                 command,
@@ -81,16 +82,35 @@ class TraeAdapter(AgentAdapter):
 
     @staticmethod
     def _build_prompt(execution, helper_command):
-        return f"""你正在 Kestra Lite 中执行一个 Skill 工作流。
+        dependency_outputs = execution.get("dependency_outputs", [])
+        dependency_sections = []
+        remaining_chars = 30000
+        for item in dependency_outputs:
+            if remaining_chars <= 0:
+                break
+            text = str(item.get("text", ""))
+            truncated = len(text) > remaining_chars
+            text = text[:remaining_chars]
+            dependency_sections.append(
+                f"### 上游 Task：{item['name']}（{item['task_id']}）\n{text}"
+                + ("\n[上游输出已截断]" if truncated else "")
+            )
+            remaining_chars -= len(text)
+        dependency_context = "\n\n".join(dependency_sections) or "当前 Task 没有显式上游依赖。"
+        return f"""你正在 Kestra Lite 中执行一个 Workflow Task。
 
+Task：{execution.get('task_name', execution['skill_name'])}
 Skill：{execution['skill_name']}
 用户任务：
 {execution['prompt']}
 
-请按该 Skill 自身的说明完成任务。不要假设存在 Git、Wiki 或其他固定业务数据源。
+上游 Task 输出：
+{dependency_context}
+
+请按该 Skill 自身的说明完成本 Task。只处理本 Task 的输入和目标，不要假设存在 Git、Wiki 或其他固定业务数据源。
 
 执行过程上报协议：
-Kestra Lite 会把你上报的阶段、日志和产物显示在 Execution 页面。请在每个有意义的阶段开始和结束时调用下面的本地事件工具。不要伪造完成事件；只有真实完成后才能上报 step-complete。
+Kestra Lite 会把你上报的阶段、日志和产物显示在当前 Task 下。请在每个有意义的阶段开始 / 结束时调用下面的本地事件工具。不要伪造完成事件；只有真实完成后才能上报 step-complete。
 
 工具命令前缀：
 {helper_command}
@@ -104,9 +124,9 @@ Kestra Lite 会把你上报的阶段、日志和产物显示在 Execution 页面
 - artifact --path <工作目录内的相对文件路径>，可带 --name <展示名称>
 
 要求：
-1. 步骤应反映实际工作阶段，不要把每次思考或每条工具调用都拆成步骤。
-2. 步骤 ID 在一次 Execution 内保持稳定；有子步骤时使用 --parent 关联父步骤。
+1. 步骤应反映当前 Task 的真实工作阶段，不要把每次思考或每条工具调用都拆成步骤。
+2. 步骤 ID 在当前 Task 内保持稳定；有子步骤时使用 --parent 关联父步骤。
 3. 对重要阶段提供简洁的输入、输出摘要。
 4. 生成文件后使用 artifact 登记相对工作目录的文件路径。
-5. 即使没有阶段需要拆分，也应正常完成任务并给出最终答复。
+5. 当前 Task 完成后，给出可供后续 Task 使用的清晰结果摘要。
 """

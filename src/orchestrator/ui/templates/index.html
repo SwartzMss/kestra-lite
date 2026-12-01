@@ -37,7 +37,7 @@
           <th scope="row"><a class="mono" href="/executions/{{ item.id }}">#{{ item.id }}</a></th>
           <td><a href="/executions/{{ item.id }}">{{ item.skill_name }}</a></td>
           <td class="task-summary">{{ item.prompt }}</td>
-          <td><span class="tag">{{ item.agent|upper }} CLI</span></td>
+          <td><span class="tag">{% if item.agent == 'workflow' %}Workflow{% else %}{{ item.agent|upper }} CLI{% endif %}</span></td>
           <td>{{ item.created_at }}</td>
           <td>{{ state_badge(item.status) }}</td>
         </tr>

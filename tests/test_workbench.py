@@ -3,8 +3,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.storage import store
+from orchestrator.worker import execute
 
 
 class WorkbenchStoreTests(unittest.TestCase):
@@ -33,88 +35,320 @@ class WorkbenchStoreTests(unittest.TestCase):
         )
         execution = store.claim()
         self.assertEqual(execution["id"], execution_id)
-        return execution
+        task = store.claim_next_task(execution_id)
+        self.assertIsNotNone(task)
+        return execution, task
 
     def test_execution_registers_skill_workflow(self):
-        execution = self.create_and_claim()
+        execution, task = self.create_and_claim()
         row = store.get_execution(execution["id"])
         workflows = store.list_workflows()
         self.assertEqual(row["skill_name"], "code-review")
         self.assertEqual(row["agent"], "trae")
         self.assertEqual(row["status"], "running")
+        self.assertEqual(task["definition"]["skill"], "code-review")
         self.assertEqual(len(workflows), 1)
         self.assertEqual(workflows[0]["skill_name"], "code-review")
 
-    def test_agent_can_report_nested_steps_and_outputs(self):
-        execution = self.create_and_claim()
+    def test_agent_can_report_nested_steps_under_current_workflow_task(self):
+        execution, task = self.create_and_claim()
         execution_id = execution["id"]
         root_id = execution["root_task_run_id"]
+        task_id = task["id"]
 
         self.assertTrue(store.authenticate_event(execution_id, execution["event_token"]))
         parent_id = store.record_agent_event(execution_id, {
-            "event": "step_started", "step_id": "analyze", "name": "分析输入",
-            "input": {"files": 3},
+            "event": "step_started", "task_run_id": task_id,
+            "step_id": "analyze", "name": "分析输入", "input": {"files": 3},
         })
         child_id = store.record_agent_event(execution_id, {
-            "event": "step_started", "step_id": "inspect", "name": "检查关键文件",
+            "event": "step_started", "task_run_id": task_id,
+            "step_id": "inspect", "name": "检查关键文件",
             "parent_step_id": "analyze",
         })
         store.record_agent_event(execution_id, {
-            "event": "step_completed", "step_id": "inspect",
-            "output": {"findings": 2},
+            "event": "step_completed", "task_run_id": task_id,
+            "step_id": "inspect", "output": {"findings": 2},
         })
         store.record_agent_event(execution_id, {
-            "event": "step_completed", "step_id": "analyze",
-            "output": {"scope": "module"},
+            "event": "step_completed", "task_run_id": task_id,
+            "step_id": "analyze", "output": {"scope": "module"},
         })
+        store.complete_task_run(execution_id, task_id, "Review completed.")
         store.complete_execution(execution_id, root_id, "Review completed.")
 
         tasks = store.get_task_runs(execution_id)
         by_external_id = {task["external_id"]: task for task in tasks}
-        self.assertEqual(by_external_id["analyze"]["id"], parent_id)
-        self.assertEqual(by_external_id["inspect"]["id"], child_id)
-        self.assertEqual(by_external_id["inspect"]["parent_id"], parent_id)
-        self.assertEqual(by_external_id["analyze"]["status"], "succeeded")
-        self.assertEqual(by_external_id["inspect"]["status"], "succeeded")
+        self.assertEqual(by_external_id[f"agent:{task_id}:analyze"]["id"], parent_id)
+        self.assertEqual(by_external_id[f"agent:{task_id}:inspect"]["id"], child_id)
+        self.assertEqual(by_external_id[f"agent:{task_id}:inspect"]["parent_id"], parent_id)
+        self.assertEqual(by_external_id[f"workflow:run"]["status"], "succeeded")
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
 
     def test_event_token_is_rejected_after_execution_finishes(self):
-        execution = self.create_and_claim()
-        self.assertFalse(store.authenticate_event(execution["id"], "invalid"))
+        execution, task = self.create_and_claim()
+        store.complete_task_run(execution["id"], task["id"], "done")
         store.complete_execution(execution["id"], execution["root_task_run_id"], "done")
         self.assertFalse(store.authenticate_event(execution["id"], execution["event_token"]))
 
-    def test_failed_execution_retry_creates_a_new_agent_attempt(self):
-        execution = self.create_and_claim()
-        store.fail_execution(
-            execution["id"], execution["root_task_run_id"], "temporary failure"
-        )
+    def test_failed_execution_retry_recreates_workflow_task_attempt(self):
+        execution, task = self.create_and_claim()
+        store.fail_task_run(execution["id"], task["id"], "temporary failure")
         store.retry_execution(execution["id"])
         retried = store.claim()
         self.assertEqual(retried["id"], execution["id"])
-        self.assertEqual(retried["root_task_run_id"], execution["root_task_run_id"] + 1)
+        self.assertEqual(retried["workflow_attempt"], 2)
+        retried_task = store.claim_next_task(execution["id"])
+        self.assertEqual(retried_task["attempt"], 2)
         roots = [
-            task for task in store.get_task_runs(execution["id"])
-            if task["external_id"] == "__agent__"
+            row for row in store.get_task_runs(execution["id"])
+            if row["external_id"] == "__workflow__"
         ]
-        self.assertEqual([task["attempt"] for task in roots], [1, 2])
+        self.assertEqual([row["attempt"] for row in roots], [1, 2])
 
     def test_artifact_is_recorded_as_an_execution_event(self):
-        execution = self.create_and_claim()
+        execution, task = self.create_and_claim()
         artifact_id = store.add_artifact(
-            execution["id"], execution["root_task_run_id"],
+            execution["id"], task["id"],
             "report.md", self.data_dir / "report.md", "text/markdown", 12,
         )
         self.assertGreater(artifact_id, 0)
         events = store.get_events(execution["id"])
         self.assertTrue(any(event["event_type"] == "artifact.created" for event in events))
 
-    def test_web_assets_and_generic_routes_exist(self):
+    def test_workflow_scheduler_respects_dependencies_and_passes_outputs(self):
+        workflow_id = store.create_workflow("模块分析", [
+            {
+                "id": "map",
+                "name": "梳理主线",
+                "skill": "module-map",
+                "prompt": "梳理模块入口和主流程。",
+                "depends_on": [],
+            },
+            {
+                "id": "document",
+                "name": "生成文档",
+                "skill": "module-doc",
+                "prompt": "根据上游结果生成模块文档。",
+                "depends_on": ["map"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        execution = store.claim()
+
+        self.assertEqual(execution["id"], execution_id)
+        first = store.claim_next_task(execution_id)
+        self.assertEqual(first["definition"]["id"], "map")
+        self.assertEqual(first["status"], "running")
+        blocked = {
+            row["external_id"]: row["status"]
+            for row in store.get_task_runs(execution_id)
+            if row["task_type"] == "workflow_task"
+        }
+        self.assertEqual(blocked["workflow:document"], "blocked")
+
+        store.complete_task_run(execution_id, first["id"], "入口为 main，主流程为 A -> B。")
+        second = store.claim_next_task(execution_id)
+        self.assertEqual(second["definition"]["id"], "document")
+        self.assertEqual(
+            second["definition"]["dependency_outputs"][0]["text"],
+            "入口为 main，主流程为 A -> B。",
+        )
+        store.complete_task_run(execution_id, second["id"], "模块文档已生成。")
+        self.assertIsNone(store.claim_next_task(execution_id))
+        store.complete_execution(execution_id, execution["root_task_run_id"], "完成")
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+
+    def test_independent_tasks_run_before_join_task(self):
+        workflow_id = store.create_workflow("并行依赖示例", [
+            {"id": "a", "skill": "skill-a", "prompt": "A", "depends_on": []},
+            {"id": "b", "skill": "skill-b", "prompt": "B", "depends_on": []},
+            {"id": "c", "skill": "skill-c", "prompt": "C", "depends_on": ["a", "b"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        store.claim()
+        first = store.claim_next_task(execution_id)
+        self.assertEqual(first["definition"]["id"], "a")
+        store.complete_task_run(execution_id, first["id"], "A done")
+        second = store.claim_next_task(execution_id)
+        self.assertEqual(second["definition"]["id"], "b")
+        store.complete_task_run(execution_id, second["id"], "B done")
+        third = store.claim_next_task(execution_id)
+        self.assertEqual(third["definition"]["id"], "c")
+        self.assertEqual(
+            [item["task_id"] for item in third["definition"]["dependency_outputs"]],
+            ["a", "b"],
+        )
+
+    def test_workflow_rejects_cycles_and_missing_dependencies(self):
+        with self.assertRaisesRegex(ValueError, "循环依赖"):
+            store.create_workflow("cycle", [
+                {"id": "a", "skill": "skill-a", "prompt": "A", "depends_on": ["b"]},
+                {"id": "b", "skill": "skill-b", "prompt": "B", "depends_on": ["a"]},
+            ])
+        with self.assertRaisesRegex(ValueError, "不存在"):
+            store.create_workflow("missing", [
+                {"id": "a", "skill": "skill-a", "prompt": "A", "depends_on": ["unknown"]},
+            ])
+
+    def test_failed_task_cancels_pending_dependents(self):
+        workflow_id = store.create_workflow("失败流程", [
+            {"id": "first", "skill": "skill-a", "prompt": "A", "depends_on": []},
+            {"id": "next", "skill": "skill-b", "prompt": "B", "depends_on": ["first"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        store.claim()
+        first = store.claim_next_task(execution_id)
+        store.fail_task_run(execution_id, first["id"], "failed")
+        rows = {
+            row["external_id"]: row["status"]
+            for row in store.get_task_runs(execution_id)
+            if row["task_type"] == "workflow_task"
+        }
+        self.assertEqual(rows["workflow:first"], "failed")
+        self.assertEqual(rows["workflow:next"], "cancelled")
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+
+    def test_worker_executes_a_multi_task_workflow(self):
+        workflow_id = store.create_workflow("worker-flow", [
+            {"id": "first", "skill": "skill-a", "prompt": "A", "depends_on": []},
+            {"id": "second", "skill": "skill-b", "prompt": "B", "depends_on": ["first"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        execution = store.claim()
+        calls = []
+
+        class FakeAdapter:
+            def run(self, task_execution, on_output):
+                calls.append(task_execution)
+                on_output(f"running {task_execution['skill_name']}")
+                if task_execution["skill_name"] == "skill-b":
+                    self.assert_dependency = task_execution["dependency_outputs"][0]["text"]
+                return f"output:{task_execution['skill_name']}"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(execution)
+
+        self.assertEqual([item["skill_name"] for item in calls], ["skill-a", "skill-b"])
+        self.assertEqual(calls[1]["dependency_outputs"][0]["text"], "output:skill-a")
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertTrue(any(a["name"] == "Final output" for a in store.get_artifacts(execution_id)))
+
+    def test_legacy_queued_execution_is_migrated(self):
+        with store.connection(write=True) as db:
+            workflow_id = db.execute(
+                """INSERT INTO workflows (name, skill_name, agent, definition_json)
+                   VALUES ('legacy', 'legacy-skill', 'trae', '{}')"""
+            ).lastrowid
+            execution_id = db.execute(
+                """INSERT INTO executions
+                   (workflow_id, workflow_name, skill_name, agent, workspace, prompt, status, event_token_hash)
+                   VALUES (?, 'legacy', 'legacy-skill', 'trae', ?, 'old prompt', 'queued', '')""",
+                (workflow_id, str(self.data_dir)),
+            ).lastrowid
+            db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, task_type, status)
+                   VALUES (?, '__agent__', 'Agent session', 'agent', 'queued')""",
+                (execution_id,),
+            )
+        store.initialize()
+        rows = store.get_task_runs(execution_id)
+        self.assertTrue(any(row["external_id"] == "__workflow__" for row in rows))
+        self.assertTrue(any(row["external_id"] == "workflow:run" for row in rows))
+
+    def test_legacy_failed_execution_migrates_and_remains_retryable(self):
+        with store.connection(write=True) as db:
+            workflow_id = db.execute(
+                """INSERT INTO workflows (name, skill_name, agent, definition_json)
+                   VALUES ('legacy-failed', 'legacy-failed-skill', 'trae', '{}')"""
+            ).lastrowid
+            execution_id = db.execute(
+                """INSERT INTO executions
+                   (workflow_id, workflow_name, skill_name, agent, workspace, prompt,
+                    status, event_token_hash, error)
+                   VALUES (?, 'legacy-failed', 'legacy-failed-skill', 'trae', ?,
+                           'old prompt', 'failed', '', 'old failure')""",
+                (workflow_id, str(self.data_dir)),
+            ).lastrowid
+            root_id = db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, task_type, status, error)
+                   VALUES (?, '__agent__', 'Agent session', 'agent', 'failed', 'old failure')""",
+                (execution_id,),
+            ).lastrowid
+            db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, parent_id, task_type, status, error)
+                   VALUES (?, 'inspect', 'Inspect', ?, 'agent_step', 'failed', 'old step failure')""",
+                (execution_id, root_id),
+            )
+
+        store.initialize()
+        rows = store.get_task_runs(execution_id)
+        workflow_root = next(row for row in rows if row["external_id"] == "__workflow__")
+        workflow_task = next(row for row in rows if row["external_id"] == "workflow:run")
+        legacy_step = next(row for row in rows if row["external_id"] == "inspect")
+        self.assertEqual(workflow_root["status"], "failed")
+        self.assertEqual(workflow_task["status"], "failed")
+        self.assertEqual(legacy_step["parent_id"], workflow_task["id"])
+
+        store.retry_execution(execution_id)
+        retried = store.claim()
+        task = store.claim_next_task(execution_id)
+        self.assertEqual(retried["workflow_attempt"], 2)
+        self.assertEqual(task["definition"]["prompt"], "old prompt")
+
+    def test_worker_recovery_closes_running_task_and_agent_steps(self):
+        execution, task = self.create_and_claim()
+        store.record_agent_event(execution["id"], {
+            "event": "step_started",
+            "task_run_id": task["id"],
+            "step_id": "inspect",
+            "name": "检查文件",
+        })
+        store.recover_worker()
+        rows = store.get_task_runs(execution["id"])
+        states = {row["task_type"]: row["status"] for row in rows}
+        self.assertEqual(states["workflow"], "failed")
+        self.assertEqual(states["workflow_task"], "failed")
+        agent_steps = [row for row in rows if row["task_type"] == "agent_step"]
+        self.assertEqual(agent_steps[0]["status"], "failed")
+        self.assertEqual(store.get_execution(execution["id"])["status"], "failed")
+
+    def test_workflow_rejects_unknown_fields_instead_of_ignoring_typos(self):
+        with self.assertRaisesRegex(ValueError, "不支持的字段"):
+            store.create_workflow("invalid", [
+                {
+                    "id": "a",
+                    "skill": "skill-a",
+                    "prompt": "A",
+                    "depends": ["missing"],
+                },
+            ])
+
+    def test_trae_prompt_includes_dependency_outputs(self):
+        prompt = TraeAdapter._build_prompt({
+            "task_name": "生成模块文档",
+            "skill_name": "module-doc",
+            "prompt": "根据上游结果生成文档。",
+            "dependency_outputs": [{
+                "task_id": "map",
+                "name": "梳理模块主线",
+                "text": "模块入口是 main，核心流程为 A -> B。",
+            }],
+        }, "python event_cli.py")
+        self.assertIn("模块入口是 main", prompt)
+        self.assertIn("梳理模块主线", prompt)
+
+    def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())
+        self.assertTrue((UI_DIR / "templates" / "workflows.html").is_file())
         paths = {route.path for route in app.routes}
         expected = {
             "/", "/workflows", "/executions", "/executions/{execution_id}",
+            "/workflows/{workflow_id}/executions",
             "/api/executions/{execution_id}/events",
             "/api/executions/{execution_id}/snapshot",
             "/executions/{execution_id}/retry",

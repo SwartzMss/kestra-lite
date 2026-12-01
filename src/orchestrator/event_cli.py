@@ -48,8 +48,15 @@ def main():
     args = build_parser().parse_args()
     url = os.environ.get("KESTRA_LITE_EVENT_URL")
     token = os.environ.get("KESTRA_LITE_EVENT_TOKEN")
-    if not url or not token:
-        print("Kestra Lite event endpoint is not configured.", file=sys.stderr)
+    task_run_id = os.environ.get("KESTRA_LITE_TASK_RUN_ID")
+    if not url or not token or not task_run_id:
+        print("Kestra Lite event endpoint or Task Run context is not configured.", file=sys.stderr)
+        return 2
+
+    try:
+        task_run_id = int(task_run_id)
+    except ValueError:
+        print("Invalid Kestra Lite Task Run context.", file=sys.stderr)
         return 2
 
     if args.command == "step-start":
@@ -68,6 +75,7 @@ def main():
         }
     else:
         payload = {"event": "artifact", "path": args.path, "name": args.name}
+    payload["task_run_id"] = task_run_id
 
     request = Request(
         url,
