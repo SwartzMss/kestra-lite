@@ -2,6 +2,13 @@
 {% block title %}{{ execution.skill_name }} · Execution #{{ execution.id }} · Kestra Lite{% endblock %}
 {% block actions %}
 <a class="button ghost" href="/executions/{{ execution.id }}">{{ icon('refresh') }} 刷新</a>
+{% if execution.status in ['queued', 'running'] %}
+<form action="/executions/{{ execution.id }}/cancel" method="post" class="inline-form" onsubmit="return confirm('确定取消这次 Execution 吗？')">
+  <input type="hidden" name="token" value="{{ csrf }}"><button class="danger" type="submit">取消执行</button>
+</form>
+{% elif execution.status == 'cancelling' %}
+<span class="state cancelling"><span class="state-dot"></span>取消中</span>
+{% endif %}
 {% if execution.status == 'failed' %}
 <form action="/executions/{{ execution.id }}/retry" method="post" class="inline-form">
   <input type="hidden" name="token" value="{{ csrf }}"><button class="primary" type="submit">{{ icon('refresh') }} 重试 Execution</button>

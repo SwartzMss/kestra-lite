@@ -223,7 +223,7 @@ def validate_workflow_tasks(tasks):
     for index, raw in enumerate(tasks):
         if not isinstance(raw, dict):
             raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
-        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on"}
+        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds"}
         if unknown_fields:
             raise ValueError(
                 f"Task #{index + 1} 包含不支持的字段：{', '.join(sorted(unknown_fields))}"
@@ -265,6 +265,13 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task '{task_id}' 的 depends_on 必须是无重复的字符串数组。")
         if task_id in depends_on:
             raise ValueError(f"Task '{task_id}' 不能依赖自身。")
+        timeout_seconds = raw.get("timeout_seconds")
+        if timeout_seconds is not None and (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, int)
+            or not 1 <= timeout_seconds <= 86400
+        ):
+            raise ValueError(f"Task '{task_id}' 的 timeout_seconds 必须是 1 到 86400 的整数。")
         normalized.append({
             "id": task_id,
             "name": name,
@@ -272,6 +279,7 @@ def validate_workflow_tasks(tasks):
             "agent": agent,
             "prompt": prompt,
             "depends_on": depends_on,
+            "timeout_seconds": timeout_seconds,
         })
 
     by_id = {task["id"]: task for task in normalized}
@@ -372,6 +380,7 @@ def create_execution(skill_name, prompt, workspace, agent="trae"):
         "agent": agent,
         "prompt": prompt,
         "depends_on": [],
+        "timeout_seconds": None,
     }
     with connection(write=True) as db:
         workflow = db.execute(
@@ -535,6 +544,11 @@ def claim_next_task(execution_id):
 
 def complete_task_run(execution_id, task_run_id, output_text):
     with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None or execution["status"] != "running":
+            raise Conflict("Execution is no longer running.")
         task = db.execute(
             """SELECT status FROM task_runs
                WHERE id = ? AND execution_id = ? AND task_type = 'workflow_task'""",
@@ -697,7 +711,13 @@ def record_agent_event(execution_id, event):
 def append_output(execution_id, task_run_id, line):
     line = line[:20000]
     with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None or execution["status"] != "running":
+            return False
         _event(db, execution_id, "agent.stream", {"line": line}, task_run_id)
+        return True
 
 
 def add_artifact(execution_id, task_run_id, name, path, media_type, size):
@@ -707,6 +727,8 @@ def add_artifact(execution_id, task_run_id, name, path, media_type, size):
         ).fetchone()
         if row is None:
             raise Conflict("Execution does not exist.")
+        if row["status"] != "running":
+            raise Conflict("Artifacts can only be added while an Execution is running.")
         artifact_id = db.execute(
             """INSERT INTO artifacts
                (execution_id, task_run_id, name, path, media_type, size)
@@ -721,6 +743,13 @@ def add_artifact(execution_id, task_run_id, name, path, media_type, size):
 
 def complete_execution(execution_id, root_task_run_id, output_text):
     with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None:
+            raise Conflict("Execution does not exist.")
+        if execution["status"] != "running":
+            return False
         unfinished = db.execute(
             """SELECT COUNT(*) AS count FROM task_runs
                WHERE execution_id = ? AND task_type = 'workflow_task'
@@ -730,22 +759,148 @@ def complete_execution(execution_id, root_task_run_id, output_text):
         ).fetchone()["count"]
         if unfinished:
             raise Conflict("Workflow cannot complete while Task Runs are unfinished.")
-        db.execute(
+        root_updated = db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'""",
             (json.dumps({"text": output_text}, ensure_ascii=False), root_task_run_id),
         )
-        db.execute(
+        if not root_updated.rowcount:
+            return False
+        updated = db.execute(
             """UPDATE executions SET status = 'succeeded', output_text = ?,
-               event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               event_token_hash = '', ended_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND status = 'running'""",
             (output_text, execution_id),
         )
+        if not updated.rowcount:
+            return False
         _event(db, execution_id, "execution.succeeded", {"task_run_id": root_task_run_id})
+        return True
+
+
+def request_cancel_execution(execution_id):
+    """Request cancellation; a running Worker must stop its Agent process."""
+    with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None:
+            raise Conflict("Execution does not exist.")
+        status = execution["status"]
+        if status == "cancelled":
+            return status
+        if status == "cancelling":
+            return status
+        if status not in {"queued", "running"}:
+            raise Conflict("Only queued or running Executions can be cancelled.")
+
+        if status == "queued":
+            root = db.execute(
+                """SELECT id, attempt FROM task_runs WHERE execution_id = ?
+                   AND external_id = '__workflow__' AND status = 'queued'
+                   ORDER BY attempt DESC LIMIT 1""",
+                (execution_id,),
+            ).fetchone()
+            if root is None:
+                raise Conflict("Queued Workflow root Task Run does not exist.")
+            db.execute(
+                """UPDATE task_runs SET status = 'cancelled',
+                   error = 'Execution was cancelled before the Worker started.',
+                   ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                   AND attempt = ? AND status IN ('queued', 'blocked')""",
+                (execution_id, root["attempt"]),
+            )
+            db.execute(
+                """UPDATE executions SET status = 'cancelled', event_token_hash = '',
+                   error = 'Cancelled by user.', ended_at = CURRENT_TIMESTAMP
+                   WHERE id = ? AND status = 'queued'""",
+                (execution_id,),
+            )
+            _event(db, execution_id, "execution.cancelled", {
+                "reason": "cancelled_before_start",
+            })
+            return "cancelled"
+
+        db.execute(
+            """UPDATE executions SET status = 'cancelling'
+               WHERE id = ? AND status = 'running'""",
+            (execution_id,),
+        )
+        _event(db, execution_id, "execution.cancellation_requested", {
+            "message": "Cancellation requested by user.",
+        })
+        return "cancelling"
+
+
+def is_execution_cancelling(execution_id):
+    with connection() as db:
+        row = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+    return bool(row and row["status"] in {"cancelling", "cancelled"})
+
+
+def finish_cancel_execution(execution_id, root_task_run_id):
+    """Finalize a cancellation after the Worker has stopped the active Agent process."""
+    with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None:
+            raise Conflict("Execution does not exist.")
+        if execution["status"] == "cancelled":
+            return False
+        if execution["status"] != "cancelling":
+            return False
+
+        root = db.execute(
+            "SELECT attempt FROM task_runs WHERE id = ? AND execution_id = ?",
+            (root_task_run_id, execution_id),
+        ).fetchone()
+        if root is None:
+            raise Conflict("Workflow root Task Run does not exist.")
+
+        db.execute(
+            """UPDATE task_runs SET status = 'cancelled',
+               error = 'Execution was cancelled by user.',
+               ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+               AND attempt = ? AND task_type = 'workflow_task'
+               AND status IN ('queued', 'blocked', 'running')""",
+            (execution_id, root["attempt"]),
+        )
+        db.execute(
+            """UPDATE task_runs SET status = 'cancelled',
+               error = 'Execution was cancelled by user.',
+               ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+               AND task_type = 'agent_step' AND status = 'running'""",
+            (execution_id,),
+        )
+        db.execute(
+            """UPDATE task_runs SET status = 'cancelled',
+               error = 'Execution was cancelled by user.',
+               ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')""",
+            (root_task_run_id,),
+        )
+        db.execute(
+            """UPDATE executions SET status = 'cancelled', error = 'Cancelled by user.',
+               event_token_hash = '', ended_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND status = 'cancelling'""",
+            (execution_id,),
+        )
+        _event(db, execution_id, "execution.cancelled", {
+            "reason": "cancelled_by_user",
+        }, root_task_run_id)
+        return True
 
 
 def fail_task_run(execution_id, task_run_id, error):
     error = str(error)[:4000]
     with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None or execution["status"] != "running":
+            raise Conflict("Execution is no longer running.")
         task = db.execute(
             """SELECT attempt FROM task_runs WHERE id = ? AND execution_id = ?
                AND task_type = 'workflow_task' AND status = 'running'""",
@@ -795,6 +950,13 @@ def fail_task_run(execution_id, task_run_id, error):
 def fail_execution(execution_id, root_task_run_id, error):
     error = str(error)[:4000]
     with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None:
+            raise Conflict("Execution does not exist.")
+        if execution["status"] != "running":
+            return False
         root = db.execute(
             "SELECT attempt FROM task_runs WHERE id = ? AND execution_id = ?",
             (root_task_run_id, execution_id),
@@ -820,19 +982,38 @@ def fail_execution(execution_id, root_task_run_id, error):
             (error, execution_id),
         )
         _event(db, execution_id, "execution.failed", {"error": error}, root_task_run_id)
+        return True
 
 
 def recover_worker():
     with connection(write=True) as db:
-        running = db.execute(
-            "SELECT id FROM executions WHERE status = 'running'"
+        interrupted = db.execute(
+            "SELECT id, status FROM executions WHERE status IN ('running', 'cancelling')"
         ).fetchall()
-        for execution in running:
+        for execution in interrupted:
             roots = db.execute(
                 """SELECT id, attempt FROM task_runs WHERE execution_id = ?
                    AND external_id = '__workflow__' AND status = 'running'""",
                 (execution["id"],),
             ).fetchall()
+            if execution["status"] == "cancelling":
+                db.execute(
+                    """UPDATE task_runs SET status = 'cancelled',
+                       error = 'Execution was cancelled while the Worker was stopping.',
+                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       AND status IN ('queued', 'blocked', 'running')""",
+                    (execution["id"],),
+                )
+                db.execute(
+                    """UPDATE executions SET status = 'cancelled', error = 'Cancelled by user.',
+                       event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                    (execution["id"],),
+                )
+                _event(db, execution["id"], "execution.cancelled", {
+                    "reason": "worker_recovered_cancellation",
+                })
+                continue
+
             for root in roots:
                 db.execute(
                     """UPDATE task_runs SET status = 'failed',

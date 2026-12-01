@@ -1,12 +1,16 @@
 import os
+import queue
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from orchestrator.adapters.agents.base import AgentAdapter
+from orchestrator.adapters.agents.base import AgentAdapter, AgentExecutionCancelled
 
 
 class TraeAdapter(AgentAdapter):
@@ -48,6 +52,25 @@ class TraeAdapter(AgentAdapter):
             env["KESTRA_LITE_EVENT_TOKEN"] = execution["event_token"]
             env["KESTRA_LITE_TASK_RUN_ID"] = str(execution["task_run_id"])
 
+            output_queue = queue.Queue()
+
+            def read_output(stream):
+                try:
+                    for line in stream:
+                        output_queue.put(line)
+                except BaseException as error:
+                    output_queue.put(error)
+                finally:
+                    output_queue.put(None)
+
+            popen_options = {}
+            if os.name == "nt":
+                popen_options["creationflags"] = getattr(
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                )
+            else:
+                popen_options["start_new_session"] = True
+
             with subprocess.Popen(
                 command,
                 cwd=workspace,
@@ -59,17 +82,52 @@ class TraeAdapter(AgentAdapter):
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
+                **popen_options,
             ) as process:
+                reader = threading.Thread(
+                    target=read_output, args=(process.stdout,), daemon=True
+                )
+                reader.start()
+                timeout_seconds = execution.get("timeout_seconds")
+                started_at = time.monotonic()
+                stream_finished = False
                 try:
                     process.stdin.write(prompt)
                     process.stdin.close()
-                    for line in process.stdout:
-                        on_output(line.rstrip("\r\n"))
+                    while True:
+                        if execution.get("should_cancel") and execution["should_cancel"]():
+                            self._terminate_process(process)
+                            raise AgentExecutionCancelled("Execution cancelled by user.")
+                        if (
+                            timeout_seconds
+                            and time.monotonic() - started_at >= timeout_seconds
+                        ):
+                            self._terminate_process(process)
+                            raise TimeoutError(
+                                f"Task 超时：运行时间超过 {timeout_seconds} 秒。"
+                            )
+
+                        try:
+                            item = output_queue.get(timeout=0.2)
+                        except queue.Empty:
+                            item = ...
+
+                        if item is None:
+                            stream_finished = True
+                        elif item is not ...:
+                            if isinstance(item, BaseException):
+                                raise item
+                            on_output(item.rstrip("\r\n"))
+
+                        if stream_finished and process.poll() is not None:
+                            break
+
                     return_code = process.wait()
                 except BaseException:
-                    process.kill()
-                    process.wait()
+                    self._terminate_process(process)
                     raise
+                finally:
+                    reader.join(timeout=1)
 
             if return_code != 0:
                 raise RuntimeError(f"TRAE CLI 退出，exit code={return_code}。请查看执行日志。")
@@ -79,6 +137,44 @@ class TraeAdapter(AgentAdapter):
             if not output:
                 raise RuntimeError("TRAE CLI 返回了空的最终消息。")
             return output
+
+    @staticmethod
+    def _terminate_process(process):
+        if process.poll() is not None:
+            return
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=5,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if process.poll() is None:
+                process.kill()
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except OSError:
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
     @staticmethod
     def _build_prompt(execution, helper_command):
