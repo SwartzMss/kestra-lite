@@ -566,24 +566,15 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(observed["cwd"], Path(workspace))
         self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
         self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
-        self.assertEqual(process.stdin.content, self._expected_prompt_for_test(prompt))
+        self.assertIn("用户任务：\\n" + prompt, process.stdin.content)
+        self.assertIn("step-start --id", process.stdin.content)
+        self.assertIn("event_cli.py", process.stdin.content)
         self.assertTrue(process.stdin.closed)
         self.assertEqual(
             output_lines,
             ['{"type":"thread.started"}', '{"type":"turn.completed"}'],
         )
         self.assertEqual(result, "模块入口是 main。")
-
-    @staticmethod
-    def _expected_prompt_for_test(prompt):
-        return TraeAdapter._build_prompt(
-            {
-                "task_name": "module-map",
-                "skill_name": "module-map",
-                "prompt": prompt,
-            },
-            "python event_cli.py",
-        )
 
     def test_trae_adapter_reports_missing_cli_before_starting_process(self):
         with tempfile.TemporaryDirectory() as workspace:
