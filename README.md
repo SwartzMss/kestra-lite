@@ -24,7 +24,8 @@
 - 单 Worker 顺序执行；独立 Task 当前也按顺序运行，不做并行调度。
 - TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json，并显式指定 read-only 沙箱与 never 审批策略。
 - 捕获 CLI JSONL 输出流，作为原始 Agent 事件保存，不猜测或依赖未公开的事件字段。
-- 通过进度上报协议记录 Skill 内部阶段、父子步骤、输入输出摘要和日志。
+- 自动发现项目级 / 用户级 Skill，并读取 SKILL.md 中声明的执行阶段；阶段会在 Agent 启动前展示，不要求 Skill 自己创建阶段记录。
+- Agent 按 Kestra Lite 注入的协议上报阶段开始 / 完成；遇到声明的人工确认点时自动暂停 Execution，用户确认或退回修改后继续执行。
 - Artifact 关联到具体 Task Run，并在 Web 中查看和下载。
 - SQLite 持久化 Workflow、Execution、Task Run、Event 和 Artifact。
 - Worker 单实例锁、失败状态、Task 级重试和整次 Execution 重试。
@@ -109,6 +110,38 @@ python "<event-helper-path>" artifact --path "report.md"
 
 也支持 step-fail 和 --parent 子步骤关系。未上报的阶段不会被伪造；没有使用上报协议的 Skill 仍可运行，页面会显示 Workflow Task、CLI 原始输出和最终产物。
 
+
+### Kestra Lite 阶段声明
+
+Skill 可以在正文中增加可选的阶段声明，不改变 TRAE 的标准 Skill 格式：
+
+~~~markdown
+## Kestra Lite Workflow
+
+~~~json
+{
+  "phases": [
+    {
+      "id": "collect",
+      "name": "收集",
+      "confirm_after": true,
+      "confirmation_message": "请确认收集结果，确认后进入写作。"
+    },
+    { "id": "write", "name": "写作" },
+    { "id": "output", "name": "输出" }
+  ]
+}
+~~~
+~~~
+
+也可使用 Phase 1 或 阶段一 这类标题自动识别阶段；正文包含“等待用户确认”或“用户确认后继续”等明确表达时，会识别为确认点。显式 JSON 声明优先。
+
+阶段列表会在 Task 启动前生成到执行详情中。Kestra Lite 会要求 Agent 在阶段开始 / 完成时调用 phase-start / phase-complete。confirm_after 为 true 的阶段完成后，Worker 会停止当前 CLI 进程并进入“等待人工确认”；确认后从已完成阶段继续，退回修改则重新执行当前阶段。
+
+Skill 查找顺序：
+- 工作目录：.trae/skills/<name>/SKILL.md、.agents/skills/<name>/SKILL.md、.trae-cn/skills/<name>/SKILL.md。
+- Worker 用户目录：~/.trae-cn/skills/<name>/SKILL.md、~/.trae/skills/<name>/SKILL.md、~/.agents/skills/<name>/SKILL.md。
+
 ## 配置与数据
 
 - 不需要 KESTRA_LITE_REPO 或 KESTRA_LITE_WIKI_API。
@@ -135,6 +168,6 @@ kestra-lite/
 
 ## 当前边界
 
-当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 支持静态依赖 DAG 和顺序调度，但不支持并行 Task、条件分支、循环、子 Workflow、多 Worker、暂停 / 恢复、定时触发或其他 Agent CLI Adapter。
+当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 支持静态依赖 DAG 和顺序调度，但不支持并行 Task、条件分支、循环、子 Workflow、多 Worker、定时触发或其他 Agent CLI Adapter。人工确认暂停 / 恢复仅作用于声明了确认点的 Skill 阶段。
 
 后续优先补齐任务级重试和更多 Agent Adapter；只有真实场景需要时，再考虑并行调度与条件分支。

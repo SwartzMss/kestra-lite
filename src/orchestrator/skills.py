@@ -98,8 +98,13 @@ def parse_skill_phases(markdown):
                 next_line = candidate["line"]
                 break
         body = "\n".join(lines[heading["line"] + 1:next_line])
+        ordinal = heading["ordinal"]
+        ordinal_number = {
+            "一": "1", "二": "2", "三": "3", "四": "4", "五": "5",
+            "六": "6", "七": "7", "八": "8", "九": "9", "十": "10",
+        }.get(ordinal, ordinal)
         inferred.append({
-            "id": f"phase-{heading['ordinal']}",
+            "id": f"phase-{ordinal_number}",
             "name": heading["name"],
             "confirm_after": bool(CONFIRM_RE.search(body)),
             "confirmation_message": "",

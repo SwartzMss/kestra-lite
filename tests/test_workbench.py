@@ -14,6 +14,7 @@ from unittest.mock import call, patch
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
+from orchestrator.api import web as web_module
 from orchestrator.storage import store
 from orchestrator.worker import execute, main as worker_main
 
@@ -47,6 +48,96 @@ class WorkbenchStoreTests(unittest.TestCase):
         task = store.claim_next_task(execution_id)
         self.assertIsNotNone(task)
         return execution, task
+
+    def test_skill_phase_confirmation_pauses_and_resumes_the_same_task(self):
+        execution, task = self.create_and_claim()
+        phases = [
+            {
+                "id": "collect",
+                "name": "收集",
+                "confirm_after": True,
+                "confirmation_message": "请确认收集结果。",
+            },
+            {"id": "write", "name": "写作", "confirm_after": False},
+        ]
+        store.initialize_skill_phases(execution["id"], task["id"], phases)
+        store.record_agent_event(execution["id"], {
+            "event": "phase_started",
+            "task_run_id": task["id"],
+            "phase_id": "collect",
+        })
+        store.record_agent_event(execution["id"], {
+            "event": "phase_completed",
+            "task_run_id": task["id"],
+            "phase_id": "collect",
+            "output": {"summary": "已收集 12 个源文件。"},
+        })
+
+        self.assertTrue(store.has_pending_confirmation(execution["id"], task["id"]))
+        store.await_confirmation(execution["id"], task["id"])
+        paused = store.get_execution(execution["id"])
+        self.assertEqual(paused["status"], "awaiting_input")
+        pending = json.loads(paused["pending_input_json"])
+        self.assertEqual(pending["phase_name"], "收集")
+        phase_row = next(
+            row for row in store.get_task_runs(execution["id"])
+            if row["task_type"] == "skill_phase" and row["external_id"].endswith(":collect")
+        )
+        self.assertEqual(phase_row["status"], "succeeded")
+
+        store.resume_execution(execution["id"], "approve", "确认，继续写作。")
+        resumed = store.get_execution(execution["id"])
+        self.assertEqual(resumed["status"], "queued")
+        self.assertEqual(resumed["pending_input_json"], "")
+        claimed_execution = store.claim()
+        resumed_task = store.claim_next_task(execution["id"])
+        self.assertEqual(claimed_execution["id"], execution["id"])
+        self.assertEqual(resumed_task["id"], task["id"])
+        self.assertEqual(resumed_task["definition"]["resume_action"], "approve")
+        self.assertIn("确认，继续写作", resumed_task["definition"]["resume_context"])
+
+    def test_skill_phase_revision_requeues_the_confirmed_phase(self):
+        execution, task = self.create_and_claim()
+        phases = [{"id": "collect", "name": "收集", "confirm_after": True}]
+        store.initialize_skill_phases(execution["id"], task["id"], phases)
+        store.record_agent_event(execution["id"], {
+            "event": "phase_completed",
+            "task_run_id": task["id"],
+            "phase_id": "collect",
+            "output": {"summary": "初版收集结果"},
+        })
+        store.await_confirmation(execution["id"], task["id"])
+        store.resume_execution(execution["id"], "revise", "补充检查配置目录。")
+
+        phase = next(
+            row for row in store.get_task_runs(execution["id"])
+            if row["task_type"] == "skill_phase"
+        )
+        self.assertEqual(phase["status"], "queued")
+        claimed = store.claim()
+        resumed_task = store.claim_next_task(execution["id"])
+        self.assertEqual(claimed["id"], execution["id"])
+        self.assertEqual(resumed_task["definition"]["resume_action"], "revise")
+        self.assertIn("补充检查配置目录", resumed_task["definition"]["resume_context"])
+
+    def test_web_rejects_missing_skill_before_creating_execution(self):
+        from fastapi import HTTPException
+        from orchestrator.skills import SkillNotFound
+
+        with patch(
+            "orchestrator.api.web.resolve_skill",
+            side_effect=SkillNotFound("Skill was not found."),
+        ):
+            with self.assertRaises(HTTPException) as error:
+                web_module.create_execution(
+                    token=web_module.CSRF,
+                    skill_name="missing-skill",
+                    prompt="Run the missing skill.",
+                    workspace=str(self.data_dir),
+                )
+
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(store.list_executions(), [])
 
     def test_execution_registers_skill_workflow(self):
         execution, task = self.create_and_claim()
@@ -990,6 +1081,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             "/workflows/{workflow_id}/executions",
             "/api/executions/{execution_id}/events",
             "/api/executions/{execution_id}/snapshot",
+            "/executions/{execution_id}/confirm",
             "/executions/{execution_id}/retry",
             "/executions/{execution_id}/cancel",
             "/executions/{execution_id}/tasks/{task_run_id}/retry",
