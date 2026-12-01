@@ -6,7 +6,8 @@ import traceback
 from contextlib import contextmanager
 
 from orchestrator.adapters.agents import get_agent_adapter
-from orchestrator.adapters.agents.base import AgentExecutionCancelled
+from orchestrator.adapters.agents.base import AgentExecutionCancelled, AgentExecutionPaused
+from orchestrator.skills import resolve_skill
 from orchestrator.storage import store
 
 
@@ -103,13 +104,21 @@ def execute(execution):
             "task_run_id": task_run_id,
             "dependency_outputs": definition.get("dependency_outputs", []),
             "timeout_seconds": definition.get("timeout_seconds"),
+            "resume_context": definition.get("resume_context", ""),
+            "resume_from_phase": definition.get("resume_from_phase", ""),
+            "resume_action": definition.get("resume_action", ""),
             "should_cancel": lambda: store.is_execution_cancelling(execution_id),
+            "should_pause": lambda: store.has_pending_confirmation(execution_id, task_run_id),
         })
 
         def record_output(line):
             store.append_output(execution_id, task_run_id, line)
 
         try:
+            skill = resolve_skill(execution["workspace"], definition["skill"])
+            task_execution["skill_path"] = skill["path"]
+            task_execution["skill_phases"] = skill["phases"]
+            store.initialize_skill_phases(execution_id, task_run_id, skill["phases"])
             adapter = get_agent_adapter(definition["agent"])
             output = adapter.run(task_execution, record_output)
             if store.is_execution_cancelling(execution_id):
@@ -123,6 +132,13 @@ def execute(execution):
                 f"task-{definition['id']}-attempt-{task['attempt']}.md",
             )
             store.complete_task_run(execution_id, task_run_id, output)
+        except AgentExecutionPaused:
+            store.await_confirmation(execution_id, task_run_id)
+            print(
+                f"Execution #{execution_id} is awaiting confirmation for Task={definition['id']}.",
+                flush=True,
+            )
+            return
         except AgentExecutionCancelled:
             store.finish_cancel_execution(execution_id, root_task_run_id)
             return

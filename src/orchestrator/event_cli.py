@@ -19,6 +19,13 @@ def build_parser():
     parser = argparse.ArgumentParser(description="Report Agent execution events to Kestra Lite.")
     commands = parser.add_subparsers(dest="command", required=True)
 
+    phase_start = commands.add_parser("phase-start")
+    phase_start.add_argument("--id", required=True)
+
+    phase_complete = commands.add_parser("phase-complete")
+    phase_complete.add_argument("--id", required=True)
+    phase_complete.add_argument("--output-json", type=parse_json, default={})
+
     start = commands.add_parser("step-start")
     start.add_argument("--id", required=True)
     start.add_argument("--name", required=True)
@@ -59,7 +66,14 @@ def main():
         print("Invalid Kestra Lite Task Run context.", file=sys.stderr)
         return 2
 
-    if args.command == "step-start":
+    if args.command == "phase-start":
+        payload = {"event": "phase_started", "phase_id": args.id}
+    elif args.command == "phase-complete":
+        payload = {
+            "event": "phase_completed", "phase_id": args.id,
+            "output": args.output_json,
+        }
+    elif args.command == "step-start":
         payload = {
             "event": "step_started", "step_id": args.id, "name": args.name,
             "parent_step_id": args.parent, "input": args.input_json,

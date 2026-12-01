@@ -10,7 +10,11 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from orchestrator.adapters.agents.base import AgentAdapter, AgentExecutionCancelled
+from orchestrator.adapters.agents.base import (
+    AgentAdapter,
+    AgentExecutionCancelled,
+    AgentExecutionPaused,
+)
 
 
 class TraeAdapter(AgentAdapter):
@@ -102,6 +106,11 @@ class TraeAdapter(AgentAdapter):
                         if execution.get("should_cancel") and execution["should_cancel"]():
                             self._terminate_process(process)
                             raise AgentExecutionCancelled("Execution cancelled by user.")
+                        if execution.get("should_pause") and execution["should_pause"]():
+                            self._terminate_process(process)
+                            raise AgentExecutionPaused(
+                                "Agent reached a Skill phase that requires human confirmation."
+                            )
                         if (
                             timeout_seconds
                             and time.monotonic() - started_at >= timeout_seconds
@@ -199,6 +208,33 @@ class TraeAdapter(AgentAdapter):
             )
             remaining_chars -= len(text)
         dependency_context = "\n\n".join(dependency_sections) or "当前 Task 没有显式上游依赖。"
+        phases = execution.get("skill_phases", [])
+        phase_lines = [
+            f"- {phase['id']}：{phase['name']}"
+            + ("（完成后必须等待人工确认）" if phase.get("confirm_after") else "")
+            for phase in phases
+        ]
+        phase_context = "\n".join(phase_lines) or "该 Skill 未声明可识别的阶段。"
+        resume_context = str(execution.get("resume_context", ""))[:12000]
+        resume_section = (
+            f"\n上次暂停阶段：{execution.get('resume_from_phase', '')}"
+            f"\n人工处理方式：{execution.get('resume_action', '')}"
+            f"\n阶段结果与人工意见：\n{resume_context}\n"
+            if resume_context else ""
+        )
+        phase_instructions = (
+            f"""
+Skill 声明的阶段（按顺序执行）：
+{phase_context}
+
+对每个阶段：
+- 开始时调用 phase-start --id <phase-id>。
+- 完成后调用 phase-complete --id <phase-id> --output-json '<JSON>'，输出应包含可供后续阶段继续工作的摘要。
+- 不要跳过阶段，也不要把阶段拆成大量工具调用记录。
+- 标记“完成后必须等待人工确认”的阶段完成后，立即停止本次执行，不得继续后续阶段；Kestra Lite 会暂停并等待用户确认。
+"""
+            if phases else ""
+        )
         return f"""你正在 Kestra Lite 中执行一个 Workflow Task。
 
 Task：{execution.get('task_name', execution['skill_name'])}
@@ -208,7 +244,7 @@ Skill：{execution['skill_name']}
 
 上游 Task 输出：
 {dependency_context}
-
+{resume_section}
 请按该 Skill 自身的说明完成本 Task。只处理本 Task 的输入和目标，不要假设存在 Git、Wiki 或其他固定业务数据源。
 
 执行过程上报协议：
@@ -218,6 +254,8 @@ Kestra Lite 会把你上报的阶段、日志和产物显示在当前 Task 下�
 {helper_command}
 
 支持的命令：
+- phase-start --id <Skill 声明的阶段 ID>
+- phase-complete --id <Skill 声明的阶段 ID>，可带 --output-json '<JSON>'
 - step-start --id <稳定且唯一的步骤 ID> --name <步骤名称>
 - step-start 还可带 --parent <父步骤 ID> 和 --input-json '<JSON>'
 - step-complete --id <步骤 ID>，可带 --output-json '<JSON>'
@@ -225,6 +263,7 @@ Kestra Lite 会把你上报的阶段、日志和产物显示在当前 Task 下�
 - log --message <日志内容>，可带 --step-id <步骤 ID> 和 --level info|warning|error
 - artifact --path <工作目录内的相对文件路径>，可带 --name <展示名称>
 
+{phase_instructions}
 要求：
 1. 步骤应反映当前 Task 的真实工作阶段，不要把每次思考或每条工具调用都拆成步骤。
 2. 步骤 ID 在当前 Task 内保持稳定；有子步骤时使用 --parent 关联父步骤。
