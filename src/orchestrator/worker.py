@@ -153,6 +153,13 @@ def execute(execution):
             if store.is_execution_cancelling(execution_id):
                 store.finish_cancel_execution(execution_id, root_task_run_id)
                 return
+            if store.has_pending_confirmation(execution_id, task_run_id):
+                store.await_confirmation(execution_id, task_run_id)
+                print(
+                    f"Execution #{execution_id} is awaiting confirmation for Task={definition['id']}.",
+                    flush=True,
+                )
+                return
             detail = f"{type(error).__name__}: {error}"
             try:
                 store.fail_task_run(execution_id, task_run_id, detail)

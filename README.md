@@ -96,6 +96,42 @@ Workflow 页面使用一个轻量 JSON Task Definition，不要求编写 YAML，
 
 一个 Workflow 最多包含 20 个 Task。依赖必须指向已定义 Task，且不能存在循环。执行时，上游 Task 的最终文本输出会作为上下文传给直接依赖的下游 Task。
 
+## Skill 接入要求
+
+普通 Skill 不必添加 Kestra Lite 专属阶段声明或上报代码即可尝试运行；阶段展示、人工确认和文件产物登记属于可选增强能力。接入前需要满足以下条件：
+
+- Skill 目录内有可读取的 UTF-8 `SKILL.md`。
+- Skill 名称以字母或数字开头，只包含字母、数字、点、下划线和连字符，总长度为 1–80 个字符。
+- 当前只支持 TRAE CLI Adapter。Skill 依赖的工具、登录状态和运行环境需要在 Worker 所在环境准备好，平台不会自动安装依赖或转换其他 Agent 专用指令。
+- Web 创建 Execution 时和 Worker 执行 Task 时都会查找 Skill。两者需要能访问同一工作目录和所需 Skill；若使用用户级 Skill，应注意两者的运行用户是否一致。
+
+Skill 按以下顺序查找，使用第一个找到的文件：
+
+1. 工作目录下的 `.trae/skills/<name>/SKILL.md`。
+2. 工作目录下的 `.agents/skills/<name>/SKILL.md`。
+3. 工作目录下的 `.trae-cn/skills/<name>/SKILL.md`。
+4. 当前进程用户目录下的 `~/.trae-cn/skills/<name>/SKILL.md`。
+5. 当前进程用户目录下的 `~/.trae/skills/<name>/SKILL.md`。
+6. 当前进程用户目录下的 `~/.agents/skills/<name>/SKILL.md`。
+
+**发现文件不等于 Agent 已加载该 Skill。** 当前平台读取 `SKILL.md` 以解析阶段，但 Adapter 提示词只传递 Skill 名称，尚未传递解析出的文件路径或完整正文。因此还需要确认 TRAE 能按名称加载预期的 Skill，尤其是多个目录存在同名 Skill 时。
+
+### 执行权限与输出
+
+TRAE CLI 固定使用 `--sandbox read-only` 和 `--ask-for-approval never`。纯分析、问答类 Skill 比较适合当前模式；需要写入工作区、修改代码或安装依赖的 Skill 不能假定可执行，应先在实际运行环境验证。平台没有按 Skill 配置写入权限的入口。
+
+Task 必须让 CLI 生成非空的最终消息，Worker 会将其保存为 Markdown 产物，并作为直接下游 Task 的文本上下文。这个文件由 Worker 保存，不代表 Agent 获得了工作目录写入权限。当前尚无结构化输出 Schema 校验。
+
+| 需要的能力 | Skill / Agent 需要配合的内容 |
+| --- | --- |
+| 基本执行与最终回答 | TRAE 能加载 Skill，并生成非空最终消息；无需声明阶段。 |
+| 预先展示阶段 | 在 `SKILL.md` 中声明阶段，或使用下文支持的阶段标题。 |
+| 实时步骤与阶段进度 | Agent 实际调用平台注入的事件工具上报进度。 |
+| 阶段人工确认 | 声明确认点，并由 Agent 上报对应阶段完成事件。 |
+| 文件产物下载 | 文件已存在于工作目录内，再调用 `artifact` 登记；单文件不超过 50 MiB。 |
+
+事件工具的命令前缀和调用说明由平台注入提示词，不要求每个 Skill 重复编写；但 Agent 必须实际调用工具，上报进度才会生效。事件工具通过 HTTP 访问 Web 服务，需要保证 Agent 执行环境可访问配置的事件端点。
+
 ## Skill 阶段上报
 
 Skill 内部步骤仍由 Agent 自主执行，平台不会根据自然语言臆测步骤。每次 Task 调用都会获得独立的 Task Run 上下文，事件和 Artifact 会关联到当前 Task。
@@ -135,13 +171,11 @@ Skill 可以在正文中增加可选的阶段声明，不改变 TRAE 的标准 S
 ~~~
 ~~~~
 
-也可使用 Phase 1 或 阶段一 这类标题自动识别阶段；正文包含“等待用户确认”或“用户确认后继续”等明确表达时，会识别为确认点。显式 JSON 声明优先。
+也可使用 `## Phase 1: 分析输入` 或 `## 阶段一：分析输入` 这类二至四级标题自动识别阶段；对应阶段正文包含“等待用户确认”或“用户确认后继续”等明确表达时，会识别为确认点。显式 JSON 声明优先。阶段最多 20 个，ID 必须唯一；声明格式错误会阻止创建或执行，而不是忽略声明。
 
-阶段列表会在 Task 启动前生成到执行详情中。Kestra Lite 会要求 Agent 在阶段开始 / 完成时调用 phase-start / phase-complete。confirm_after 为 true 的阶段完成后，Worker 会停止当前 CLI 进程并进入“等待人工确认”；确认后从已完成阶段继续，退回修改则重新执行当前阶段。
+阶段列表会在 Agent 启动前生成到执行详情中。Kestra Lite 会要求 Agent 在阶段开始 / 完成时调用 phase-start / phase-complete。收到 confirm_after 为 true 的阶段完成事件后，Worker 会停止当前 CLI 进程并进入“等待人工确认”。用户确认或退回修改后，平台重新启动 CLI，并将阶段摘要和人工意见传入提示词，要求继续下一阶段或重新执行当前阶段；这不是恢复原来的 Agent 会话。
 
-Skill 查找顺序：
-- 工作目录：.trae/skills/<name>/SKILL.md、.agents/skills/<name>/SKILL.md、.trae-cn/skills/<name>/SKILL.md。
-- Worker 用户目录：~/.trae-cn/skills/<name>/SKILL.md、~/.trae/skills/<name>/SKILL.md、~/.agents/skills/<name>/SKILL.md。
+**当前人工确认依赖 Agent 正确上报，并非引擎强制审批节点。** 如果 Agent 未上报阶段而直接成功结束，未上报阶段会标记为 `not_reported`，Task 仍可能成功。因此不能把阶段声明当作不可跳过的审批保障。
 
 ## 配置与数据
 
@@ -171,4 +205,4 @@ kestra-lite/
 
 当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 支持静态依赖 DAG 和顺序调度，但不支持并行 Task、条件分支、循环、子 Workflow、多 Worker、定时触发或其他 Agent CLI Adapter。人工确认暂停 / 恢复仅作用于声明了确认点的 Skill 阶段。
 
-后续优先补齐任务级重试和更多 Agent Adapter；只有真实场景需要时，再考虑并行调度与条件分支。
+当前已支持任务级重试；后续可扩展更多 Agent Adapter，只有真实场景需要时，再考虑并行调度与条件分支。
