@@ -22,7 +22,7 @@
 - 校验重复 ID、缺失依赖、自依赖和循环依赖。
 - 按拓扑依赖顺序调度 Task；上游 Task 输出会传递给直接依赖的下游 Task。
 - 单 Worker 顺序执行；独立 Task 当前也按顺序运行，不做并行调度。
-- TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json。
+- TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json，并显式指定 read-only 沙箱与 never 审批策略。
 - 捕获 CLI JSONL 输出流，作为原始 Agent 事件保存，不猜测或依赖未公开的事件字段。
 - 通过进度上报协议记录 Skill 内部阶段、父子步骤、输入输出摘要和日志。
 - Artifact 关联到具体 Task Run，并在 Web 中查看和下载。
@@ -114,7 +114,7 @@ python "<event-helper-path>" artifact --path "report.md"
 - 不需要 KESTRA_LITE_REPO 或 KESTRA_LITE_WIKI_API。
 - KESTRA_LITE_DATA 可选，用于指定 SQLite 和产物存储目录；默认是当前目录下的 .kestra-lite/。
 - KESTRA_LITE_BASE_URL 可选，只有 Web 与 Worker 之间不能通过默认的 http://127.0.0.1:8000 通信时才需要设置。
-- TRAE CLI 的模型、登录、沙箱和审批行为遵循 CLI 自身配置；Kestra Lite 不在当前版本中覆盖这些策略。
+- TRAE CLI 的模型和登录配置遵循 CLI 自身配置；Kestra Lite 固定使用 --sandbox read-only 与 --ask-for-approval never，避免执行策略随用户默认配置漂移。
 
 ## 项目结构
 

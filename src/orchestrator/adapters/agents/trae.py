@@ -37,6 +37,10 @@ class TraeAdapter(AgentAdapter):
             output_path = Path(directory) / "last-message.md"
             command = [
                 executable,
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "never",
                 "exec",
                 "--json",
                 "--skip-git-repo-check",
