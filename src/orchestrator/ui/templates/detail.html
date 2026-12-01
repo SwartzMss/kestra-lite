@@ -19,7 +19,7 @@
 <nav class="section-tabs" aria-label="Execution 详情">
   {% for key, label in tabs.items() %}<a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
 </nav>
-<div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-initial-event-id="{{ initial_event_id }}">
+<div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-initial-event-id="{{ initial_event_id }}" data-csrf="{{ csrf }}">
   <section class="surface execution-header" aria-labelledby="execution-title">
     <div class="execution-main">
       <span id="execution-status" class="state {{ execution.status }}">{{ statuses[execution.status] }}</span>
@@ -39,8 +39,13 @@
       <li class="task-run-item {{ task.status }} {% if task.parent_id %}nested{% endif %}" data-task-run-id="{{ task.id }}" {% if task.parent_id %}style="margin-inline-start: 1.4rem"{% endif %}>
         <div class="task-run-marker"></div>
         <div class="task-run-content">
-          <div class="task-run-heading"><strong>{{ task.name }}</strong>{{ state_badge(task.status) }}</div>
-          <div class="metadata"><span>尝试 {{ task.attempt }}</span><span>{{ task.started_at or '等待执行' }}</span>{% if task.ended_at %}<span>{{ task.ended_at }}</span>{% endif %}</div>
+          <div class="task-run-heading"><strong>{{ task.name }}</strong>{{ state_badge(task.status) }}{% if task.reused_from_task_run_id %}<span class="tag">复用历史结果</span>{% endif %}</div>
+          <div class="metadata"><span>{% if task.reused_from_task_run_id %}复用来源 #{{ task.reused_from_task_run_id }}{% else %}尝试 {{ task.attempt }}{% endif %}</span><span>{{ task.started_at or '等待执行' }}</span>{% if task.ended_at %}<span>{{ task.ended_at }}</span>{% endif %}</div>
+          {% if execution.status == 'failed' and task.task_type == 'workflow_task' and task.attempt == current_attempt and task.status == 'failed' %}
+          <form action="/executions/{{ execution.id }}/tasks/{{ task.id }}/retry" method="post" class="inline-form task-retry-form">
+            <input type="hidden" name="token" value="{{ csrf }}"><button class="primary" type="submit">{{ icon('refresh') }} 重试此 Task</button>
+          </form>
+          {% endif %}
           {% if task.error %}<p class="error-text">{{ task.error }}</p>{% endif %}
           {% if task.input_json != '{}' %}<details><summary>输入</summary><pre>{{ task.input_json }}</pre></details>{% endif %}
           {% if task.output_json != '{}' %}<details><summary>输出</summary><pre>{{ task.output_json }}</pre></details>{% endif %}
@@ -78,6 +83,7 @@
   const root = document.getElementById("execution-live");
   if (!root) return;
   const executionId = root.dataset.executionId;
+  const csrfToken = root.dataset.csrf || "";
   let lastEventId = Number(root.dataset.initialEventId || 0);
   const terminal = new Set(["succeeded", "failed", "cancelled"]);
   const statusLabels = {{ statuses|tojson }};
@@ -95,8 +101,12 @@
     return node;
   }
 
-  function renderTasks(tasks) {
+  function renderTasks(tasks, executionStatus) {
     if (!taskList) return;
+    const currentAttempt = Math.max(
+      1,
+      ...tasks.filter(task => task.external_id === "__workflow__").map(task => Number(task.attempt))
+    );
     taskList.replaceChildren();
     for (const task of tasks) {
       const item = document.createElement("li");
@@ -106,8 +116,27 @@
       const body = addText(item, "div", "task-run-content", "");
       const heading = addText(body, "div", "task-run-heading", "");
       addText(heading, "strong", "", task.name);
-      const badge = addText(heading, "span", "state " + task.status, statusLabels[task.status] || task.status);
-      addText(body, "div", "metadata", "尝试 " + task.attempt + " · " + (task.started_at || "等待执行") + (task.ended_at ? " · " + task.ended_at : ""));
+      addText(heading, "span", "state " + task.status, statusLabels[task.status] || task.status);
+      if (task.reused_from_task_run_id) addText(heading, "span", "tag", "复用历史结果");
+      const attemptText = task.reused_from_task_run_id
+        ? "复用来源 #" + task.reused_from_task_run_id
+        : "尝试 " + task.attempt;
+      addText(body, "div", "metadata", attemptText + " · " + (task.started_at || "等待执行") + (task.ended_at ? " · " + task.ended_at : ""));
+      if (executionStatus === "failed" && task.task_type === "workflow_task"
+          && Number(task.attempt) === currentAttempt && task.status === "failed") {
+        const form = document.createElement("form");
+        form.action = "/executions/" + executionId + "/tasks/" + task.id + "/retry";
+        form.method = "post";
+        form.className = "inline-form task-retry-form";
+        const token = document.createElement("input");
+        token.type = "hidden";
+        token.name = "token";
+        token.value = csrfToken;
+        form.appendChild(token);
+        const retryButton = addText(form, "button", "primary", "重试此 Task");
+        retryButton.type = "submit";
+        body.appendChild(form);
+      }
       if (task.error) addText(body, "p", "error-text", task.error);
       if (task.input_json && task.input_json !== "{}") {
         const details = addText(body, "details", "", "");
@@ -158,7 +187,7 @@
       const execution = data.execution;
       statusNode.className = "state " + execution.status;
       statusNode.textContent = statusLabels[execution.status] || execution.status;
-      renderTasks(data.task_runs);
+      renderTasks(data.task_runs, execution.status);
       renderArtifacts(data.artifacts);
       if (execution.output_text && outputNode) {
         outputNode.hidden = false;

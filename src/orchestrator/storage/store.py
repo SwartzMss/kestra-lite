@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS task_runs (
     error TEXT NOT NULL DEFAULT '',
     started_at TEXT,
     ended_at TEXT,
+    reused_from_task_run_id INTEGER,
     UNIQUE (execution_id, external_id, attempt)
 );
 CREATE TABLE IF NOT EXISTS execution_events (
@@ -113,6 +114,19 @@ def initialize():
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(SCHEMA)
     _migrate_legacy_executions()
+    _migrate_task_run_reuse_metadata()
+
+
+def _migrate_task_run_reuse_metadata():
+    """Add metadata for Task Runs whose successful output is reused by a retry."""
+    with connection(write=True) as db:
+        columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(task_runs)")
+        }
+        if "reused_from_task_run_id" not in columns:
+            db.execute(
+                "ALTER TABLE task_runs ADD COLUMN reused_from_task_run_id INTEGER"
+            )
 
 
 def _migrate_legacy_executions():
@@ -1052,6 +1066,144 @@ def recover_worker():
             _event(db, execution["id"], "execution.failed", {
                 "error": "Worker stopped during this execution.",
             })
+
+
+def retry_task_run(execution_id, task_run_id):
+    """Create a new Workflow attempt that reuses successful Tasks and retries the rest."""
+    with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None or execution["status"] != "failed":
+            raise Conflict("Only failed Executions can retry an individual Task.")
+
+        latest_root = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ?
+               AND external_id = '__workflow__' ORDER BY attempt DESC LIMIT 1""",
+            (execution_id,),
+        ).fetchone()
+        if latest_root is None or latest_root["status"] != "failed":
+            raise Conflict("The latest Workflow attempt is not failed.")
+
+        previous_tasks = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ?
+               AND task_type = 'workflow_task' AND attempt = ? ORDER BY id""",
+            (execution_id, latest_root["attempt"]),
+        ).fetchall()
+        if not previous_tasks:
+            raise Conflict("Workflow Task Runs do not exist.")
+
+        target = next(
+            (row for row in previous_tasks if row["id"] == task_run_id),
+            None,
+        )
+        if target is None or target["status"] != "failed":
+            raise Conflict("Only a failed Task in the latest Workflow attempt can be retried.")
+
+        definitions = {
+            row["external_id"].removeprefix("workflow:"): json.loads(row["input_json"])
+            for row in previous_tasks
+        }
+        by_task_id = {
+            row["external_id"].removeprefix("workflow:"): row
+            for row in previous_tasks
+        }
+        target_task_id = target["external_id"].removeprefix("workflow:")
+
+        # A failed Task and all of its downstream dependents must run again.
+        rerun_task_ids = {target_task_id}
+        # Fail-fast also cancelled independent Tasks that had not started yet.
+        rerun_task_ids.update(
+            task_id for task_id, row in by_task_id.items()
+            if row["status"] == "cancelled"
+        )
+        changed = True
+        while changed:
+            changed = False
+            for task_id, definition in definitions.items():
+                if task_id not in rerun_task_ids and any(
+                    dependency in rerun_task_ids
+                    for dependency in definition["depends_on"]
+                ):
+                    rerun_task_ids.add(task_id)
+                    changed = True
+
+        for task_id, row in by_task_id.items():
+            if task_id not in rerun_task_ids and row["status"] != "succeeded":
+                raise Conflict(
+                    f"Task '{task_id}' is neither reusable nor part of the retry set."
+                )
+
+        attempt = latest_root["attempt"] + 1
+        root_id = db.execute(
+            """INSERT INTO task_runs
+               (execution_id, external_id, name, task_type, attempt, status)
+               VALUES (?, '__workflow__', 'Workflow', 'workflow', ?, 'queued')""",
+            (execution_id, attempt),
+        ).lastrowid
+
+        rerun_ids_in_order = []
+        reused_ids_in_order = []
+        for previous in previous_tasks:
+            task_id = previous["external_id"].removeprefix("workflow:")
+            definition = definitions[task_id]
+            if task_id in rerun_task_ids:
+                dependencies_ready = all(
+                    dependency not in rerun_task_ids
+                    and by_task_id[dependency]["status"] == "succeeded"
+                    for dependency in definition["depends_on"]
+                )
+                status = "queued" if dependencies_ready else "blocked"
+                output_json = "{}"
+                error = ""
+                started_at = None
+                ended_at = None
+                reused_from = None
+                rerun_ids_in_order.append(task_id)
+            else:
+                status = "succeeded"
+                output_json = previous["output_json"]
+                error = ""
+                started_at = previous["started_at"]
+                ended_at = previous["ended_at"]
+                reused_from = previous["id"]
+                reused_ids_in_order.append(task_id)
+
+            db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, parent_id, task_type, attempt,
+                    status, input_json, output_json, error, started_at, ended_at,
+                    reused_from_task_run_id)
+                   VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    execution_id,
+                    previous["external_id"],
+                    previous["name"],
+                    root_id,
+                    attempt,
+                    status,
+                    previous["input_json"],
+                    output_json,
+                    error,
+                    started_at,
+                    ended_at,
+                    reused_from,
+                ),
+            )
+
+        db.execute(
+            """UPDATE executions SET status = 'queued', error = '', output_text = '',
+               ended_at = NULL, event_token_hash = '' WHERE id = ?""",
+            (execution_id,),
+        )
+        _event(db, execution_id, "execution.task_retry_requested", {
+            "source_attempt": latest_root["attempt"],
+            "attempt": attempt,
+            "task_id": target_task_id,
+            "rerun_task_ids": rerun_ids_in_order,
+            "reused_task_ids": reused_ids_in_order,
+        }, root_id)
+        return attempt
 
 
 def retry_execution(execution_id):

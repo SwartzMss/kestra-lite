@@ -124,7 +124,12 @@ Task Run 状态：queued、blocked、running、succeeded、failed、cancelled。
 
 超时规则：每个 Task 可独立配置 timeout_seconds（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置超时时间时不限制执行时间。
 
-当前重试粒度仍是整次 Execution：保留之前的尝试记录，重新创建 Workflow 根 Task 和全部 Workflow Task Runs。失败 Task 及其依赖链会在新 attempt 中重新执行。
+重试支持两种粒度：
+
+- 整次 Execution 重试：创建新的 Workflow Attempt，所有 Task 从头执行，历史 Attempt 保留。
+- Task 级重试：仅允许在 Execution 失败后，对最新 Attempt 中失败的 Workflow Task 发起重试。创建新的 Workflow Attempt；已成功 Task 复制输出并标记 reused_from_task_run_id，不再次调用 Agent；失败 Task、其所有下游依赖 Task，以及 Fail-fast 时被取消但尚未执行的独立 Task 重新进入调度。依赖已复用成功结果的 Task 初始为 queued，依赖本轮待重试 Task 的节点初始为 blocked。历史 Task Runs、Agent 子步骤、Events 和 Artifacts 均保留。
+
+每次重试仍创建新的 Workflow 根 Task Run，所有 Task Run 属于同一个 Workflow Attempt；复用结果通过 reused_from_task_run_id 指向来源 Task Run。
 
 Worker 启动时会将上次异常退出留下的 running Execution 标记为 failed。旧版单 Agent Execution 会在初始化时迁移为单 Task Workflow，历史终态记录保留。
 
@@ -142,7 +147,7 @@ Worker 启动时会将上次异常退出留下的 running Execution 标记为 fa
 - 并行 Task 调度和多 Worker。
 - 条件分支、循环、动态 Task 生成和子 Workflow。
 - YAML DSL、拖拽式 DAG 编辑器。
-- 单 Task 重试、暂停 / 恢复和定时触发。
+- 暂停 / 恢复和定时触发。
 - Codex CLI / Claude Code 等其他 Agent Adapter。
 - 复杂权限、用户体系和多租户。
 

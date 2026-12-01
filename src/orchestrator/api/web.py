@@ -191,6 +191,10 @@ def execution_detail(
         raise HTTPException(404, "找不到这次 Execution。")
     tab = tab if tab in TABS else "overview"
     task_runs = store.get_task_runs(execution_id)
+    current_attempt = max(
+        (row["attempt"] for row in task_runs if row["external_id"] == "__workflow__"),
+        default=1,
+    )
     events = _event_rows(store.get_events(execution_id))
     artifacts = store.get_artifacts(execution_id)
     return templates.TemplateResponse(
@@ -199,6 +203,7 @@ def execution_detail(
         context={
             "execution": execution,
             "task_runs": task_runs,
+            "current_attempt": current_attempt,
             "events": events,
             "artifacts": artifacts,
             "tab": tab,
@@ -302,6 +307,20 @@ def cancel_execution(
     protect(token)
     try:
         store.request_cancel_execution(execution_id)
+    except store.Conflict as error:
+        raise HTTPException(409, str(error)) from error
+    return redirect_execution(execution_id)
+
+
+@app.post("/executions/{execution_id}/tasks/{task_run_id}/retry")
+def retry_task_run(
+    execution_id: int,
+    task_run_id: int,
+    token: str = Form(max_length=128),
+):
+    protect(token)
+    try:
+        store.retry_task_run(execution_id, task_run_id)
     except store.Conflict as error:
         raise HTTPException(409, str(error)) from error
     return redirect_execution(execution_id)
