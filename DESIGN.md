@@ -2,6 +2,19 @@
 
 实现一条文档生成和审查流程。运行中的每步都能点开看来源、日志或草稿，人审期间可以关掉进程，回来后继续审。
 
+## 代码布局
+
+采用 Python `src` 布局。仓库 / 发行包名称是 `kestra-lite`，Python 导入包名称是 `orchestrator`。
+
+- `src/orchestrator/api/`：FastAPI 应用和 HTTP 路由。
+- `src/orchestrator/worker.py`：后台任务领取、执行、失败处理和恢复。
+- `src/orchestrator/storage/`：SQLite 数据访问与运行状态持久化。
+- `src/orchestrator/adapters/`：Git、MediaWiki 等外部系统适配。
+- `src/orchestrator/ui/`：Jinja 页面模板和静态资源。
+- `tests/`：应用入口和目录布局测试。
+
+当前只有一条文档审查流程，因此不创建空的通用 `engine/`、`workflows/` 或插件目录。等出现第二条真实流程，再根据重复的执行语义抽取公共工作流模型。
+
 ## 从 Kestra 借用的设计
 
 | 参考 | Lite 实现 |
