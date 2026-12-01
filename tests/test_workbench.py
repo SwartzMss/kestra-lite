@@ -1077,6 +1077,91 @@ class WorkbenchStoreTests(unittest.TestCase):
             ],
         )
 
+    @unittest.skipIf(os.name == "nt", "POSIX process-group behavior")
+    def test_trae_termination_kills_group_when_leader_already_exited(self):
+        class ExitedProcess:
+            pid = 4321
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        process = ExitedProcess()
+        with patch("orchestrator.adapters.agents.trae.os.killpg") as killpg:
+            TraeAdapter._terminate_process(process)
+
+        self.assertEqual(
+            killpg.call_args_list,
+            [
+                call(4321, signal.SIGTERM),
+                call(4321, signal.SIGKILL),
+            ],
+        )
+
+    @unittest.skipIf(os.name == "nt", "POSIX process-group behavior")
+    def test_trae_adapter_stops_descendant_holding_stdout_after_cli_exit(self):
+        class ExitedWithChildProcess:
+            pid = 4322
+
+            def __init__(self):
+                self.stopped = threading.Event()
+                self.stdin = io.StringIO()
+                self.stdout = self
+
+            def __iter__(self):
+                while not self.stopped.is_set():
+                    time.sleep(0.005)
+                    yield ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                self.stopped.set()
+
+            def kill(self):
+                self.stopped.set()
+
+        process = ExitedWithChildProcess()
+
+        def kill_group(pid, sig):
+            process.stopped.set()
+
+        with tempfile.TemporaryDirectory() as workspace:
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
+                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
+                patch("orchestrator.adapters.agents.trae.os.killpg", side_effect=kill_group),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "child processes kept its output stream open"):
+                    TraeAdapter().run({
+                        "id": 42,
+                        "event_token": "token",
+                        "task_run_id": 10,
+                        "workspace": workspace,
+                        "skill_name": "module-map",
+                        "prompt": "梳理模块。",
+                    }, lambda line: None)
+
+        self.assertTrue(process.stopped.is_set())
+
+    def test_worker_sigterm_handler_raises_interrupt_for_adapter_cleanup(self):
+        from orchestrator.worker import _handle_sigterm
+
+        with self.assertRaisesRegex(KeyboardInterrupt, "Worker received signal"):
+            _handle_sigterm(signal.SIGTERM, None)
+
     def test_task_timeout_seconds_is_optional_and_bounded(self):
         valid = store.validate_workflow_tasks([
             {

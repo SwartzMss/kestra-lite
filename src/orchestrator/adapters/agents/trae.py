@@ -17,6 +17,9 @@ from orchestrator.adapters.agents.base import (
 )
 
 
+POST_EXIT_DRAIN_SECONDS = 1.0
+
+
 class TraeAdapter(AgentAdapter):
     """Runs a Skill through TRAE CLI exec and captures its JSONL event stream."""
 
@@ -99,6 +102,7 @@ class TraeAdapter(AgentAdapter):
                 timeout_seconds = execution.get("timeout_seconds")
                 started_at = time.monotonic()
                 stream_finished = False
+                process_exit_at = None
                 try:
                     process.stdin.write(prompt)
                     process.stdin.close()
@@ -132,7 +136,18 @@ class TraeAdapter(AgentAdapter):
                                 raise item
                             on_output(item.rstrip("\r\n"))
 
-                        if stream_finished and process.poll() is not None:
+                        process_return_code = process.poll()
+                        if process_return_code is not None and reader.is_alive():
+                            if process_exit_at is None:
+                                process_exit_at = time.monotonic()
+                            elif time.monotonic() - process_exit_at >= POST_EXIT_DRAIN_SECONDS:
+                                raise RuntimeError(
+                                    "TRAE CLI exited while child processes kept its output stream open."
+                                )
+                        else:
+                            process_exit_at = None
+
+                        if stream_finished and process_return_code is not None:
                             break
 
                     return_code = process.wait()
@@ -153,8 +168,6 @@ class TraeAdapter(AgentAdapter):
 
     @staticmethod
     def _terminate_process(process):
-        if process.poll() is not None:
-            return
         if os.name == "nt":
             try:
                 subprocess.run(
@@ -172,15 +185,16 @@ class TraeAdapter(AgentAdapter):
             try:
                 os.killpg(process.pid, signal.SIGTERM)
             except OSError:
-                try:
-                    process.terminate()
-                except OSError:
-                    pass
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                    except OSError:
+                        pass
             try:
                 process.wait(timeout=0.5)
             except subprocess.TimeoutExpired:
                 pass
-            # Kill remaining descendants even if the CLI parent exited on SIGTERM.
+            # The group may outlive its leader; always signal it again after the grace period.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except OSError:
@@ -188,7 +202,8 @@ class TraeAdapter(AgentAdapter):
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            process.kill()
+            if process.poll() is None:
+                process.kill()
             process.wait()
 
     @staticmethod
