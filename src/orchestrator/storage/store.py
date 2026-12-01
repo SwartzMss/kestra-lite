@@ -514,7 +514,10 @@ def claim_next_task(execution_id):
             "task_id": ready["external_id"].removeprefix("workflow:"),
             "name": ready["name"],
         }, ready["id"])
-        result = dict(ready)
+        claimed = db.execute(
+            "SELECT * FROM task_runs WHERE id = ?", (ready["id"],)
+        ).fetchone()
+        result = dict(claimed)
         definition = json.loads(ready["input_json"])
         dependency_outputs = []
         for dependency_id in definition["depends_on"]:
