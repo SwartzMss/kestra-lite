@@ -58,8 +58,8 @@ def generate(step, run, log):
         env = os.environ.copy()
         env.pop("DOCFLOW_WIKI_TOKEN", None)
         subprocess.run([
-            executable, "exec", "--json", "--sandbox", "read-only", "--ask-for-approval", "never",
-            "--skip-git-repo-check", "-o", str(output), "-",
+            executable, "--ask-for-approval", "never", "exec",
+            "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-o", str(output), "-",
         ], cwd=snapshot, env=env, input=prompt.encode("utf-8"), stdout=log, stderr=log, timeout=600, check=True)
         body = output.read_text(encoding="utf-8")
     if not body.strip():
