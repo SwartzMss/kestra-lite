@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}执行记录 · Kestra Lite{% endblock %}
-{% block actions %}<a class="button primary" href="/?launch=true#launch">{{ icon('play') }} 新建运行</a>{% endblock %}
+{% block actions %}{% if sources_configured %}<a class="button primary" href="/?launch=true#launch">{{ icon('play') }} 新建运行</a>{% endif %}{% endblock %}
 {% block content %}
 <div class="content">
   <form method="get" action="/" class="filters" aria-label="筛选执行记录">
@@ -14,19 +14,20 @@
     <a class="button ghost refresh" href="/?{{ {'q': q, 'status': status}|urlencode }}">{{ icon('refresh') }} 刷新</a>
   </form>
   {% if launch %}
-  <form id="launch" class="surface launch-form" action="/runs" method="post" aria-labelledby="new-run">
-    <header><h1 id="new-run">新建运行</h1><a class="plain" href="/">取消</a></header>
-    <input type="hidden" name="token" value="{{ csrf }}">
-    {% if real_enabled %}
-    <fieldset><legend>生成模式</legend>
-      <label><input type="radio" name="mode" value="demo" checked> 样例</label>
-      <label><input type="radio" name="mode" value="real"> TRAE + Wiki</label>
-    </fieldset>
-    {% else %}<input type="hidden" name="mode" value="demo">{% endif %}
-    <div class="field"><label for="topic">文档主题（必填）</label><input id="topic" name="topic" value="订单状态查询" maxlength="160" required></div>
-    {% if real_enabled %}<div class="field"><label for="ref">Git 分支、标签或提交</label><input id="ref" name="ref" value="HEAD" maxlength="160" spellcheck="false" autocapitalize="none"></div>{% endif %}
-    <button class="primary" type="submit">{{ icon('play') }} 开始运行</button>
-  </form>
+    {% if sources_configured %}
+    <form id="launch" class="surface launch-form" action="/runs" method="post" aria-labelledby="new-run">
+      <header><h1 id="new-run">新建运行</h1><a class="plain" href="/">取消</a></header>
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <div class="field"><label for="topic">文档主题（必填）</label><input id="topic" name="topic" placeholder="例如：模块架构与核心执行流程" maxlength="160" required></div>
+      <div class="field"><label for="ref">Git 分支、标签或提交</label><input id="ref" name="ref" value="HEAD" maxlength="160" spellcheck="false" autocapitalize="none"></div>
+      <button class="primary" type="submit">{{ icon('play') }} 开始真实运行</button>
+    </form>
+    {% else %}
+    <section id="launch" class="surface launch-form" aria-labelledby="config-required">
+      <header><h1 id="config-required">尚未配置真实数据源</h1><a class="plain" href="/">关闭</a></header>
+      <p class="muted">请在启动 Web 服务前配置 <code>KESTRA_LITE_REPO</code> 和 <code>KESTRA_LITE_WIKI_API</code>。配置完成后才能创建真实运行。</p>
+    </section>
+    {% endif %}
   {% endif %}
   <section class="surface activity" aria-labelledby="activity-title">
     <h1 id="activity-title">执行总览</h1>
@@ -46,14 +47,14 @@
   </section>
   <div class="table-scroll surface" role="region" aria-label="运行记录表" tabindex="0">
     <table>
-      <thead><tr><th scope="col">ID</th><th scope="col">创建时间（UTC）</th><th scope="col">文档主题</th><th scope="col">流程</th><th scope="col">模式</th><th scope="col">状态</th></tr></thead>
+      <thead><tr><th scope="col">ID</th><th scope="col">创建时间（UTC）</th><th scope="col">文档主题</th><th scope="col">流程</th><th scope="col">状态</th></tr></thead>
       <tbody>
       {% for run in runs %}
       <tr><th scope="row"><a class="mono" href="/runs/{{ run.id }}">#{{ run.id }}</a></th>
         <td>{{ run.created_at }}</td><td><a href="/runs/{{ run.id }}">{{ run.topic }}</a></td>
         <td><span class="tag">{{ icon('file') }} {{ run.flow_version }}</span></td>
-        <td>{{ '样例' if run.mode == 'demo' else 'TRAE' }}</td><td>{{ state_badge(run.status) }}</td></tr>
-      {% else %}<tr><td colspan="6" class="empty">没有匹配的运行记录。</td></tr>{% endfor %}
+        <td>{{ state_badge(run.status) }}</td></tr>
+      {% else %}<tr><td colspan="5" class="empty">{% if q or status %}没有匹配的运行记录。{% elif sources_configured %}暂无执行记录。创建一次运行后，这里会显示真实执行记录。{% else %}暂无执行记录。请先配置 Git 仓库和 Wiki 数据源。{% endif %}</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

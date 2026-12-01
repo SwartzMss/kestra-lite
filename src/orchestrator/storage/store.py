@@ -87,6 +87,16 @@ def initialize():
     with connection() as db:
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(SCHEMA)
+        # Remove synthetic runs created by the retired Demo mode, including logs and dependent records.
+        demo_steps = db.execute(
+            "SELECT id FROM steps WHERE run_id IN (SELECT id FROM runs WHERE mode = 'demo')"
+        ).fetchall()
+        for step in demo_steps:
+            (DATA / "logs" / f"{step['id']}.log").unlink(missing_ok=True)
+        db.execute("DELETE FROM reviews WHERE run_id IN (SELECT id FROM runs WHERE mode = 'demo')")
+        db.execute("DELETE FROM drafts WHERE run_id IN (SELECT id FROM runs WHERE mode = 'demo')")
+        db.execute("DELETE FROM steps WHERE run_id IN (SELECT id FROM runs WHERE mode = 'demo')")
+        db.execute("DELETE FROM runs WHERE mode = 'demo'")
 
 
 def enqueue(db, run_id, kind, version=1, attempt=1):
@@ -96,11 +106,11 @@ def enqueue(db, run_id, kind, version=1, attempt=1):
     )
 
 
-def create_run(mode, topic, ref, repo, wiki_api):
+def create_run(topic, ref, repo, wiki_api):
     with connection(write=True) as db:
         run_id = db.execute(
-            "INSERT INTO runs (mode, topic, ref, repo, wiki_api, flow_version) VALUES (?, ?, ?, ?, ?, ?)",
-            (mode, topic, ref, repo, wiki_api, FLOW_VERSION),
+            "INSERT INTO runs (mode, topic, ref, repo, wiki_api, flow_version) VALUES ('real', ?, ?, ?, ?, ?)",
+            (topic, ref, repo, wiki_api, FLOW_VERSION),
         ).lastrowid
         enqueue(db, run_id, "snapshot")
         return run_id

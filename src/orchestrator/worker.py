@@ -37,13 +37,6 @@ def generate(step, run, log):
             feedback = db.execute(
                 "SELECT feedback FROM reviews WHERE run_id = ? AND version = ?", (run["id"], version - 1)
             ).fetchone()["feedback"]
-    if run["mode"] == "demo":
-        if run["topic"] == "demo:retry" and step["attempt"] == 1 and version == 1:
-            raise RuntimeError("演示故障。点击重试，下一次尝试会成功。")
-        text = "# 订单状态查询\n\n调用 `get_status(order_id)` 查询订单状态。\n"
-        if version > 1:
-            text += f"\n## 本轮审查意见（演示）\n\n{feedback}\n"
-        return text + "\n来源：[订单查询约定](https://example.invalid/wiki/orders) · `orders.py:get_status`\n"
     executable = shutil.which("traecli")
     if not executable:
         raise RuntimeError("找不到 traecli。请在 worker 环境安装并登录 TRAE CLI 2.0。")
@@ -75,15 +68,11 @@ def generate(step, run, log):
 
 
 def execute(step, run, log):
-    demo = run["mode"] == "demo"
     if step["kind"] == "snapshot":
-        return "demo-orders-v1" if demo else git(
+        return git(
             run["repo"], "rev-parse", "--verify", "--end-of-options", f"{run['ref']}^{{commit}}"
         )
     if step["kind"] == "wiki":
-        if demo:
-            return [{"title": "订单查询约定", "url": "https://example.invalid/wiki/orders",
-                     "excerpt": "查不到订单时返回空值。"}]
         sources = wiki_sources(run["wiki_api"], run["topic"], 4)
         if not sources:
             raise RuntimeError("Wiki 没有返回可用摘要。请检查搜索词、权限或 TextExtracts 配置。")

@@ -18,7 +18,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m orchestrator.worker
 ```
 
-Linux 或 macOS 将 Python 路径替换为 `.venv/bin/python`。打开 [localhost:8000](http://localhost:8000)，创建样例运行。生成后填一条意见并退回，再批准 v2 并下载 Markdown。主题输入 `demo:retry` 可以演示生成步骤首次失败、手动重试后成功。
+Linux 或 macOS 将 Python 路径替换为 `.venv/bin/python`。首次启动前，先按下方说明配置 Git 仓库和 Wiki API。打开 [localhost:8000](http://localhost:8000) 后，新建运行会实际读取指定 Git ref、检索 Wiki，并调用 TRAE CLI 生成文档。未配置真实数据源时，系统不会创建模拟运行。
 
 ## 项目结构
 
@@ -42,7 +42,7 @@ kestra-lite/
 ## 连接真实资料
 
 - 在 worker 侧安装 Git 和 TRAE CLI 2.0，运行 `traecli login status` 确认已登录。
-- 在启动 Web 服务的终端设置 `KESTRA_LITE_REPO`（worker 可读的本地仓库绝对路径）以及 `KESTRA_LITE_WIKI_API`（启用搜索及 TextExtracts 的 HTTPS MediaWiki API 地址，例如 `https://wiki.example/api.php`）。页面会出现「TRAE + Wiki」。
+- 在启动 Web 服务前设置 `KESTRA_LITE_REPO`（Web 与 worker 均可访问的本地仓库绝对路径）以及 `KESTRA_LITE_WIKI_API`（启用搜索及 TextExtracts 的 HTTPS MediaWiki API 地址，例如 `https://wiki.example/api.php`）。配置完成后，页面才会开放新建运行入口。
 - Wiki 需要 Bearer token 时，在 worker 的环境设 `DOCFLOW_WIKI_TOKEN`。主题同时作为 Wiki 的搜索词。
 - Web 与 worker 默认在同一目录使用 `.kestra-lite/`。也可以在两个进程环境设置相同的绝对路径 `KESTRA_LITE_DATA`。其中保存 SQLite、草稿、审查历史和 TRAE 日志。
 
