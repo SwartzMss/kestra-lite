@@ -11,6 +11,22 @@ from orchestrator.skills import resolve_skill
 from orchestrator.storage import store
 
 
+def _retry_sqlite_busy(operation, description):
+    """Retry SQLite lock contention instead of failing an otherwise healthy Execution."""
+    while True:
+        try:
+            return operation()
+        except sqlite3.OperationalError as error:
+            message = str(error).lower()
+            if "locked" not in message and "busy" not in message:
+                raise
+            print(
+                f"Worker waiting for SQLite while trying to {description}: {error}",
+                flush=True,
+            )
+            time.sleep(1)
+
+
 @contextmanager
 def single_worker():
     with (store.DATA / "worker.lock").open("a+b") as lock:
@@ -50,7 +66,10 @@ def execute(execution):
     attempt = execution["workflow_attempt"]
 
     while True:
-        task = store.claim_next_task(execution_id)
+        task = _retry_sqlite_busy(
+            lambda: store.claim_next_task(execution_id),
+            f"claim the next Task for Execution #{execution_id}",
+        )
         if task is None:
             current = store.get_execution(execution_id)
             if current and current["status"] == "cancelling":
@@ -169,9 +188,9 @@ def execute(execution):
 
 
 def main():
-    store.initialize()
+    _retry_sqlite_busy(store.initialize, "initialize the database")
     with single_worker():
-        store.recover_worker()
+        _retry_sqlite_busy(store.recover_worker, "recover interrupted Executions")
         print(f"Kestra Lite Worker ready: {store.DB}", flush=True)
         while True:
             try:
@@ -207,8 +226,11 @@ def main():
                     )
                     continue
                 detail = f"{type(error).__name__}: {error}"
-                store.fail_execution(
-                    execution["id"], execution["root_task_run_id"], detail
+                _retry_sqlite_busy(
+                    lambda: store.fail_execution(
+                        execution["id"], execution["root_task_run_id"], detail
+                    ),
+                    f"fail Execution #{execution['id']}",
                 )
                 print(f"Execution #{execution['id']} failed: {detail}", flush=True)
 

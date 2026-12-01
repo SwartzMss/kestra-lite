@@ -967,6 +967,56 @@ class WorkbenchStoreTests(unittest.TestCase):
             for event in store.get_events(broken_id)
         ))
 
+    def test_worker_retries_task_claim_after_transient_database_busy(self):
+        execution_id = store.create_execution(
+            "code-review", "Complete after a transient database lock.", str(self.data_dir), "trae"
+        )
+        execution = store.claim()
+        original_claim_next_task = store.claim_next_task
+        calls = {"count": 0}
+
+        def transient_claim(current_execution_id):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return original_claim_next_task(current_execution_id)
+
+        class SuccessfulAdapter:
+            def run(self, task_execution, on_output):
+                return "done"
+
+        with (
+            patch("orchestrator.worker.store.claim_next_task", side_effect=transient_claim),
+            patch("orchestrator.worker.get_agent_adapter", return_value=SuccessfulAdapter()),
+            patch("orchestrator.worker.time.sleep"),
+        ):
+            execute(execution)
+
+        self.assertGreaterEqual(calls["count"], 3)
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+
+    def test_worker_retries_startup_recovery_after_transient_database_busy(self):
+        original_recover = store.recover_worker
+        calls = {"count": 0}
+
+        def transient_recover():
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return original_recover()
+
+        with (
+            patch("orchestrator.worker.store.initialize"),
+            patch("orchestrator.worker.store.recover_worker", side_effect=transient_recover),
+            patch("orchestrator.worker.single_worker", return_value=nullcontext()),
+            patch("orchestrator.worker.store.claim", side_effect=KeyboardInterrupt),
+            patch("orchestrator.worker.time.sleep"),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                worker_main()
+
+        self.assertEqual(calls["count"], 2)
+
     def test_worker_main_retries_after_transient_claim_database_error(self):
         with (
             patch("orchestrator.worker.store.initialize"),
