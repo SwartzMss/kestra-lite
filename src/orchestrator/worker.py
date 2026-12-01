@@ -2,6 +2,7 @@ import json
 import os
 import signal
 import sqlite3
+import sys
 import time
 import traceback
 import uuid
@@ -87,8 +88,8 @@ def _save_phase_document(execution, phase, markdown):
     workspace = Path(execution["workspace"])
     if (
         not execution.get("managed_workspace") or not valid_phase_output_file(filename)
-        or workspace.parent != store.DATA.resolve() / "workspaces"
-        or not workspace.name.startswith("run-") or workspace.resolve(strict=True) != workspace
+        or workspace.parent.resolve() != store.DATA.resolve() / "workspaces"
+        or not workspace.name.startswith("run-") or workspace.resolve(strict=True) != workspace.parent.resolve() / workspace.name
     ):
         raise ValueError("Worker-managed phase output requires a new Kestra Lite workspace.")
 
@@ -359,7 +360,7 @@ def execute(execution):
                 raise
             print(
                 f"Execution #{execution_id} · Task={definition['id']} failed: {detail}",
-                flush=True,
+                file=sys.stderr, flush=True,
             )
             return
 
@@ -415,7 +416,7 @@ def main():
                     ),
                     f"fail Execution #{execution['id']}",
                 )
-                print(f"Execution #{execution['id']} failed: {detail}", flush=True)
+                print(f"Execution #{execution['id']} failed: {detail}", file=sys.stderr, flush=True)
 
 
 def _handle_sigterm(signum, frame):

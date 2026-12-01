@@ -953,6 +953,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             return process
 
         with tempfile.TemporaryDirectory() as workspace:
+            expected_cwd = Path(workspace).resolve()
             with (
                 patch("orchestrator.adapters.agents.trae.shutil.which", return_value="/usr/bin/traecli"),
                 patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=fake_popen),
@@ -977,7 +978,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         )
         self.assertIn("--output-last-message", command)
         self.assertEqual(command[-1], "-")
-        self.assertEqual(observed["cwd"], Path(workspace))
+        self.assertEqual(observed["cwd"], expected_cwd)
         self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
         self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
         self.assertIn("用户任务：\n" + prompt, process.stdin.content)

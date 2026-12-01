@@ -1896,7 +1896,7 @@ def _purge_execution_files(execution_id, workspace_path=""):
 
 
 def _remove_execution_directory(directory, parent):
-    if directory != parent / directory.name or directory.resolve() != directory:
+    if directory.parent.resolve() != parent or directory.resolve() != parent / directory.name:
         raise OSError("Execution directory resolves outside its expected location.")
     if directory.exists():
         shutil.rmtree(directory)
