@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import sqlite3
 import time
 import traceback
@@ -213,7 +214,13 @@ def main():
                 print(f"Execution #{execution['id']} failed: {detail}", flush=True)
 
 
+def _handle_sigterm(signum, frame):
+    """Convert service-stop signals into an interrupt so the active Adapter can clean up."""
+    raise KeyboardInterrupt(f"Worker received signal {signum}.")
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
         main()
     except KeyboardInterrupt:

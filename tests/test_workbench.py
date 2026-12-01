@@ -992,6 +992,12 @@ class WorkbenchStoreTests(unittest.TestCase):
 
         self.assertTrue(process.stopped.is_set())
 
+    def test_worker_sigterm_handler_raises_interrupt_for_adapter_cleanup(self):
+        from orchestrator.worker import _handle_sigterm
+
+        with self.assertRaisesRegex(KeyboardInterrupt, "Worker received signal"):
+            _handle_sigterm(signal.SIGTERM, None)
+
     def test_task_timeout_seconds_is_optional_and_bounded(self):
         valid = store.validate_workflow_tasks([
             {
