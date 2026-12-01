@@ -1,44 +1,114 @@
-# MVP 设计与路线图
+# Kestra Lite 设计
 
-实现一条文档生成和审查流程。运行中的每步都能点开看来源、日志或草稿，人审期间可以关掉进程，回来后继续审。
+## 产品定位
 
-## 代码布局
+Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 Wiki 生成器、Git 工作流工具或 TRAE CLI 的日志外壳。
 
-采用 Python `src` 布局。仓库 / 发行包名称是 `kestra-lite`，Python 导入包名称是 `orchestrator`。
+它借鉴 Kestra 的核心抽象：Workflow、Execution、Task Run、Worker、Outputs。核心职责是启动和管理执行、持久化状态变化、推进可控的任务生命周期，并把实际执行过程呈现在 Web 工作台。
 
-- `src/orchestrator/api/`：FastAPI 应用和 HTTP 路由。
-- `src/orchestrator/worker.py`：后台任务领取、执行、失败处理和恢复。
-- `src/orchestrator/storage/`：SQLite 数据访问与运行状态持久化。
-- `src/orchestrator/adapters/`：Git、MediaWiki 等外部系统适配。
-- `src/orchestrator/ui/`：Jinja 页面模板和静态资源。
-- `tests/`：应用入口和目录布局测试。
+## 核心模型
 
-当前只有一条文档审查流程，因此不创建空的通用 `engine/`、`workflows/` 或插件目录。等出现第二条真实流程，再根据重复的执行语义抽取公共工作流模型。
-
-## 从 Kestra 借用的设计
-
-| 参考 | Lite 实现 |
+| 模型 | 职责 |
 | --- | --- |
-| [执行和 Task Run](https://kestra.io/docs/workflow-components/execution) | 每次运行有独立记录，步骤保留各次尝试及状态。UI 按记录渲染步骤。 |
-| [Executor 与 Worker](https://kestra.io/docs/architecture/server-components/executor) | Web 接收操作，worker 跑外部任务。SQLite 事务串行化状态修改，单 worker 领取任务。 |
-| [流程修订](https://kestra.io/docs/concepts/revision) | 每个运行保存流程版本及源码提交。MVP 只有一份代码定义。 |
-| [人工审批](https://kestra.io/docs/use-cases/approval-processes) | 草稿落库后运行进入待审。人审绑定草稿版本，退回时把新任务和审查决定一起提交。 |
-| [执行界面](https://kestra.io/docs/ui/executions) | 深色执行列表、运行摘要、可点击的拓扑，以及执行记录、日志、输入 / 输出和审查标签。列表总览、节点状态和输出均来自实际运行。 |
+| Workflow | 可复用的 Skill + Agent 运行定义。当前由首次执行时自动登记，不要求用户编写 YAML / DSL。 |
+| Execution | 一次运行实例，固定 Skill、Agent、输入任务和工作目录。 |
+| Task Run | 一个 Agent 主任务，或 Agent 通过事件协议报告的动态步骤。 |
+| Event | Execution / Task Run 的状态变化、日志、Agent 原始输出和产物事件。 |
+| Artifact | 最终响应及 Agent 登记的工作目录文件。 |
 
-## 运行和恢复
+Workflow 当前采用最小定义：
 
-1. 选择主题及 Git ref，worker 将 ref 解析为提交，按主题检索 Wiki。
-2. 从该提交提取临时代码快照，用只读模式调用 TRAE，保存草稿 v1。
-3. 审查人批准该版本，或退回并写意见。退回后使用固定的提交、已保存的 Wiki 资料和上一版草稿生成 v2。
-4. 节点失败时只重试失败节点，保留历史尝试。重启后排队和待审任务仍在。被中断的执行标为失败，由人决定是否重新调用外部工具。
+~~~json
+{
+  "type": "agent_skill",
+  "skill": "code-review",
+  "agent": "trae"
+}
+~~~
 
-一次运行只允许批准最新待审版本。批准、退回和排队状态在同一个 SQLite 事务内更新。SQLite 适合这版单机部署；日志输出是文件，数据库保存业务状态和历史版本。
+这不是通用 DAG DSL。它只描述当前 MVP 的执行入口，避免过早引入复杂流程配置。
 
-## 路线图
+## 执行架构
 
-| 版本 | 范围 | 完成信号 |
-| --- | --- | --- |
-| **0.1 本地闭环** | 单仓库、单 Wiki、单 worker、手动运行、审查、返工和下载。 | 实际仓库生成 v1，退回生成 v2，重启后批准 v2。故障注入时能单步重试。 |
-| **0.2 内网试用** | 接入组织认证和现有 Git 平台。创建文档 PR/MR，审查事件带反馈回到同一次运行。 | 团队在仓库界面完成一轮文档 Review，审查身份和提交可以追溯。 |
-| **0.3 流程复用** | 引入第二条真实流程，例如合并后生成变更说明。根据两条流程提取公共步骤、带版本的 YAML 和配置校验。 | 第二条流程复用现有运行、日志、产物和审查机制。 |
-| **后续** | 按使用需求引入触发器、远程 worker 和编辑画布。 | 多仓库、跨网段或并发量需要这些能力时再实施。 |
+~~~text
+Web UI
+  │ create Execution
+  ▼
+SQLite Repository
+  │ queued Execution
+  ▼
+Workflow Worker
+  │
+  ▼
+Agent Adapter
+  │
+  ├── TRAE CLI exec --json
+  │      └── raw JSONL -> Execution Events
+  │
+  └── Skill progress helper
+         ├── step_started
+         ├── step_completed / step_failed
+         ├── log / message
+         └── artifact
+  │
+  ▼
+SQLite Repository
+  │
+  ▼
+Web UI: Workflow / Execution / Task Runs / Events / Artifacts
+~~~
+
+### 控制面与执行面
+
+- Web/API：接收执行请求、展示执行状态、接收经过 token 校验的 Agent 事件。
+- Workflow Engine / Store：维护状态、领取队列、管理重试和 Task Run 关系。
+- Worker：负责启动 Agent 进程，不决定 Skill 内部的业务内容。
+- Agent Adapter：隔离 CLI 的启动参数、工作目录和输出流差异。
+- Agent / Skill：完成实际工作；通过事件 helper 报告真实阶段。
+
+当前只有一个本地 Worker 和 TRAE Adapter。未来增加 Codex / Claude 时，只新增 Adapter，不改 Execution 数据模型和 UI。
+
+## 动态步骤的边界
+
+Skill 的内部步骤可能由 Agent 自主规划，不一定能在启动前静态枚举。因此分为两层：
+
+1. Agent 主任务：由 Kestra Lite 创建、调度和管理，保证每次 Execution 都有明确的 Task Run。
+2. Skill 阶段：由 Agent 在执行时通过 step-start、step-complete、step-fail 上报，形成动态 Task Runs，可建立父子关系。
+
+TRAE CLI 的 --json 输出按原始行保存为 Agent stream，不对未公开的 JSON 字段作假设。进度上报协议是平台自己的稳定契约。未上报的步骤不会由平台猜测或伪造。
+
+## 状态与重试
+
+Execution 状态：queued、running、succeeded、failed。
+
+Task Run 状态：queued、running、succeeded、failed、cancelled。
+
+当前重试粒度是整次 Agent Execution：保留之前的尝试记录，创建新的 Agent 主 Task Run。后续当存在由引擎控制的多个独立 Task 时，再增加单 Task 重试和依赖恢复。
+
+Worker 启动时会把上次异常退出留下的 running Execution 标记为 failed，用户可以从 UI 重试。
+
+## 安全与数据边界
+
+- 每次 Execution 使用独立随机 event token；数据库只保存 token hash。
+- Agent event API 只接受当前运行中的 Execution 的有效 token。
+- Artifact 只允许从本次 Execution 的工作目录内复制，拒绝越界路径。
+- TRAE CLI 的审批和沙箱策略沿用 CLI 配置，不由平台静默放宽。
+- SQLite 保存业务状态和事件；Artifact 文件存放在本地数据目录。
+
+## 当前不做
+
+- 固定 Git 仓库或 Wiki 数据源。
+- 面向某个具体业务的固定步骤。
+- YAML 工作流 DSL 和可视化 DAG 编辑器。
+- 多 Worker / 分布式队列。
+- 自动计划 / 定时触发。
+- 多 Agent 并行和子流程。
+- 复杂权限、用户体系和多租户。
+
+## 后续演进顺序
+
+1. 稳定通用 Workflow / Execution / Task Run / Event / Artifact 模型。
+2. 补充执行取消、超时、暂停 / 恢复和任务级重试。
+3. 验证 Skill 进度上报协议在真实 TRAE CLI 场景中的可靠性。
+4. 增加 Codex CLI / Claude Code Adapter。
+5. 当出现多个真实工作流需要引擎控制顺序时，再引入最小声明式 DAG。

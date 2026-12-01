@@ -1,1 +1,1 @@
-"""Adapters for external source systems and coding agents."""
+"""Runtime adapters for external Agent CLIs."""
