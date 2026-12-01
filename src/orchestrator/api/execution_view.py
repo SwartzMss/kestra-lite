@@ -32,7 +32,7 @@ def _duration_text(seconds):
     return f"{milliseconds / 1000:.3f}".rstrip("0").rstrip(".") + " s"
 
 
-def flow_view(execution, task_runs):
+def flow_view(execution, task_runs, confirmations=None):
     """Build the execution tree and its timeline from persisted Task Runs."""
     tasks = [dict(row) for row in task_runs]
     roots = {task["id"]: task for task in tasks if task["task_type"] == "workflow"}
@@ -81,6 +81,7 @@ def flow_view(execution, task_runs):
                 **task,
                 "depth": depth,
                 "confirm_after": kind == "skill_phase" and bool(definition.get("confirm_after")),
+                "confirmation": (confirmations or {}).get(task["external_id"]),
                 "prerequisites": prerequisites,
                 "start_time": started,
                 "duration": duration,

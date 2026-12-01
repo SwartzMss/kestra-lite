@@ -1,3 +1,6 @@
+{% macro confirmation_label(task) -%}
+<span class="flow-gate{% if task.confirmation == 'approve' %} approved{% endif %}">{{ {'approve': '已确认', 'pending': '待确认', 'revise': '已退回修改'}.get(task.confirmation, '完成后需确认') }}</span>
+{%- endmacro %}
 {% set kinds = {'workflow_task': '任务', 'agent_step': '子步骤'} %}
 {% macro node(task, show_dependencies=true) %}
   {% set kind = kinds.get(task.task_type) %}
@@ -10,7 +13,7 @@
     <div class="flow-node-meta">
       {% if kind %}<span>{{ kind }}</span>{% endif %}
       {% if task.attempt > 1 %}<span>第 {{ task.attempt }} 次尝试</span>{% endif %}
-      {% if task.confirm_after %}<span class="flow-gate">完成后需确认</span>{% endif %}
+      {% if task.confirm_after %}{{ confirmation_label(task) }}{% endif %}
       {% if show_dependencies and task.prerequisites %}
       <span class="flow-dependencies">依赖
         {% for dependency in task.prerequisites %}<a href="#run-{{ dependency.id }}">{{ dependency.name }}</a>{% if not loop.last %}、{% endif %}{% endfor %}
@@ -43,7 +46,6 @@
 <section id="flow-timeline" class="surface panel flow-panel" aria-labelledby="flow-timeline-title">
 <div class="section-heading">
   <h2 id="flow-timeline-title">步骤时间线</h2>
-  {% if flow.has_timed_phases %}<p class="muted">阶段耗时按收到开始和完成上报的时间计算</p>{% endif %}
 </div>
 <div class="table-scroll gantt-scroll" role="region" aria-labelledby="flow-timeline-title" tabindex="0">
   <table class="gantt-table">
@@ -68,7 +70,7 @@
           </form>
           {% endif %}
         </details>
-        {% if task.confirm_after %}<small class="flow-gate">完成后需确认</small>{% endif %}
+        {% if task.confirm_after %}<small>{{ confirmation_label(task) }}</small>{% endif %}
       </th>
       <td><span class="state {{ task.status }}">{{ statuses.get(task.status, task.status) }}</span></td>
       <td class="mono">{{ task.duration_label }}</td>

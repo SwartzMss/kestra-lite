@@ -235,6 +235,20 @@ class TraeAdapter(AgentAdapter):
             if skill_path else
             "请按 TRAE CLI 当前加载的 Skill 说明执行；如果无法确认 Skill 内容，先明确报告。"
         )
+        if phase := execution.get("worker_output_phase"):
+            return f"""你正在 Kestra Lite 中生成一份 Markdown 文档。
+
+{skill_source}
+
+本次只执行阶段 {phase['id']}（{phase['name']}）。
+任务输入：{execution['prompt']}
+上一阶段正文：{execution.get('previous_phase_markdown') or '无'}
+确认或修改上下文：{execution.get('resume_context') or '无'}
+
+最终回答必须是一个 JSON 对象，只包含 markdown 字段，值为要保存的完整 Markdown 文本。
+平台负责写入 {phase['output_file']}、登记产物和处理阶段状态。
+不要调用终端、写文件、上报事件或进入下一阶段。
+"""
         phases = execution.get("skill_phases", [])
         phase_lines = [
             f"- {phase['id']}：{phase['name']}"

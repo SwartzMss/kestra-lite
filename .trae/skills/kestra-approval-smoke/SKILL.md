@@ -15,25 +15,23 @@ description: 先生成通知草案，等待 Kestra Lite 人工确认，再生成
       "name": "生成通知草案",
       "confirm_after": true,
       "confirmation_message": "请查看通知草案。满意就确认并继续，需要调整就填写意见并退回修改。",
-      "require_report": true
+      "output_file": "draft.md"
     },
     {
       "id": "finalize",
       "name": "生成最终稿",
-      "require_report": true
+      "output_file": "final.md"
     }
   ]
 }
 ```
 
-使用 Kestra Lite 提供的本地事件工具实际调用 `phase-start`、`phase-complete` 和 `artifact`。文件都写到本次执行的工作目录。
+每次只生成平台指定阶段的正文，并返回 JSON 对象 `{"markdown":"完整正文"}`。Kestra Lite 负责保存文件、登记产物和推进阶段。
 
 ## 生成通知草案 `draft`
 
-1. 首次执行，或平台传入 `revise` 时，调用 `phase-start --id draft`。
-2. 根据任务输入写一份三五句的中文通知，保存为 UTF-8 的 `draft.md`。没有具体输入时，默认拟写一份内部分享会通知，说明主题、时间和参与方式。收到 `revise` 时，读取现有草案和人工修改意见，更新 `draft.md`。
-3. 调用 `phase-complete --id draft --output-json`，输出 JSON 包含 `summary`（一句话摘要）、`draft`（草案全文）和 `file`（`draft.md`）。上报后立即结束当前调用，等待平台上的人工操作。
+根据任务输入写一份三五句的中文通知。没有具体输入时，拟写一份内部分享会通知，说明主题、时间和参与方式。收到 `revise` 时，按平台提供的上一版草案和人工意见修订正文。平台保存为 `draft.md`，随后等待人工确认。
 
 ## 生成最终稿 `finalize`
 
-只有平台恢复上下文明示当前 `draft` 阶段的人工处理方式为 `approve` 时，才调用 `phase-start --id finalize`。读取 `draft.md`，将已确认内容原样写入 `final.md`，调用 `artifact --path final.md` 登记下载文件，再调用 `phase-complete --id finalize --output-json`，输出 `summary` 和 `file`。结束时说明最终稿已生成，文件为 `final.md`。
+只有平台指定 `finalize` 且人工决定为 `approve` 时才执行。使用平台提供的上一阶段正文，完整保留已确认的草案；如果审批附带修改意见，才按意见调整。平台保存为 `final.md`。

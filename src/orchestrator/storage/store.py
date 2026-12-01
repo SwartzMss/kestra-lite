@@ -740,6 +740,15 @@ def initialize_skill_phases(execution_id, task_run_id, phases):
             )
 
 
+def get_skill_phases(execution_id, task_run_id):
+    with connection() as db:
+        return db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ? AND parent_id = ?
+               AND task_type = 'skill_phase' ORDER BY id""",
+            (execution_id, task_run_id),
+        ).fetchall()
+
+
 def has_pending_confirmation(execution_id, task_run_id):
     with connection() as db:
         row = db.execute(
@@ -994,7 +1003,7 @@ def authenticate_event(execution_id, token):
     )
 
 
-def record_agent_event(execution_id, event):
+def record_agent_event(execution_id, event, *, worker_phase=False, artifact=None):
     event_type = event.get("event")
     supported = {
         "step_started", "step_completed", "step_failed",
@@ -1099,6 +1108,10 @@ def record_agent_event(execution_id, event):
                 raise Conflict(f"Declared Skill phase '{phase_id}' was not found.")
             if phase["status"] not in {"queued", "running"}:
                 raise Conflict(f"Skill phase '{phase_id}' is not available.")
+            phase_definition = json.loads(phase["input_json"] or "{}")
+            output_file = phase_definition.get("output_file")
+            if output_file and not worker_phase:
+                raise Conflict("This Skill phase is completed by the Worker after saving its output.")
             ordered_phases = db.execute(
                 """SELECT id, name, status FROM task_runs
                    WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
@@ -1128,13 +1141,20 @@ def record_agent_event(execution_id, event):
                     (phase["id"],),
                 )
             else:
+                if output_file:
+                    if artifact is None or artifact[0] != output_file:
+                        raise Conflict("The declared phase output file must be saved before completion.")
+                    artifact_id = _insert_artifact(db, execution_id, parent_task_id, *artifact)
+                else:
+                    artifact_id = None
                 output = event.get("output", {})
+                if artifact_id is not None:
+                    output = {**output, "artifact_id": artifact_id}
                 db.execute(
                     """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                        ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                     (json.dumps(output, ensure_ascii=False), phase["id"]),
                 )
-                phase_definition = json.loads(phase["input_json"] or "{}")
                 if phase_definition.get("confirm_after"):
                     pending = {
                         "task_run_id": parent_task_id,
@@ -1201,16 +1221,20 @@ def add_artifact(execution_id, task_run_id, name, path, media_type, size):
             or task["task_type"] not in {"workflow", "workflow_task"}
         ):
             raise Conflict("Artifacts must belong to a running Workflow or Workflow Task.")
-        artifact_id = db.execute(
-            """INSERT INTO artifacts
-               (execution_id, task_run_id, name, path, media_type, size)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (execution_id, task_run_id, name, str(path), media_type, size),
-        ).lastrowid
-        _event(db, execution_id, "artifact.created", {
-            "artifact_id": artifact_id, "name": name, "size": size,
-        }, task_run_id)
-        return artifact_id
+        return _insert_artifact(db, execution_id, task_run_id, name, path, media_type, size)
+
+
+def _insert_artifact(db, execution_id, task_run_id, name, path, media_type, size):
+    artifact_id = db.execute(
+        """INSERT INTO artifacts
+           (execution_id, task_run_id, name, path, media_type, size)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (execution_id, task_run_id, name, str(path), media_type, size),
+    ).lastrowid
+    _event(db, execution_id, "artifact.created", {
+        "artifact_id": artifact_id, "name": name, "size": size,
+    }, task_run_id)
+    return artifact_id
 
 
 def complete_execution(execution_id, root_task_run_id, output_text):
@@ -1876,6 +1900,23 @@ def _remove_execution_directory(directory, parent):
         raise OSError("Execution directory resolves outside its expected location.")
     if directory.exists():
         shutil.rmtree(directory)
+
+
+def get_phase_confirmations(execution_id):
+    with connection() as db:
+        rows = db.execute(
+            """SELECT task_run_id, event_type, payload_json FROM execution_events
+               WHERE execution_id = ? AND event_type IN ('execution.awaiting_input', 'execution.resumed')
+               ORDER BY id""",
+            (execution_id,),
+        ).fetchall()
+    states = {}
+    for row in rows:
+        payload = json.loads(row["payload_json"])
+        if payload.get("phase_id"):
+            key = f"phase:{row['task_run_id']}:{payload['phase_id']}"
+            states[key] = payload.get("decision", "pending")
+    return states
 
 
 def get_task_runs(execution_id):

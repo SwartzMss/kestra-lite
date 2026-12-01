@@ -35,7 +35,15 @@
     <div class="section-heading"><h2>等待人工确认</h2><span class="state awaiting_input">暂停中</span></div>
     <p>{{ pending_input.message }}</p>
     <p class="muted">阶段：{{ pending_input.phase_name }}（{{ pending_input.phase_id }}）</p>
+    {% if pending_input.output is mapping and pending_input.output.markdown is defined %}
+    <details open>
+      <summary>阶段正文</summary>
+      <pre>{{ pending_input.output.markdown }}</pre>
+      <a href="/executions/{{ execution.id }}/artifacts/{{ pending_input.output.artifact_id }}">下载 {{ pending_input.output.file }}</a>
+    </details>
+    {% else %}
     <details open><summary>阶段结果</summary><pre>{{ pending_input.output|tojson(indent=2) }}</pre></details>
+    {% endif %}
     <form id="confirmation-form" action="/executions/{{ execution.id }}/confirm" method="post">
       <input type="hidden" name="token" value="{{ csrf }}">
       <div class="field">
@@ -56,11 +64,11 @@
 
   {% if tab == 'logs' %}
   <section class="surface panel">
-    <div class="section-heading"><h2>执行日志</h2><span class="muted">实时事件流</span></div>
+    <div class="section-heading"><h2>执行日志</h2></div>
     <p class="muted" id="phase-reporting-note"{% if not reporting_incomplete %} hidden{% endif %}>TRAE 没有上报全部阶段，无法确认这些步骤是否完成。</p>
     <p class="error-text" id="execution-error"{% if not execution.error %} hidden{% endif %}>{{ execution.error }}</p>
-    <pre class="event-stream" id="event-stream">{% for event in events %}{% if event.event_type == 'agent.stream' %}{{ event.payload.line }}{% elif event.payload.message is defined %}[{{ event.event_type }}] {{ event.payload.message }}{% else %}[{{ event.event_type }}] {{ event.payload|tojson }}{% endif %}
-{% endfor %}</pre>
+    <div id="stage-logs"></div>
+    <script src="/static/stage-logs.js"></script>
   </section>
   {% endif %}
 
@@ -104,7 +112,16 @@
   const statusNode = document.getElementById("execution-status");
   const flowNode = document.getElementById("execution-flow");
   const overviewNode = document.getElementById("execution-overview");
-  const eventStream = document.getElementById("event-stream");
+  {% if tab == 'logs' %}
+  const stageLogs = createStageLogs(document.getElementById("stage-logs"));
+  stageLogs.update([
+    {% for run in task_runs if run.task_type == 'skill_phase' %}
+    {id: {{ run.id }}, name: {{ run.name|tojson }}, parent_id: {{ run.parent_id|tojson }}, external_id: {{ run.external_id|tojson }}, attempt: {{ run.attempt|tojson }}, task_type: "skill_phase"},
+    {% endfor %}
+  ], {{ events|tojson }});
+  {% else %}
+  const stageLogs = null;
+  {% endif %}
   const reportingNote = document.getElementById("phase-reporting-note");
   const executionError = document.getElementById("execution-error");
   const artifactList = document.getElementById("artifact-list");
@@ -132,13 +149,6 @@
     node.textContent = text;
     parent.appendChild(node);
     return node;
-  }
-
-  function eventText(event) {
-    const payload = event.payload || {};
-    if (event.event_type === "agent.stream") return payload.line || "";
-    if (payload.message) return "[" + event.event_type + "] " + payload.message;
-    return "[" + event.event_type + "] " + JSON.stringify(payload);
   }
 
   function renderArtifacts(artifacts) {
@@ -196,8 +206,8 @@
         document.getElementById("execution-result").hidden = execution.status === "failed" || !execution.output_text;
         outputNode.textContent = execution.output_text || "";
       }
+      stageLogs?.update(data.task_runs, data.events);
       for (const event of data.events) {
-        if (eventStream) eventStream.textContent += eventText(event) + "\n";
         lastEventId = Math.max(lastEventId, event.id);
       }
       hasMoreEvents = Boolean(data.has_more_events);

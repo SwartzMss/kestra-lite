@@ -246,6 +246,8 @@ def create_execution(
     execution_id = None
     try:
         skill = resolve_skill(working_dir, skill_name)
+        if workspace_mode != "new" and any(phase.get("output_file") for phase in skill["phases"]):
+            raise HTTPException(422, "这个 Skill 需要选择「新建工作区」，由 Worker 保存阶段文件。")
         if workspace_mode == "new":
             managed = _create_managed_workspace(skill)
             working_dir = str(managed)
@@ -294,7 +296,7 @@ def execution_detail(
         context={
             "execution": execution,
             "task_runs": task_runs,
-            "flow": flow_view(execution, task_runs) if tab == "flow" else None,
+            "flow": flow_view(execution, task_runs, store.get_phase_confirmations(execution_id)) if tab == "flow" else None,
             "overview": execution_overview(execution, task_runs) if tab == "overview" else None,
             "task_input": execution["prompt"] if execution["prompt"] != DEFAULT_SKILL_PROMPT else "",
             "reporting_incomplete": phase_reporting_incomplete(execution, task_runs),
@@ -318,7 +320,7 @@ def execution_snapshot(execution_id: int, after: int = 0, view: str = ""):
     if FLOW_VIEW_ALIASES.get(view, view) == "flow":
         snapshot["flow_html"] = templates.get_template("execution_flow.html").render(
             execution=snapshot["execution"],
-            flow=flow_view(snapshot["execution"], snapshot["task_runs"]),
+            flow=flow_view(snapshot["execution"], snapshot["task_runs"], store.get_phase_confirmations(execution_id)),
         )
     elif view == "overview":
         snapshot["overview"] = execution_overview(snapshot["execution"], snapshot["task_runs"])

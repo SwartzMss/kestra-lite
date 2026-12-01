@@ -177,6 +177,8 @@ Skill 可以在正文中增加可选的阶段声明，不改变 TRAE 的标准 S
 
 需要强制上报的阶段可以设置 `"require_report": true`。如果 Agent 结束时这类阶段没有上报完成，Task 会失败。普通阶段未上报时仍会显示为 `not_reported`。
 
+需要生成文本产物时，可以为每个阶段声明不同的 `output_file`，例如 `"draft.md"`。这类 Skill 需要在新工作区运行。每次调用 TRAE 只生成一个阶段的 Markdown 正文并返回 `{"markdown":"正文"}`；Worker 保存文件、登记产物并推进阶段。声明了 `confirm_after` 的阶段会在文件可下载后暂停，确认后才进入下一阶段。
+
 ## 配置与数据
 
 - 不需要 KESTRA_LITE_REPO 或 KESTRA_LITE_WIKI_API。

@@ -161,6 +161,7 @@ fieldset label { margin-inline-end: .8rem; }
 .flow-node-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .15rem .75rem; color: var(--dim); font-size: .86rem; }
 .flow-dependencies { overflow-wrap: anywhere; }
 .flow-gate { color: var(--waiting); }
+.flow-gate.approved { color: var(--success); }
 .gantt-scroll { margin-block-start: .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
 .gantt-table { min-width: 42rem; }
 .gantt-table th:first-child { width: 29%; }
@@ -272,7 +273,7 @@ summary { cursor: pointer; }
 .task-summary { max-width: 34rem; overflow: hidden; text-overflow: ellipsis; }
 .launch-form { width: min(100%, 48rem); }
 .launch-form textarea { width: 100%; }
-.workspace-modes { margin: 0; min-inline-size: 0; border: 1px solid var(--input-line); border-radius: var(--radius); }
+.workspace-modes { display: flex; flex-wrap: wrap; column-gap: 1rem; margin: 0; min-inline-size: 0; border: 1px solid var(--input-line); border-radius: var(--radius); }
 .workspace-modes > div { display: flex; align-items: baseline; gap: .45rem; }
 .workspace-modes input { accent-color: var(--accent); }
 .workspace-modes label { padding-block: .3rem; }
@@ -346,3 +347,8 @@ summary { cursor: pointer; }
 /* Task-level retry action */
 .task-retry-form { margin-top: .15rem; }
 .task-retry-form button { min-height: 2rem; padding: .2rem .6rem; font-size: .84rem; }
+
+#stage-logs { display: grid; gap: 1rem; min-width: 0; }
+.stage-log { min-width: 0; }
+.stage-log h3 { margin: 0 0 .5rem; }
+#stage-logs .event-stream { min-height: 0; max-height: min(32rem, 48vh); }
