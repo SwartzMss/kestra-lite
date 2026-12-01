@@ -150,6 +150,100 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 422)
         self.assertEqual(store.list_executions(), [])
 
+    def test_required_confirmation_phase_cannot_be_skipped_when_task_completes(self):
+        execution, task = self.create_and_claim()
+        store.initialize_skill_phases(execution["id"], task["id"], [
+            {"id": "collect", "name": "收集", "confirm_after": True},
+            {"id": "write", "name": "写作"},
+        ])
+
+        with self.assertRaisesRegex(store.Conflict, "Required human-confirmation"):
+            store.complete_task_run(execution["id"], task["id"], "绕过了确认阶段")
+
+        self.assertEqual(store.get_execution(execution["id"])["status"], "running")
+        current = next(
+            row for row in store.get_task_runs(execution["id"])
+            if row["id"] == task["id"]
+        )
+        self.assertEqual(current["status"], "running")
+
+    def test_skill_phases_must_be_reported_in_declared_order(self):
+        execution, task = self.create_and_claim()
+        store.initialize_skill_phases(execution["id"], task["id"], [
+            {"id": "collect", "name": "收集"},
+            {"id": "write", "name": "写作"},
+        ])
+
+        with self.assertRaisesRegex(store.Conflict, "declared order"):
+            store.record_agent_event(execution["id"], {
+                "event": "phase_started",
+                "task_run_id": task["id"],
+                "phase_id": "write",
+            })
+
+        store.record_agent_event(execution["id"], {
+            "event": "phase_started",
+            "task_run_id": task["id"],
+            "phase_id": "collect",
+        })
+        store.record_agent_event(execution["id"], {
+            "event": "phase_completed",
+            "task_run_id": task["id"],
+            "phase_id": "collect",
+            "output": {"summary": "已完成收集"},
+        })
+        store.record_agent_event(execution["id"], {
+            "event": "phase_started",
+            "task_run_id": task["id"],
+            "phase_id": "write",
+        })
+
+    def test_worker_pauses_when_cli_fails_after_reporting_confirmation_gate(self):
+        skill_path = (
+            self.data_dir / ".trae" / "skills" / "code-review" / "SKILL.md"
+        )
+        skill_path.write_text(
+            """# Code Review
+
+## Kestra Lite Workflow
+
+~~~json
+{
+  "phases": [
+    {
+      "id": "collect",
+      "name": "收集",
+      "confirm_after": true
+    },
+    {"id": "write", "name": "写作"}
+  ]
+}
+~~~
+""",
+            encoding="utf-8",
+        )
+        execution_id = store.create_execution(
+            "code-review", "Review the repository.", str(self.data_dir), "trae"
+        )
+        execution = store.claim()
+
+        class FailingAfterGateAdapter:
+            def run(self, task_execution, on_output):
+                store.record_agent_event(task_execution["id"], {
+                    "event": "phase_completed",
+                    "task_run_id": task_execution["task_run_id"],
+                    "phase_id": "collect",
+                    "output": {"summary": "收集完成"},
+                })
+                raise RuntimeError("TRAE CLI exited non-zero after reporting the gate.")
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FailingAfterGateAdapter()):
+            execute(execution)
+
+        current = store.get_execution(execution_id)
+        self.assertEqual(current["status"], "awaiting_input")
+        self.assertTrue(current["pending_input_json"])
+
     def test_execution_registers_skill_workflow(self):
         execution, task = self.create_and_claim()
         row = store.get_execution(execution["id"])
@@ -205,7 +299,13 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_failed_execution_retry_recreates_workflow_task_attempt(self):
         execution, task = self.create_and_claim()
         store.fail_task_run(execution["id"], task["id"], "temporary failure")
+        with store.connection(write=True) as db:
+            db.execute(
+                "UPDATE executions SET output_text = 'stale previous output' WHERE id = ?",
+                (execution["id"],),
+            )
         store.retry_execution(execution["id"])
+        self.assertEqual(store.get_execution(execution["id"])["output_text"], "")
         retried = store.claim()
         self.assertEqual(retried["id"], execution["id"])
         self.assertEqual(retried["workflow_attempt"], 2)
