@@ -32,7 +32,8 @@
 - Task 级重试复用已成功 Task 的输出，只重跑失败节点、其下游节点及 Fail-fast 时尚未执行的 Task。
 - 支持取消排队中的 Execution，或请求 Worker 终止正在运行的 Agent 进程。
 - 支持为每个 Workflow Task 配置超时时间；超时会终止 TRAE CLI 进程树并将 Task 标记为失败。
-- 执行详情轮询更新执行状态、Task、日志和产物。
+- 执行详情轮询更新执行状态、Task、日志和产物；终态页面也会继续分页读取未展示的事件。
+- 每个 Execution 最多保留最近 10,000 条 Event，避免长时间运行导致 SQLite 事件表无限增长；Artifact 展示所属 Workflow Attempt。
 
 ## 本地启动
 

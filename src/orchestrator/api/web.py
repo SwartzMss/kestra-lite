@@ -211,7 +211,9 @@ def execution_detail(
         (row["attempt"] for row in task_runs if row["external_id"] == "__workflow__"),
         default=1,
     )
-    events = _event_rows(store.get_events(execution_id))
+    event_rows = store.get_events(execution_id, limit=store.EVENT_PAGE_SIZE + 1)
+    initial_has_more_events = len(event_rows) > store.EVENT_PAGE_SIZE
+    events = _event_rows(event_rows[:store.EVENT_PAGE_SIZE])
     artifacts = store.get_artifacts(execution_id)
     pending_input = None
     if execution["pending_input_json"]:
@@ -227,6 +229,7 @@ def execution_detail(
             "task_runs": task_runs,
             "current_attempt": current_attempt,
             "events": events,
+            "initial_has_more_events": initial_has_more_events,
             "artifacts": artifacts,
             "pending_input": pending_input,
             "tab": tab,
@@ -293,7 +296,7 @@ def receive_agent_event(
                     media_type,
                     destination.stat().st_size,
                 )
-            except store.Conflict:
+            except Exception:
                 destination.unlink(missing_ok=True)
                 raise
             return {"accepted": True, "artifact_id": artifact_id}

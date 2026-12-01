@@ -11,6 +11,9 @@ from pathlib import Path
 DATA = Path(os.environ.get("KESTRA_LITE_DATA", ".kestra-lite")).resolve()
 DB = DATA / "workbench.sqlite3"
 TASK_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+MAX_EVENTS_PER_EXECUTION = 10000
+EVENT_PRUNE_INTERVAL = 100
+EVENT_PAGE_SIZE = 500
 
 
 SCHEMA = """
@@ -234,12 +237,22 @@ def _hash_token(token):
 
 
 def _event(db, execution_id, event_type, payload, task_run_id=None):
-    return db.execute(
+    event_id = db.execute(
         """INSERT INTO execution_events
            (execution_id, task_run_id, event_type, payload_json)
            VALUES (?, ?, ?, ?)""",
         (execution_id, task_run_id, event_type, json.dumps(payload, ensure_ascii=False)),
     ).lastrowid
+    if event_id % EVENT_PRUNE_INTERVAL == 0:
+        db.execute(
+            """DELETE FROM execution_events
+               WHERE execution_id = ? AND id NOT IN (
+                   SELECT id FROM execution_events
+                   WHERE execution_id = ? ORDER BY id DESC LIMIT ?
+               )""",
+            (execution_id, execution_id, MAX_EVENTS_PER_EXECUTION),
+        )
+    return event_id
 
 
 def validate_workflow_tasks(tasks):
@@ -1053,6 +1066,17 @@ def add_artifact(execution_id, task_run_id, name, path, media_type, size):
             raise Conflict("Execution does not exist.")
         if row["status"] != "running":
             raise Conflict("Artifacts can only be added while an Execution is running.")
+        task = db.execute(
+            """SELECT task_type, status FROM task_runs
+               WHERE id = ? AND execution_id = ?""",
+            (task_run_id, execution_id),
+        ).fetchone()
+        if (
+            task is None
+            or task["status"] != "running"
+            or task["task_type"] not in {"workflow", "workflow_task"}
+        ):
+            raise Conflict("Artifacts must belong to a running Workflow or Workflow Task.")
         artifact_id = db.execute(
             """INSERT INTO artifacts
                (execution_id, task_run_id, name, path, media_type, size)
@@ -1694,7 +1718,11 @@ def get_events(execution_id, after=0, limit=500):
 def get_artifacts(execution_id):
     with connection() as db:
         return db.execute(
-            "SELECT * FROM artifacts WHERE execution_id = ? ORDER BY id",
+            """SELECT a.*, t.attempt AS attempt, t.task_type AS task_type,
+                      t.name AS task_run_name
+               FROM artifacts a
+               LEFT JOIN task_runs t ON t.id = a.task_run_id
+               WHERE a.execution_id = ? ORDER BY a.id""",
             (execution_id,),
         ).fetchall()
 
@@ -1711,9 +1739,12 @@ def snapshot(execution_id, after=0):
     execution = get_execution(execution_id)
     if execution is None:
         return None
+    events = get_events(execution_id, after, EVENT_PAGE_SIZE + 1)
+    has_more_events = len(events) > EVENT_PAGE_SIZE
     return {
         "execution": dict(execution),
         "task_runs": [dict(row) for row in get_task_runs(execution_id)],
-        "events": [dict(row) for row in get_events(execution_id, after)],
+        "events": [dict(row) for row in events[:EVENT_PAGE_SIZE]],
+        "has_more_events": has_more_events,
         "artifacts": [dict(row) for row in get_artifacts(execution_id)],
     }

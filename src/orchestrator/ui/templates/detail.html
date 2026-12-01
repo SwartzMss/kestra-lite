@@ -19,7 +19,7 @@
 <nav class="section-tabs" aria-label="Execution 详情">
   {% for key, label in tabs.items() %}<a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
 </nav>
-<div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-initial-event-id="{{ initial_event_id }}" data-csrf="{{ csrf }}">
+<div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-initial-event-id="{{ initial_event_id }}" data-has-more-events="{{ 'true' if initial_has_more_events else 'false' }}" data-csrf="{{ csrf }}">
   <section class="surface execution-header" aria-labelledby="execution-title">
     <div class="execution-main">
       <span id="execution-status" class="state {{ execution.status }}">{{ statuses[execution.status] }}</span>
@@ -90,7 +90,7 @@
     <div class="section-heading"><h2>Artifacts</h2><span class="muted" id="artifact-count">{{ artifacts|length }} 个文件</span></div>
     <ul class="artifact-list" id="artifact-list">
       {% for artifact in artifacts %}
-      <li><span>{{ icon('file') }} {{ artifact.name }}</span><small class="muted">{{ artifact.size }} bytes</small><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a></li>
+      <li><span>{{ icon('file') }} {{ artifact.name }}</span><small class="muted">{{ artifact.size }} bytes · 尝试 {{ artifact.attempt or 1 }}</small><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a></li>
       {% else %}<li class="muted" id="no-artifacts">暂无产物。</li>{% endfor %}
     </ul>
     {% if execution.output_text %}<h3>最终输出</h3><pre id="final-output">{{ execution.output_text }}</pre>{% else %}<pre id="final-output" hidden></pre>{% endif %}
@@ -105,6 +105,7 @@
   const executionId = root.dataset.executionId;
   const csrfToken = root.dataset.csrf || "";
   let lastEventId = Number(root.dataset.initialEventId || 0);
+  let hasMoreEvents = root.dataset.hasMoreEvents === "true";
   const terminal = new Set(["succeeded", "failed", "cancelled", "awaiting_input"]);
   const statusLabels = {{ statuses|tojson }};
   const statusNode = document.getElementById("execution-status");
@@ -189,7 +190,7 @@
     for (const artifact of artifacts) {
       const item = document.createElement("li");
       addText(item, "span", "", artifact.name);
-      addText(item, "small", "muted", artifact.size + " bytes");
+      addText(item, "small", "muted", artifact.size + " bytes · 尝试 " + (artifact.attempt || 1));
       const link = addText(item, "a", "", "下载");
       link.href = "/executions/" + executionId + "/artifacts/" + artifact.id;
       item.appendChild(link);
@@ -222,13 +223,14 @@
         if (eventStream) eventStream.textContent += eventText(event) + "\n";
         lastEventId = Math.max(lastEventId, event.id);
       }
-      if (!terminal.has(execution.status)) window.setTimeout(poll, 1200);
+      hasMoreEvents = Boolean(data.has_more_events);
+      if (!terminal.has(execution.status) || hasMoreEvents) window.setTimeout(poll, 1200);
     } catch (error) {
       window.setTimeout(poll, 2500);
     }
   }
 
-  if (!terminal.has(statusNode.classList[1])) window.setTimeout(poll, 1200);
+  if (!terminal.has(statusNode.classList[1]) || hasMoreEvents) window.setTimeout(poll, 1200);
 })();
 </script>
 {% endblock %}

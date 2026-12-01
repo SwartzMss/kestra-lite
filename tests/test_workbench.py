@@ -150,6 +150,57 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 422)
         self.assertEqual(store.list_executions(), [])
 
+    def test_snapshot_paginates_events_after_execution_is_terminal(self):
+        execution_id = store.create_execution(
+            "code-review", "Generate a long event stream.", str(self.data_dir), "trae"
+        )
+        with store.connection(write=True) as db:
+            for index in range(store.EVENT_PAGE_SIZE + 1):
+                store._event(db, execution_id, "test.event", {"index": index})
+
+        first_page = store.snapshot(execution_id)
+        self.assertEqual(len(first_page["events"]), store.EVENT_PAGE_SIZE)
+        self.assertTrue(first_page["has_more_events"])
+        second_page = store.snapshot(execution_id, first_page["events"][-1]["id"])
+        self.assertEqual(len(second_page["events"]), 1)
+        self.assertFalse(second_page["has_more_events"])
+
+    def test_event_retention_keeps_only_the_most_recent_events(self):
+        execution_id = store.create_execution(
+            "code-review", "Generate retained events.", str(self.data_dir), "trae"
+        )
+        total = store.MAX_EVENTS_PER_EXECUTION + store.EVENT_PRUNE_INTERVAL + 5
+        with store.connection(write=True) as db:
+            for index in range(total):
+                store._event(db, execution_id, "test.event", {"index": index})
+
+        events = store.get_events(execution_id, limit=store.MAX_EVENTS_PER_EXECUTION + 200)
+        self.assertLessEqual(len(events), store.MAX_EVENTS_PER_EXECUTION + store.EVENT_PRUNE_INTERVAL - 1)
+        self.assertGreater(events[-1]["id"], events[0]["id"])
+
+    def test_artifacts_are_scoped_to_a_running_task_and_include_attempt(self):
+        execution, task = self.create_and_claim()
+        artifact_path = self.data_dir / "report.md"
+        artifact_path.write_text("report", encoding="utf-8")
+
+        artifact_id = store.add_artifact(
+            execution["id"], task["id"], "report.md", artifact_path,
+            "text/markdown", artifact_path.stat().st_size,
+        )
+        artifact = next(
+            row for row in store.get_artifacts(execution["id"])
+            if row["id"] == artifact_id
+        )
+        self.assertEqual(artifact["attempt"], 1)
+        self.assertEqual(artifact["task_type"], "workflow_task")
+
+        store.complete_task_run(execution["id"], task["id"], "done")
+        with self.assertRaisesRegex(store.Conflict, "running Workflow"):
+            store.add_artifact(
+                execution["id"], task["id"], "late.md", artifact_path,
+                "text/markdown", artifact_path.stat().st_size,
+            )
+
     def test_execution_registers_skill_workflow(self):
         execution, task = self.create_and_claim()
         row = store.get_execution(execution["id"])
