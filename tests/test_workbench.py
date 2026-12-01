@@ -764,6 +764,19 @@ class WorkbenchStoreTests(unittest.TestCase):
                 },
             ])
 
+    def test_trae_prompt_requires_the_resolved_skill_file(self):
+        prompt = TraeAdapter._build_prompt({
+            "task_name": "生成组件文档",
+            "skill_name": "lp-component-docs",
+            "skill_path": "/opt/trae/skills/lp-component-docs/SKILL.md",
+            "prompt": "为组件生成文档。",
+        }, "python event_cli.py")
+
+        self.assertIn("/opt/trae/skills/lp-component-docs/SKILL.md", prompt)
+        self.assertIn("必须先读取这个 SKILL.md", prompt)
+        self.assertIn("以该 SKILL.md 所在目录为基准解析", prompt)
+        self.assertIn("不要改用其他目录中的同名 Skill", prompt)
+
     def test_trae_prompt_includes_dependency_outputs(self):
         prompt = TraeAdapter._build_prompt({
             "task_name": "生成模块文档",

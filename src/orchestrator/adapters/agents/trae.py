@@ -223,6 +223,15 @@ class TraeAdapter(AgentAdapter):
             )
             remaining_chars -= len(text)
         dependency_context = "\n\n".join(dependency_sections) or "当前 Task 没有显式上游依赖。"
+        skill_path = str(execution.get("skill_path", "")).strip()
+        skill_source = (
+            f"平台已解析到本次执行使用的 Skill 文件：{skill_path}\n"
+            "开始工作前必须先读取这个 SKILL.md，并严格遵循其中的流程、约束和输出要求。"
+            "如果它引用 scripts/、references/ 或其他相对路径资源，必须以该 SKILL.md 所在目录为基准解析。"
+            "不要只根据 Skill 名称推测其内容，也不要改用其他目录中的同名 Skill。"
+            if skill_path else
+            "请按 TRAE CLI 当前加载的 Skill 说明执行；如果无法确认 Skill 内容，先明确报告。"
+        )
         phases = execution.get("skill_phases", [])
         phase_lines = [
             f"- {phase['id']}：{phase['name']}"
@@ -259,6 +268,7 @@ Skill 声明的阶段（按顺序执行）：
 
 Task：{execution.get('task_name', execution['skill_name'])}
 Skill：{execution['skill_name']}
+{skill_source}
 用户任务：
 {execution['prompt']}
 
