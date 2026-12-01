@@ -47,13 +47,16 @@ def _write_artifact(execution_id, task_run_id, name, output, filename):
     output_path = artifact_dir / filename
     output_path.write_text(output, encoding="utf-8")
     try:
-        store.add_artifact(
-            execution_id,
-            task_run_id,
-            name,
-            output_path,
-            "text/markdown; charset=utf-8",
-            output_path.stat().st_size,
+        _retry_sqlite_busy(
+            lambda: store.add_artifact(
+                execution_id,
+                task_run_id,
+                name,
+                output_path,
+                "text/markdown; charset=utf-8",
+                output_path.stat().st_size,
+            ),
+            "register an Artifact",
         )
     except Exception:
         output_path.unlink(missing_ok=True)
@@ -71,11 +74,20 @@ def execute(execution):
             f"claim the next Task for Execution #{execution_id}",
         )
         if task is None:
-            current = store.get_execution(execution_id)
+            current = _retry_sqlite_busy(
+                lambda: store.get_execution(execution_id),
+                f"read Execution #{execution_id}",
+            )
             if current and current["status"] == "cancelling":
-                store.finish_cancel_execution(execution_id, root_task_run_id)
+                _retry_sqlite_busy(
+                    lambda: store.finish_cancel_execution(execution_id, root_task_run_id),
+                    f"finalize cancellation for Execution #{execution_id}",
+                )
                 return
-            task_runs = store.get_task_runs(execution_id)
+            task_runs = _retry_sqlite_busy(
+                lambda: store.get_task_runs(execution_id),
+                f"read Task Runs for Execution #{execution_id}",
+            )
             current_tasks = [
                 row for row in task_runs
                 if row["task_type"] == "workflow_task" and row["attempt"] == attempt
@@ -99,16 +111,31 @@ def execute(execution):
                     output,
                     f"final-output-attempt-{attempt}.md",
                 )
-                completed = store.complete_execution(execution_id, root_task_run_id, output)
-                if not completed and store.is_execution_cancelling(execution_id):
-                    store.finish_cancel_execution(execution_id, root_task_run_id)
+                completed = _retry_sqlite_busy(
+                    lambda: store.complete_execution(execution_id, root_task_run_id, output),
+                    f"complete Execution #{execution_id}",
+                )
+                if not completed and _retry_sqlite_busy(
+                    lambda: store.is_execution_cancelling(execution_id),
+                    f"check cancellation for Execution #{execution_id}",
+                ):
+                    _retry_sqlite_busy(
+                        lambda: store.finish_cancel_execution(execution_id, root_task_run_id),
+                        f"finalize cancellation for Execution #{execution_id}",
+                    )
             else:
-                current = store.get_execution(execution_id)
+                current = _retry_sqlite_busy(
+                    lambda: store.get_execution(execution_id),
+                    f"read Execution #{execution_id}",
+                )
                 if current and current["status"] == "running":
-                    store.fail_execution(
-                        execution_id,
-                        root_task_run_id,
-                        "Workflow scheduler stopped without completing all Tasks.",
+                    _retry_sqlite_busy(
+                        lambda: store.fail_execution(
+                            execution_id,
+                            root_task_run_id,
+                            "Workflow scheduler stopped without completing all Tasks.",
+                        ),
+                        f"fail incomplete Execution #{execution_id}",
                     )
             return
 
@@ -126,29 +153,53 @@ def execute(execution):
             "resume_context": definition.get("resume_context", ""),
             "resume_from_phase": definition.get("resume_from_phase", ""),
             "resume_action": definition.get("resume_action", ""),
-            "should_cancel": lambda: store.is_execution_cancelling(execution_id),
-            "should_pause": lambda: store.has_pending_confirmation(execution_id, task_run_id),
+            "should_cancel": lambda: _retry_sqlite_busy(
+                lambda: store.is_execution_cancelling(execution_id),
+                f"check cancellation for Execution #{execution_id}",
+            ),
+            "should_pause": lambda: _retry_sqlite_busy(
+                lambda: store.has_pending_confirmation(execution_id, task_run_id),
+                f"check confirmation for Execution #{execution_id}",
+            ),
         })
 
         def record_output(line):
-            store.append_output(execution_id, task_run_id, line)
+            _retry_sqlite_busy(
+                lambda: store.append_output(execution_id, task_run_id, line),
+                f"persist output for Execution #{execution_id}",
+            )
 
         try:
             skill = resolve_skill(execution["workspace"], definition["skill"])
             task_execution["skill_path"] = skill["path"]
             task_execution["skill_phases"] = skill["phases"]
-            store.initialize_skill_phases(execution_id, task_run_id, skill["phases"])
+            _retry_sqlite_busy(
+                lambda: store.initialize_skill_phases(execution_id, task_run_id, skill["phases"]),
+                f"initialize Skill phases for Task Run #{task_run_id}",
+            )
             adapter = get_agent_adapter(definition["agent"])
             output = adapter.run(task_execution, record_output)
-            if store.has_pending_confirmation(execution_id, task_run_id):
-                store.await_confirmation(execution_id, task_run_id)
+            if _retry_sqlite_busy(
+                lambda: store.has_pending_confirmation(execution_id, task_run_id),
+                f"check confirmation for Execution #{execution_id}",
+            ):
+                _retry_sqlite_busy(
+                    lambda: store.await_confirmation(execution_id, task_run_id),
+                    f"pause Execution #{execution_id} for confirmation",
+                )
                 print(
                     f"Execution #{execution_id} is awaiting confirmation for Task={definition['id']}.",
                     flush=True,
                 )
                 return
-            if store.is_execution_cancelling(execution_id):
-                store.finish_cancel_execution(execution_id, root_task_run_id)
+            if _retry_sqlite_busy(
+                lambda: store.is_execution_cancelling(execution_id),
+                f"check cancellation for Execution #{execution_id}",
+            ):
+                _retry_sqlite_busy(
+                    lambda: store.finish_cancel_execution(execution_id, root_task_run_id),
+                    f"finalize cancellation for Execution #{execution_id}",
+                )
                 return
             _write_artifact(
                 execution_id,
@@ -157,27 +208,51 @@ def execute(execution):
                 output,
                 f"task-{definition['id']}-attempt-{task['attempt']}.md",
             )
-            store.complete_task_run(execution_id, task_run_id, output)
+            _retry_sqlite_busy(
+                lambda: store.complete_task_run(execution_id, task_run_id, output),
+                f"complete Task Run #{task_run_id}",
+            )
         except AgentExecutionPaused:
-            store.await_confirmation(execution_id, task_run_id)
+            _retry_sqlite_busy(
+                lambda: store.await_confirmation(execution_id, task_run_id),
+                f"pause Execution #{execution_id} for confirmation",
+            )
             print(
                 f"Execution #{execution_id} is awaiting confirmation for Task={definition['id']}.",
                 flush=True,
             )
             return
         except AgentExecutionCancelled:
-            store.finish_cancel_execution(execution_id, root_task_run_id)
+            _retry_sqlite_busy(
+                lambda: store.finish_cancel_execution(execution_id, root_task_run_id),
+                f"finalize cancellation for Execution #{execution_id}",
+            )
             return
         except Exception as error:
-            if store.is_execution_cancelling(execution_id):
-                store.finish_cancel_execution(execution_id, root_task_run_id)
+            if _retry_sqlite_busy(
+                lambda: store.is_execution_cancelling(execution_id),
+                f"check cancellation for Execution #{execution_id}",
+            ):
+                _retry_sqlite_busy(
+                    lambda: store.finish_cancel_execution(execution_id, root_task_run_id),
+                    f"finalize cancellation for Execution #{execution_id}",
+                )
                 return
             detail = f"{type(error).__name__}: {error}"
             try:
-                store.fail_task_run(execution_id, task_run_id, detail)
+                _retry_sqlite_busy(
+                    lambda: store.fail_task_run(execution_id, task_run_id, detail),
+                    f"fail Task Run #{task_run_id}",
+                )
             except store.Conflict:
-                if store.is_execution_cancelling(execution_id):
-                    store.finish_cancel_execution(execution_id, root_task_run_id)
+                if _retry_sqlite_busy(
+                    lambda: store.is_execution_cancelling(execution_id),
+                    f"check cancellation for Execution #{execution_id}",
+                ):
+                    _retry_sqlite_busy(
+                        lambda: store.finish_cancel_execution(execution_id, root_task_run_id),
+                        f"finalize cancellation for Execution #{execution_id}",
+                    )
                     return
                 raise
             print(
@@ -220,9 +295,15 @@ def main():
             try:
                 execute(execution)
             except Exception as error:
-                if store.is_execution_cancelling(execution["id"]):
-                    store.finish_cancel_execution(
-                        execution["id"], execution["root_task_run_id"]
+                if _retry_sqlite_busy(
+                    lambda: store.is_execution_cancelling(execution["id"]),
+                    f"check cancellation for Execution #{execution['id']}",
+                ):
+                    _retry_sqlite_busy(
+                        lambda: store.finish_cancel_execution(
+                            execution["id"], execution["root_task_run_id"]
+                        ),
+                        f"finalize cancellation for Execution #{execution['id']}",
                     )
                     continue
                 detail = f"{type(error).__name__}: {error}"
