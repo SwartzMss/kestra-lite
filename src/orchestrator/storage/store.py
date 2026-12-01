@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS executions (
     event_token_hash TEXT NOT NULL,
     output_text TEXT NOT NULL DEFAULT '',
     pending_input_json TEXT NOT NULL DEFAULT '',
+    event_count INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at TEXT,
@@ -120,6 +121,7 @@ def initialize():
     _migrate_legacy_executions()
     _migrate_task_run_reuse_metadata()
     _migrate_pending_input_metadata()
+    _migrate_event_count()
 
 
 def _migrate_task_run_reuse_metadata():
@@ -232,6 +234,41 @@ def _migrate_pending_input_metadata():
             )
 
 
+def _migrate_event_count():
+    """Track per-Execution event volume so retention does not depend on global IDs."""
+    with connection(write=True) as db:
+        columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(executions)")
+        }
+        if "event_count" not in columns:
+            db.execute(
+                "ALTER TABLE executions ADD COLUMN event_count INTEGER NOT NULL DEFAULT 0"
+            )
+            db.execute(
+                """UPDATE executions SET event_count = (
+                       SELECT COUNT(*) FROM execution_events
+                       WHERE execution_id = executions.id
+                   )"""
+            )
+            db.execute(
+                """DELETE FROM execution_events
+                   WHERE execution_id IN (
+                       SELECT id FROM executions WHERE event_count > ?
+                   )
+                   AND id NOT IN (
+                       SELECT event_id FROM (
+                           SELECT e.id AS event_id, e.execution_id,
+                                  ROW_NUMBER() OVER (
+                                      PARTITION BY e.execution_id ORDER BY e.id DESC
+                                  ) AS position
+                           FROM execution_events e
+                       ) ranked
+                       WHERE position <= ?
+                   )""",
+                (MAX_EVENTS_PER_EXECUTION, MAX_EVENTS_PER_EXECUTION),
+            )
+
+
 def _hash_token(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -243,14 +280,23 @@ def _event(db, execution_id, event_type, payload, task_run_id=None):
            VALUES (?, ?, ?, ?)""",
         (execution_id, task_run_id, event_type, json.dumps(payload, ensure_ascii=False)),
     ).lastrowid
-    if event_id % EVENT_PRUNE_INTERVAL == 0:
+    db.execute(
+        "UPDATE executions SET event_count = event_count + 1 WHERE id = ?",
+        (execution_id,),
+    )
+    event_count = db.execute(
+        "SELECT event_count FROM executions WHERE id = ?",
+        (execution_id,),
+    ).fetchone()["event_count"]
+    if event_count >= MAX_EVENTS_PER_EXECUTION and event_count % EVENT_PRUNE_INTERVAL == 0:
+        keep = MAX_EVENTS_PER_EXECUTION - EVENT_PRUNE_INTERVAL
         db.execute(
             """DELETE FROM execution_events
                WHERE execution_id = ? AND id NOT IN (
                    SELECT id FROM execution_events
                    WHERE execution_id = ? ORDER BY id DESC LIMIT ?
                )""",
-            (execution_id, execution_id, MAX_EVENTS_PER_EXECUTION),
+            (execution_id, execution_id, keep),
         )
     return event_id
 

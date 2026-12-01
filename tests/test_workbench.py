@@ -175,7 +175,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                 store._event(db, execution_id, "test.event", {"index": index})
 
         events = store.get_events(execution_id, limit=store.MAX_EVENTS_PER_EXECUTION + 200)
-        self.assertLessEqual(len(events), store.MAX_EVENTS_PER_EXECUTION + store.EVENT_PRUNE_INTERVAL - 1)
+        self.assertLessEqual(len(events), store.MAX_EVENTS_PER_EXECUTION)
         self.assertGreater(events[-1]["id"], events[0]["id"])
 
     def test_artifacts_are_scoped_to_a_running_task_and_include_attempt(self):
