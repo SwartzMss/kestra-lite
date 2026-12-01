@@ -1,0 +1,154 @@
+import json
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+
+
+BEIJING_TIME = timezone(timedelta(hours=8))
+
+
+def _timestamp(value):
+    if not value:
+        return None
+    try:
+        time = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return time.replace(tzinfo=time.tzinfo or timezone.utc).timestamp()
+
+
+def beijing_time(value, milliseconds=False):
+    timestamp = _timestamp(value)
+    if timestamp is None:
+        return value or "—"
+    time = datetime.fromtimestamp(timestamp, BEIJING_TIME)
+    display = time.strftime("%Y-%m-%d %H:%M:%S")
+    return f"{display}.{time.microsecond // 1000:03d}" if milliseconds and "." in value else display
+
+
+def _duration_text(seconds):
+    milliseconds = round(seconds * 1000)
+    if milliseconds < 1000:
+        return f"{milliseconds} ms" if milliseconds else "< 1 ms"
+    return f"{milliseconds / 1000:.3f}".rstrip("0").rstrip(".") + " s"
+
+
+def flow_view(execution, task_runs):
+    """Build the execution tree and its timeline from persisted Task Runs."""
+    tasks = [dict(row) for row in task_runs]
+    roots = {task["id"]: task for task in tasks if task["task_type"] == "workflow"}
+    children = defaultdict(list)
+    workflow_tasks = {}
+    for task in tasks:
+        if task["id"] not in roots:
+            children[task["parent_id"]].append(task)
+        if task["task_type"] == "workflow_task":
+            key = (task["parent_id"], task["external_id"].removeprefix("workflow:"))
+            workflow_tasks[key] = task
+
+    start = _timestamp(execution["started_at"])
+    end = _timestamp(execution["ended_at"]) or datetime.now(timezone.utc).timestamp()
+    rows = []
+
+    def visit(siblings, depth=0):
+        previous_phase = None
+        for task in siblings:
+            kind = task["task_type"]
+            definition = json.loads(task["input_json"] or "{}") if kind in {"workflow_task", "skill_phase"} else {}
+            prerequisites = []
+            if kind == "workflow_task":
+                for dependency_id in definition.get("depends_on", []):
+                    dependency = workflow_tasks.get((task["parent_id"], dependency_id))
+                    if dependency:
+                        prerequisites.append(dependency)
+            if kind == "skill_phase":
+                if previous_phase:
+                    prerequisites.append(previous_phase)
+                previous_phase = task
+            started_at, ended_at = task["started_at"], task["ended_at"]
+            started = _timestamp(started_at)
+            ended = _timestamp(ended_at)
+            duration = (
+                max(0, (ended if ended is not None else end) - started)
+                if started is not None else None
+            )
+            duration_label = "—"
+            if duration is not None:
+                if ended is not None and duration == 0 and ("." not in started_at or "." not in ended_at):
+                    duration_label = "< 1 s"
+                else:
+                    duration_label = _duration_text(duration)
+            rows.append({
+                **task,
+                "depth": depth,
+                "confirm_after": kind == "skill_phase" and bool(definition.get("confirm_after")),
+                "prerequisites": prerequisites,
+                "start_time": started,
+                "duration": duration,
+                "duration_label": duration_label,
+            })
+            visit(children[task["id"]], depth + 1)
+
+    for root in roots.values():
+        visit(children[root["id"]])
+    visit(children[None])
+    phase_chain = (
+        len(rows) > 1 and rows[0]["task_type"] == "workflow_task"
+        and all(row["task_type"] == "skill_phase" and row["parent_id"] == rows[0]["id"] for row in rows[1:])
+    )
+    span = max(0, end - start) if start is not None else 0
+    scale = max(.001, span)
+    for row in rows:
+        offset = (
+            max(0, row["start_time"] - start)
+            if row["start_time"] is not None and start is not None else 0
+        )
+        row["offset"] = min(100, 100 * offset / scale)
+        row["offset_label"] = _duration_text(offset) if offset else "0 s"
+        row["width"] = min(100, 100 * (row["duration"] or 0) / scale)
+    return {
+        "rows": rows,
+        "phase_chain": phase_chain,
+        "has_timed_phases": any(row["task_type"] == "skill_phase" and row["duration"] is not None for row in rows),
+        "ticks": [(round(100 * index / 4), _duration_text(span * index / 4) if index else "0 s")
+                  for index in range(5)] if span > 0 else [(0, "0 s")],
+        "current_attempt": max((task["attempt"] for task in roots.values()), default=1),
+    }
+
+
+def phase_reporting_incomplete(execution, task_runs):
+    if execution["status"] != "succeeded":
+        return False
+    return any(phase["status"] == "not_reported" for phase in _current_attempt(task_runs)[1])
+
+
+def _current_attempt(task_runs):
+    latest_attempt = max(
+        (task["attempt"] for task in task_runs if task["task_type"] == "workflow"),
+        default=1,
+    )
+    tasks = [
+        task for task in task_runs
+        if task["task_type"] == "workflow_task" and task["attempt"] == latest_attempt
+    ]
+    parents = {task["id"] for task in tasks}
+    phases = [
+        task for task in task_runs
+        if task["task_type"] == "skill_phase" and task["parent_id"] in parents
+    ]
+    return tasks, phases
+
+
+def execution_overview(execution, task_runs):
+    tasks, phases = _current_attempt(task_runs)
+    steps = phases or tasks
+    start = _timestamp(execution["started_at"]) if execution["status"] != "queued" else None
+    end = _timestamp(execution["ended_at"])
+    if start is not None and end is None:
+        end = datetime.now(timezone.utc).timestamp()
+    return {
+        "elapsed_seconds": round(max(0, end - start)) if start is not None else None,
+        "kind": "阶段" if phases else "任务",
+        "total": len(steps),
+        "completed": sum(step["status"] == "succeeded" for step in steps),
+        "unreported": sum(step["status"] == "not_reported" for step in steps),
+    }

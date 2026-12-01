@@ -145,7 +145,7 @@ Worker 启动时会优先恢复带有待确认请求的 Execution，使其继续
 - Agent event API 只接受当前运行中的 Execution 的有效 token；进入 cancelling 后立即拒绝新的 Agent event。
 - Agent event 必须关联当前正在运行的 Workflow Task。
 - Artifact 只允许从本次 Execution 的工作目录内登记，拒绝越界路径，单文件限制 50 MiB，并按所属 Task Run / Attempt 展示。
-- TRAE CLI Adapter 固定使用 `--sandbox read-only` 与 `--ask-for-approval never`，不继承用户默认策略。read-only 模式适合分析类 Skill，不允许 Agent 写入工作目录；需要 Agent 生成工作区文件的场景当前不支持。
+- TRAE CLI Adapter 始终显式传入 `--ask-for-approval never` 和本次执行的沙箱模式。单 Skill 默认在仅复制所选 Skill 的新工作区中以 `workspace-write` 执行，也可选择在来源目录以 `read-only` 或 `workspace-write` 执行。DAG Workflow 在指定的已有目录以 `read-only` 执行。Worker 可独立保存最终文本产物。
 - 每个 Execution 最多保留最近 10,000 条 Event；详情页按游标分页读取事件。
 - SQLite 保存业务状态和事件；Artifact 文件存放在本地数据目录。
 

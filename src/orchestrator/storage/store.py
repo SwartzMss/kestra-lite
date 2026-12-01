@@ -1,8 +1,10 @@
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +16,8 @@ TASK_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 MAX_EVENTS_PER_EXECUTION = 10000
 EVENT_PRUNE_INTERVAL = 100
 EVENT_PAGE_SIZE = 500
+DELETABLE_EXECUTION_STATES = frozenset({"succeeded", "failed", "cancelled"})
+SANDBOX_MODES = frozenset({"read-only", "workspace-write"})
 
 
 SCHEMA = """
@@ -34,6 +38,8 @@ CREATE TABLE IF NOT EXISTS executions (
     skill_name TEXT NOT NULL,
     agent TEXT NOT NULL,
     workspace TEXT NOT NULL,
+    sandbox_mode TEXT NOT NULL DEFAULT 'read-only',
+    managed_workspace INTEGER NOT NULL DEFAULT 0,
     prompt TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'queued',
     event_token_hash TEXT NOT NULL,
@@ -61,6 +67,11 @@ CREATE TABLE IF NOT EXISTS task_runs (
     ended_at TEXT,
     reused_from_task_run_id INTEGER,
     UNIQUE (execution_id, external_id, attempt)
+);
+CREATE TABLE IF NOT EXISTS deleted_executions (
+    id INTEGER PRIMARY KEY,
+    cleanup_pending INTEGER NOT NULL DEFAULT 1,
+    workspace_path TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS execution_events (
     id INTEGER PRIMARY KEY,
@@ -118,10 +129,29 @@ def initialize():
     with connection() as db:
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(SCHEMA)
-    _migrate_legacy_executions()
     _migrate_task_run_reuse_metadata()
     _migrate_pending_input_metadata()
     _migrate_event_count()
+    _migrate_execution_workspace()
+    _migrate_legacy_executions()
+    with connection() as db:
+        pending_cleanup = db.execute(
+            "SELECT id, workspace_path FROM deleted_executions WHERE cleanup_pending = 1"
+        ).fetchall()
+    for row in pending_cleanup:
+        _purge_execution_files(row["id"], row["workspace_path"])
+
+
+def _migrate_execution_workspace():
+    with connection(write=True) as db:
+        executions = {row["name"] for row in db.execute("PRAGMA table_info(executions)")}
+        if "sandbox_mode" not in executions:
+            db.execute("ALTER TABLE executions ADD COLUMN sandbox_mode TEXT NOT NULL DEFAULT 'read-only'")
+        if "managed_workspace" not in executions:
+            db.execute("ALTER TABLE executions ADD COLUMN managed_workspace INTEGER NOT NULL DEFAULT 0")
+        deleted = {row["name"] for row in db.execute("PRAGMA table_info(deleted_executions)")}
+        if "workspace_path" not in deleted:
+            db.execute("ALTER TABLE deleted_executions ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''")
 
 
 def _migrate_task_run_reuse_metadata():
@@ -411,15 +441,19 @@ def create_workflow(name, tasks):
         return workflow_id
 
 
-def _insert_execution(db, workflow, workspace, prompt, tasks):
+def _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode="read-only", managed_workspace=False):
     workflow_id = workflow["id"]
     skill_name = workflow["name"]
     agent = workflow["agent"]
     execution_id = db.execute(
         """INSERT INTO executions
-           (workflow_id, workflow_name, skill_name, agent, workspace, prompt, event_token_hash)
-           VALUES (?, ?, ?, ?, ?, ?, '')""",
-        (workflow_id, workflow["name"], skill_name, agent, workspace, prompt),
+           (id, workflow_id, workflow_name, skill_name, agent, workspace, sandbox_mode,
+            managed_workspace, prompt, event_token_hash)
+           VALUES (MAX(
+               COALESCE((SELECT MAX(id) FROM executions), 0),
+               COALESCE((SELECT MAX(id) FROM deleted_executions), 0)
+           ) + 1, ?, ?, ?, ?, ?, ?, ?, ?, '')""",
+        (workflow_id, workflow["name"], skill_name, agent, workspace, sandbox_mode, managed_workspace, prompt),
     ).lastrowid
     root_id = db.execute(
         """INSERT INTO task_runs
@@ -452,13 +486,15 @@ def _insert_execution(db, workflow, workspace, prompt, tasks):
     return execution_id
 
 
-def create_execution(skill_name, prompt, workspace, agent="trae"):
+def create_execution(skill_name, prompt, workspace, agent="trae", *, sandbox_mode="read-only", managed_workspace=False):
     skill_name = str(skill_name).strip()
     prompt = str(prompt).strip()
     if not skill_name or not prompt:
         raise ValueError("Skill 名称和任务描述不能为空。")
     if agent != "trae":
         raise ValueError(f"当前仅支持 trae Agent，收到：{agent}")
+    if sandbox_mode not in SANDBOX_MODES:
+        raise ValueError("不支持的工作区权限。")
 
     task = {
         "id": "run",
@@ -492,7 +528,7 @@ def create_execution(skill_name, prompt, workspace, agent="trae"):
             "UPDATE workflows SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (workflow["id"],),
         )
-        return _insert_execution(db, workflow, workspace, prompt, [task])
+        return _insert_execution(db, workflow, workspace, prompt, [task], sandbox_mode, managed_workspace)
 
 
 def get_workflow(workflow_id):
@@ -536,13 +572,13 @@ def claim():
                 error = "Queued Execution has no queued Workflow root Task Run."
                 db.execute(
                     """UPDATE executions SET status = 'failed', error = ?,
-                       ended_at = CURRENT_TIMESTAMP, event_token_hash = ''
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now'), event_token_hash = ''
                        WHERE id = ? AND status = 'queued'""",
                     (error, execution["id"]),
                 )
                 db.execute(
                     """UPDATE task_runs SET status = 'failed', error = ?,
-                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                        AND status IN ('queued', 'blocked')""",
                     (error, execution["id"]),
                 )
@@ -552,7 +588,7 @@ def claim():
             token = secrets.token_urlsafe(32)
             claimed = db.execute(
                 """UPDATE executions SET status = 'running', event_token_hash = ?,
-                   started_at = COALESCE(started_at, CURRENT_TIMESTAMP), error = ''
+                   started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now')), error = ''
                    WHERE id = ? AND status = 'queued'""",
                 (_hash_token(token), execution["id"]),
             )
@@ -561,7 +597,7 @@ def claim():
                 continue
 
             root_claimed = db.execute(
-                """UPDATE task_runs SET status = 'running', started_at = CURRENT_TIMESTAMP
+                """UPDATE task_runs SET status = 'running', started_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                    WHERE id = ? AND status = 'queued'""",
                 (root["id"],),
             )
@@ -569,7 +605,7 @@ def claim():
                 error = "Queued Workflow root Task Run could not be claimed."
                 db.execute(
                     """UPDATE executions SET status = 'failed', error = ?,
-                       ended_at = CURRENT_TIMESTAMP, event_token_hash = '' WHERE id = ?""",
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now'), event_token_hash = '' WHERE id = ?""",
                     (error, execution["id"]),
                 )
                 _event(db, execution["id"], "execution.failed", {"error": error})
@@ -621,7 +657,7 @@ def claim_next_task(execution_id):
                 db.execute(
                     """UPDATE task_runs SET status = 'cancelled',
                        error = 'A dependency did not complete successfully.',
-                       ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                     (row["id"],),
                 )
                 _event(db, execution_id, "task.cancelled", {
@@ -642,7 +678,7 @@ def claim_next_task(execution_id):
         if ready is None:
             return None
         db.execute(
-            """UPDATE task_runs SET status = 'running', started_at = CURRENT_TIMESTAMP
+            """UPDATE task_runs SET status = 'running', started_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                WHERE id = ? AND status = 'queued'""",
             (ready["id"],),
         )
@@ -857,6 +893,21 @@ def resume_execution(execution_id, decision, response=""):
         return True
 
 
+def _finish_agent_steps(db, task_run_id, status, error):
+    db.execute(
+        """WITH RECURSIVE descendants(id) AS (
+               SELECT id FROM task_runs WHERE parent_id = ? AND task_type = 'agent_step'
+               UNION ALL
+               SELECT child.id FROM task_runs child JOIN descendants ON child.parent_id = descendants.id
+               WHERE child.task_type = 'agent_step'
+           )
+           UPDATE task_runs SET status = ?, error = ?,
+           ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+           WHERE id IN (SELECT id FROM descendants) AND status = 'running'""",
+        (task_run_id, status, error),
+    )
+
+
 def complete_task_run(execution_id, task_run_id, output_text):
     with connection(write=True) as db:
         execution = db.execute(
@@ -884,32 +935,32 @@ def complete_task_run(execution_id, task_run_id, output_text):
             (execution_id, task_run_id),
         ).fetchall()
         incomplete_gates = []
+        unreported = []
         for phase in phases:
             definition = json.loads(phase["input_json"] or "{}")
             if definition.get("confirm_after") and phase["status"] != "succeeded":
                 incomplete_gates.append(phase["name"])
+            if definition.get("require_report") and phase["status"] != "succeeded":
+                unreported.append(phase["name"])
         if incomplete_gates:
             raise Conflict(
                 "Required human-confirmation phase(s) were not completed: "
                 + ", ".join(incomplete_gates)
             )
+        if unreported:
+            raise Conflict("必需阶段未上报完成：" + "、".join(unreported))
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
-               ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
             (json.dumps({"text": output_text}, ensure_ascii=False), task_run_id),
         )
-        db.execute(
-            """UPDATE task_runs SET status = 'cancelled',
-               error = 'Agent finished before reporting this step as complete.',
-               ended_at = CURRENT_TIMESTAMP
-               WHERE execution_id = ? AND parent_id = ? AND task_type = 'agent_step'
-               AND status = 'running'""",
-            (execution_id, task_run_id),
+        _finish_agent_steps(
+            db, task_run_id, "cancelled", "Agent finished before reporting this step as complete."
         )
         db.execute(
             """UPDATE task_runs SET status = 'not_reported',
                error = 'The Agent completed without reporting this Skill phase.',
-               ended_at = CURRENT_TIMESTAMP
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
                AND status IN ('queued', 'running')""",
             (execution_id, task_run_id),
@@ -962,33 +1013,19 @@ def record_agent_event(execution_id, event):
             raise Conflict("Execution has reached a human confirmation gate.")
 
         requested_task_id = event.get("task_run_id")
-        if requested_task_id is not None:
-            parent_task = db.execute(
-                """SELECT id FROM task_runs WHERE id = ? AND execution_id = ?
-                   AND task_type = 'workflow_task' AND status = 'running'""",
-                (requested_task_id, execution_id),
-            ).fetchone()
-            if parent_task is None:
-                raise Conflict("The referenced Workflow Task is not running.")
-            task_scope = str(requested_task_id)
-            parent_task_id = parent_task["id"]
-        else:
-            parent_task = db.execute(
-                """SELECT id FROM task_runs WHERE execution_id = ?
-                   AND external_id = '__workflow__' AND status = 'running'
-                   ORDER BY attempt DESC LIMIT 1""",
-                (execution_id,),
-            ).fetchone()
-            if parent_task is None:
-                raise Conflict("Workflow root Task Run is not running.")
-            task_scope = "legacy"
-            parent_task_id = parent_task["id"]
-
+        if requested_task_id is None:
+            raise ValueError("task_run_id is required.")
+        parent_task = db.execute(
+            """SELECT id FROM task_runs WHERE id = ? AND execution_id = ?
+               AND task_type = 'workflow_task' AND status = 'running'""",
+            (requested_task_id, execution_id),
+        ).fetchone()
+        if parent_task is None:
+            raise Conflict("The referenced Workflow Task is not running.")
+        parent_task_id = parent_task["id"]
         task_run_id = parent_task_id
         external_id = (event.get("step_id") or "").strip()
-        scoped_external_id = (
-            f"agent:{task_scope}:{external_id}" if task_scope != "legacy" else external_id
-        )
+        scoped_external_id = f"agent:{parent_task_id}:{external_id}"
 
         if event_type == "step_started":
             if not external_id or len(external_id) > 120:
@@ -997,13 +1034,10 @@ def record_agent_event(execution_id, event):
             parent_id = parent_task_id
             parent_external_id = (event.get("parent_step_id") or "").strip()
             if parent_external_id:
-                parent_key = (
-                    f"agent:{task_scope}:{parent_external_id}"
-                    if task_scope != "legacy" else parent_external_id
-                )
+                parent_key = f"agent:{parent_task_id}:{parent_external_id}"
                 parent = db.execute(
                     """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
-                       ORDER BY attempt DESC LIMIT 1""",
+                       AND task_type = 'agent_step' ORDER BY attempt DESC LIMIT 1""",
                     (execution_id, parent_key),
                 ).fetchone()
                 if parent is None:
@@ -1018,7 +1052,7 @@ def record_agent_event(execution_id, event):
                 """INSERT INTO task_runs
                    (execution_id, external_id, name, parent_id, task_type, attempt,
                     status, input_json, started_at)
-                   VALUES (?, ?, ?, ?, 'agent_step', ?, 'running', ?, CURRENT_TIMESTAMP)""",
+                   VALUES (?, ?, ?, ?, 'agent_step', ?, 'running', ?, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))""",
                 (
                     execution_id, scoped_external_id, name, parent_id, attempt,
                     json.dumps(event.get("input", {}), ensure_ascii=False),
@@ -1030,7 +1064,8 @@ def record_agent_event(execution_id, event):
                 raise ValueError("step_id is required.")
             task = db.execute(
                 """SELECT * FROM task_runs WHERE execution_id = ? AND external_id = ?
-                   AND status = 'running' ORDER BY attempt DESC LIMIT 1""",
+                   AND task_type = 'agent_step' AND status = 'running'
+                   ORDER BY attempt DESC LIMIT 1""",
                 (execution_id, scoped_external_id),
             ).fetchone()
             if task is None:
@@ -1039,14 +1074,14 @@ def record_agent_event(execution_id, event):
             if event_type == "step_completed":
                 db.execute(
                     """UPDATE task_runs SET status = 'succeeded', output_json = ?,
-                       ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                     (json.dumps(event.get("output", {}), ensure_ascii=False), task_run_id),
                 )
             else:
                 error = (event.get("error") or "Agent reported step failure.")[:4000]
                 db.execute(
                     """UPDATE task_runs SET status = 'failed', error = ?,
-                       ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                     (error, task_run_id),
                 )
 
@@ -1088,7 +1123,7 @@ def record_agent_event(execution_id, event):
             if event_type == "phase_started":
                 db.execute(
                     """UPDATE task_runs SET status = 'running',
-                       started_at = COALESCE(started_at, CURRENT_TIMESTAMP)
+                       started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))
                        WHERE id = ?""",
                     (phase["id"],),
                 )
@@ -1096,7 +1131,7 @@ def record_agent_event(execution_id, event):
                 output = event.get("output", {})
                 db.execute(
                     """UPDATE task_runs SET status = 'succeeded', output_json = ?,
-                       ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                     (json.dumps(output, ensure_ascii=False), phase["id"]),
                 )
                 phase_definition = json.loads(phase["input_json"] or "{}")
@@ -1122,7 +1157,7 @@ def record_agent_event(execution_id, event):
             if external_id:
                 task = db.execute(
                     """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
-                       ORDER BY attempt DESC LIMIT 1""",
+                       AND task_type = 'agent_step' ORDER BY attempt DESC LIMIT 1""",
                     (execution_id, scoped_external_id),
                 ).fetchone()
                 task_run_id = task["id"] if task else parent_task_id
@@ -1198,14 +1233,14 @@ def complete_execution(execution_id, root_task_run_id, output_text):
             raise Conflict("Workflow cannot complete while Task Runs are unfinished.")
         root_updated = db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
-               ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'""",
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ? AND status = 'running'""",
             (json.dumps({"text": output_text}, ensure_ascii=False), root_task_run_id),
         )
         if not root_updated.rowcount:
             return False
         updated = db.execute(
             """UPDATE executions SET status = 'succeeded', output_text = ?,
-               pending_input_json = '', event_token_hash = '', ended_at = CURRENT_TIMESTAMP
+               pending_input_json = '', event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                WHERE id = ? AND status = 'running'""",
             (output_text, execution_id),
         )
@@ -1243,14 +1278,14 @@ def request_cancel_execution(execution_id):
             db.execute(
                 """UPDATE task_runs SET status = 'cancelled',
                    error = 'Execution was cancelled by user.',
-                   ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                    AND attempt = ? AND status IN ('queued', 'blocked', 'waiting', 'running')""",
                 (execution_id, root["attempt"]),
             )
             db.execute(
                 """UPDATE executions SET status = 'cancelled', pending_input_json = '',
                    event_token_hash = '', error = 'Cancelled by user.',
-                   ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'awaiting_input')""",
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ? AND status IN ('queued', 'awaiting_input')""",
                 (execution_id,),
             )
             _event(db, execution_id, "execution.cancelled", {
@@ -1302,7 +1337,7 @@ def finish_cancel_execution(execution_id, root_task_run_id):
         db.execute(
             """UPDATE task_runs SET status = 'cancelled',
                error = 'Execution was cancelled by user.',
-               ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                AND attempt = ? AND task_type IN ('workflow_task', 'skill_phase')
                AND status IN ('queued', 'blocked', 'running', 'waiting')""",
             (execution_id, root["attempt"]),
@@ -1310,19 +1345,19 @@ def finish_cancel_execution(execution_id, root_task_run_id):
         db.execute(
             """UPDATE task_runs SET status = 'cancelled',
                error = 'Execution was cancelled by user.',
-               ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                AND task_type = 'agent_step' AND status = 'running'""",
             (execution_id,),
         )
         db.execute(
             """UPDATE task_runs SET status = 'cancelled',
                error = 'Execution was cancelled by user.',
-               ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running', 'waiting')""",
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ? AND status IN ('queued', 'running', 'waiting')""",
             (root_task_run_id,),
         )
         db.execute(
             """UPDATE executions SET status = 'cancelled', error = 'Cancelled by user.',
-               pending_input_json = '', event_token_hash = '', ended_at = CURRENT_TIMESTAMP
+               pending_input_json = '', event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                WHERE id = ? AND status = 'cancelling'""",
             (execution_id,),
         )
@@ -1351,19 +1386,13 @@ def fail_task_run(execution_id, task_run_id, error):
             raise Conflict("Only a running Workflow Task can fail.")
         db.execute(
             """UPDATE task_runs SET status = 'failed', error = ?,
-               ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
             (error, task_run_id),
         )
+        _finish_agent_steps(db, task_run_id, "failed", error)
         db.execute(
             """UPDATE task_runs SET status = 'failed', error = ?,
-               ended_at = CURRENT_TIMESTAMP
-               WHERE execution_id = ? AND parent_id = ? AND task_type = 'agent_step'
-               AND status = 'running'""",
-            (error, execution_id, task_run_id),
-        )
-        db.execute(
-            """UPDATE task_runs SET status = 'failed', error = ?,
-               ended_at = CURRENT_TIMESTAMP
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
                AND status = 'running'""",
             (error, execution_id, task_run_id),
@@ -1371,7 +1400,7 @@ def fail_task_run(execution_id, task_run_id, error):
         db.execute(
             """UPDATE task_runs SET status = 'not_reported',
                error = 'The Agent failed before reporting this Skill phase.',
-               ended_at = CURRENT_TIMESTAMP
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
                AND status = 'queued'""",
             (execution_id, task_run_id),
@@ -1379,7 +1408,7 @@ def fail_task_run(execution_id, task_run_id, error):
         db.execute(
             """UPDATE task_runs SET status = 'cancelled',
                error = 'A previous Workflow Task failed.',
-               ended_at = CURRENT_TIMESTAMP
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                WHERE execution_id = ? AND attempt = ? AND task_type = 'workflow_task'
                AND status IN ('queued', 'blocked')""",
             (execution_id, task["attempt"]),
@@ -1392,12 +1421,12 @@ def fail_task_run(execution_id, task_run_id, error):
         if root:
             db.execute(
                 """UPDATE task_runs SET status = 'failed', error = ?,
-                   ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                 (error, root["id"]),
             )
         db.execute(
             """UPDATE executions SET status = 'failed', error = ?,
-               event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
             (error, execution_id),
         )
         _event(db, execution_id, "execution.failed", {"error": error}, task_run_id)
@@ -1421,20 +1450,20 @@ def fail_execution(execution_id, root_task_run_id, error):
             raise Conflict("Workflow root Task Run does not exist.")
         db.execute(
             """UPDATE task_runs SET status = 'failed', error = ?,
-               ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
             (error, root_task_run_id),
         )
         db.execute(
             """UPDATE task_runs SET status = 'cancelled',
                error = 'Workflow ended before this Task completed.',
-               ended_at = CURRENT_TIMESTAMP
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                WHERE execution_id = ? AND attempt = ? AND id != ?
                AND status IN ('queued', 'blocked', 'running')""",
             (execution_id, root["attempt"], root_task_run_id),
         )
         db.execute(
             """UPDATE executions SET status = 'failed', error = ?,
-               event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
             (error, execution_id),
         )
         _event(db, execution_id, "execution.failed", {"error": error}, root_task_run_id)
@@ -1456,13 +1485,13 @@ def recover_worker():
                 db.execute(
                     """UPDATE task_runs SET status = 'cancelled',
                        error = 'Execution was cancelled while the Worker was stopping.',
-                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                        AND status IN ('queued', 'blocked', 'running')""",
                     (execution["id"],),
                 )
                 db.execute(
                     """UPDATE executions SET status = 'cancelled', error = 'Cancelled by user.',
-                       event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                       event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                     (execution["id"],),
                 )
                 _event(db, execution["id"], "execution.cancelled", {
@@ -1520,20 +1549,20 @@ def recover_worker():
                 db.execute(
                     """UPDATE task_runs SET status = 'failed',
                        error = 'Worker stopped during this attempt. Retry the execution.',
-                       ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                     (root["id"],),
                 )
                 db.execute(
                     """UPDATE task_runs SET status = 'failed',
                        error = 'Worker stopped during this Task Run.',
-                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                        AND attempt = ? AND task_type = 'workflow_task' AND status = 'running'""",
                     (execution["id"], root["attempt"]),
                 )
                 db.execute(
                     """UPDATE task_runs SET status = 'cancelled',
                        error = 'Worker stopped before this Task Run started.',
-                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                        AND attempt = ? AND task_type = 'workflow_task'
                        AND status IN ('queued', 'blocked')""",
                     (execution["id"], root["attempt"]),
@@ -1541,14 +1570,23 @@ def recover_worker():
                 db.execute(
                     """UPDATE task_runs SET status = 'failed',
                        error = 'Worker stopped during this Agent step.',
-                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                        AND task_type = 'agent_step' AND status = 'running'""",
                     (execution["id"],),
+                )
+                db.execute(
+                    """UPDATE task_runs
+                       SET status = CASE status WHEN 'running' THEN 'failed' ELSE 'not_reported' END,
+                           error = 'Worker stopped before this Skill phase completed.',
+                           ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                       WHERE execution_id = ? AND attempt = ? AND task_type = 'skill_phase'
+                       AND status IN ('running', 'queued')""",
+                    (execution["id"], root["attempt"]),
                 )
             db.execute(
                 """UPDATE executions SET status = 'failed',
                    error = 'Worker stopped during this execution.',
-                   event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                   event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                 (execution["id"],),
             )
             _event(db, execution["id"], "execution.failed", {
@@ -1785,6 +1823,59 @@ def get_execution(execution_id):
                JOIN workflows w ON w.id = e.workflow_id WHERE e.id = ?""",
             (execution_id,),
         ).fetchone()
+
+
+def check_execution_deletable(execution):
+    if execution is None:
+        raise LookupError("找不到这次执行。")
+    if execution["status"] not in DELETABLE_EXECUTION_STATES:
+        raise Conflict("只能删除已结束的执行记录。")
+
+
+def delete_execution(execution_id):
+    with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status, workspace, managed_workspace FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        check_execution_deletable(execution)
+        workspace_path = execution["workspace"] if execution["managed_workspace"] else ""
+        db.execute(
+            "INSERT INTO deleted_executions (id, workspace_path) VALUES (?, ?)",
+            (execution_id, workspace_path),
+        )
+        db.execute("DELETE FROM artifacts WHERE execution_id = ?", (execution_id,))
+        db.execute("DELETE FROM execution_events WHERE execution_id = ?", (execution_id,))
+        db.execute("DELETE FROM task_runs WHERE execution_id = ?", (execution_id,))
+        db.execute("DELETE FROM executions WHERE id = ?", (execution_id,))
+    _purge_execution_files(execution_id, workspace_path)
+
+
+def _purge_execution_files(execution_id, workspace_path=""):
+    try:
+        artifact_dir = DATA / "artifacts" / str(execution_id)
+        _remove_execution_directory(artifact_dir, DATA.resolve() / "artifacts")
+        if workspace_path:
+            workspace = Path(workspace_path)
+            if not workspace.name.startswith("run-"):
+                raise OSError("Unexpected managed workspace name.")
+            _remove_execution_directory(workspace, DATA.resolve() / "workspaces")
+    except (OSError, RuntimeError):
+        logging.getLogger(__name__).warning(
+            "Could not remove files for deleted Execution #%s; will retry at startup.",
+            execution_id, exc_info=True,
+        )
+        return
+    with connection(write=True) as db:
+        db.execute(
+            "UPDATE deleted_executions SET cleanup_pending = 0 WHERE id = ?", (execution_id,)
+        )
+
+
+def _remove_execution_directory(directory, parent):
+    if directory != parent / directory.name or directory.resolve() != directory:
+        raise OSError("Execution directory resolves outside its expected location.")
+    if directory.exists():
+        shutil.rmtree(directory)
 
 
 def get_task_runs(execution_id):

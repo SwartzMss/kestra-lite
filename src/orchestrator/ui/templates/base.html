@@ -27,10 +27,19 @@
 <span class="state {{ state }}"><span class="state-dot"></span>{{ statuses[state] }}</span>
 {%- endmacro %}
 <header class="topbar">
-  <a href="/" class="brand" aria-label="Kestra Lite 首页"><span class="brand-glyph" aria-hidden="true">◆</span><span>Kestra Lite</span></a>
+  {# Monogram from https://kestra.io/docs/brand-assets #}
+  <a href="/" class="brand" aria-label="Kestra Lite 首页" title="Kestra Lite"><img class="brand-glyph" src="/static/kestra-monogram.svg" width="28" height="28" alt=""></a>
   <nav class="crumbs" aria-label="当前位置">
-    <a href="/">执行记录</a>
-    {% if execution is defined %}<span aria-hidden="true">/</span><span class="crumb-topic">{{ execution.skill_name }}</span><span aria-hidden="true">/</span><strong>#{{ execution.id }}</strong>{% endif %}
+    <span class="crumb-divider" aria-hidden="true">/</span>
+    {% if execution is defined %}
+    <a href="/">{{ icon('play') }} 执行记录</a>
+    <span class="crumb-divider crumb-detail" aria-hidden="true">/</span><span class="crumb-topic">{{ execution.skill_name }}</span>
+    <span class="crumb-divider crumb-detail" aria-hidden="true">/</span><strong aria-current="page">#{{ execution.id }}</strong>
+    {% elif request.url.path == '/workflows' %}
+    <strong aria-current="page">{{ icon('workflow') }} Workflows</strong>
+    {% else %}
+    <strong aria-current="page">{{ icon('play') }} 执行记录</strong>
+    {% endif %}
   </nav>
   <div class="top-actions">{% block actions %}{% endblock %}</div>
 </header>
@@ -38,8 +47,8 @@
   <aside class="sidebar">
     <nav aria-label="工作区">
       <div class="nav-caption">工作区</div>
-      <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ icon('play') }} Executions</a>
-      <a href="/workflows" {% if request.url.path == '/workflows' %}aria-current="page"{% endif %}>{{ icon('workflow') }} Workflows</a>
+      <a href="/" {% if request.url.path == '/' %}aria-current="page"{% elif execution is defined %}class="nav-active"{% endif %}>{{ icon('play') }} 执行记录</a>
+      <a href="/workflows"{% if request.url.path == '/workflows' %} aria-current="page"{% endif %}>{{ icon('workflow') }} Workflows</a>
     </nav>
   </aside>
   <main>{% block content %}{% endblock %}</main>
