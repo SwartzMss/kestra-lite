@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS executions (
     status TEXT NOT NULL DEFAULT 'queued',
     event_token_hash TEXT NOT NULL,
     output_text TEXT NOT NULL DEFAULT '',
+    pending_input_json TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at TEXT,
@@ -115,6 +116,7 @@ def initialize():
         db.executescript(SCHEMA)
     _migrate_legacy_executions()
     _migrate_task_run_reuse_metadata()
+    _migrate_pending_input_metadata()
 
 
 def _migrate_task_run_reuse_metadata():
@@ -213,6 +215,18 @@ def _migrate_legacy_executions():
             })
 
 
+
+
+def _migrate_pending_input_metadata():
+    """Add the persisted human-confirmation request to existing databases."""
+    with connection(write=True) as db:
+        columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(executions)")
+        }
+        if "pending_input_json" not in columns:
+            db.execute(
+                "ALTER TABLE executions ADD COLUMN pending_input_json TEXT NOT NULL DEFAULT ''"
+            )
 
 
 def _hash_token(token):
@@ -422,6 +436,13 @@ def create_execution(skill_name, prompt, workspace, agent="trae"):
         return _insert_execution(db, workflow, workspace, prompt, [task])
 
 
+def get_workflow(workflow_id):
+    with connection() as db:
+        return db.execute(
+            "SELECT * FROM workflows WHERE id = ?", (workflow_id,)
+        ).fetchone()
+
+
 def create_workflow_execution(workflow_id, workspace):
     with connection(write=True) as db:
         workflow = db.execute(
@@ -585,8 +606,195 @@ def claim_next_task(execution_id):
                 "text": dependency_output.get("text", ""),
             })
         definition["dependency_outputs"] = dependency_outputs
+        resume_state = json.loads(ready["output_json"] or "{}")
+        definition["resume_context"] = resume_state.get("resume_context", "")
+        definition["resume_from_phase"] = resume_state.get("resume_from_phase", "")
+        definition["resume_action"] = resume_state.get("resume_action", "")
         result["definition"] = definition
         return result
+
+
+def initialize_skill_phases(execution_id, task_run_id, phases):
+    """Create visible phase rows before the Agent starts reporting progress."""
+    if not phases:
+        return
+    with connection(write=True) as db:
+        task = db.execute(
+            """SELECT id, status FROM task_runs WHERE id = ?
+               AND execution_id = ? AND task_type = 'workflow_task'""",
+            (task_run_id, execution_id),
+        ).fetchone()
+        if task is None or task["status"] != "running":
+            raise Conflict("Skill phases can only be initialized for a running Workflow Task.")
+        for phase in phases:
+            external_id = f"phase:{task_run_id}:{phase['id']}"
+            db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, parent_id, task_type, attempt,
+                    status, input_json)
+                   VALUES (?, ?, ?, ?, 'skill_phase', 1, 'queued', ?)
+                   ON CONFLICT(execution_id, external_id, attempt) DO NOTHING""",
+                (
+                    execution_id,
+                    external_id,
+                    phase["name"],
+                    task_run_id,
+                    json.dumps(phase, ensure_ascii=False),
+                ),
+            )
+
+
+def has_pending_confirmation(execution_id, task_run_id):
+    with connection() as db:
+        row = db.execute(
+            "SELECT pending_input_json FROM executions WHERE id = ?",
+            (execution_id,),
+        ).fetchone()
+    if row is None or not row["pending_input_json"]:
+        return False
+    try:
+        pending = json.loads(row["pending_input_json"])
+    except (TypeError, ValueError):
+        return False
+    return pending.get("task_run_id") == task_run_id
+
+
+def await_confirmation(execution_id, task_run_id):
+    """Pause an Execution after its Agent reaches a declared confirmation gate."""
+    with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status, pending_input_json FROM executions WHERE id = ?",
+            (execution_id,),
+        ).fetchone()
+        if execution is None or execution["status"] != "running":
+            raise Conflict("Execution is no longer running.")
+        if not execution["pending_input_json"]:
+            raise Conflict("No pending human confirmation was requested.")
+        pending = json.loads(execution["pending_input_json"])
+        if pending.get("task_run_id") != task_run_id:
+            raise Conflict("The pending confirmation belongs to another Task Run.")
+        task = db.execute(
+            """SELECT parent_id, status FROM task_runs WHERE id = ?
+               AND execution_id = ? AND task_type = 'workflow_task'""",
+            (task_run_id, execution_id),
+        ).fetchone()
+        if task is None or task["status"] != "running":
+            raise Conflict("The Workflow Task is no longer running.")
+        root_id = task["parent_id"]
+        root = db.execute(
+            "SELECT status FROM task_runs WHERE id = ? AND execution_id = ?",
+            (root_id, execution_id),
+        ).fetchone()
+        if root is None or root["status"] != "running":
+            raise Conflict("Workflow root Task Run is no longer running.")
+
+        resume_state = {
+            "resume_context": json.dumps(pending.get("output", {}), ensure_ascii=False)[:12000],
+            "resume_from_phase": pending["phase_id"],
+            "resume_action": "approve",
+        }
+        db.execute(
+            """UPDATE task_runs SET status = 'waiting', output_json = ?
+               WHERE id = ? AND status = 'running'""",
+            (json.dumps(resume_state, ensure_ascii=False), task_run_id),
+        )
+        db.execute(
+            "UPDATE task_runs SET status = 'waiting' WHERE id = ? AND status = 'running'",
+            (root_id,),
+        )
+        db.execute(
+            """UPDATE executions SET status = 'awaiting_input', event_token_hash = ''
+               WHERE id = ? AND status = 'running'""",
+            (execution_id,),
+        )
+        _event(db, execution_id, "execution.awaiting_input", {
+            "task_run_id": task_run_id,
+            "phase_id": pending["phase_id"],
+            "phase_name": pending["phase_name"],
+            "message": pending["message"],
+        }, task_run_id)
+        return True
+
+
+def resume_execution(execution_id, decision, response=""):
+    """Resume a paused Skill after a human approves or requests a revision."""
+    if decision not in {"approve", "revise"}:
+        raise ValueError("decision must be 'approve' or 'revise'.")
+    response = str(response).strip()
+    if len(response) > 8000:
+        raise ValueError("Human response must not exceed 8000 characters.")
+    if decision == "revise" and not response:
+        raise ValueError("Please provide revision feedback before returning the phase.")
+
+    with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status, pending_input_json FROM executions WHERE id = ?",
+            (execution_id,),
+        ).fetchone()
+        if execution is None or execution["status"] != "awaiting_input":
+            raise Conflict("Only an Execution awaiting human input can be resumed.")
+        if not execution["pending_input_json"]:
+            raise Conflict("The pending confirmation request is missing.")
+        pending = json.loads(execution["pending_input_json"])
+        task_run_id = pending.get("task_run_id")
+        task = db.execute(
+            """SELECT * FROM task_runs WHERE id = ? AND execution_id = ?
+               AND task_type = 'workflow_task' AND status = 'waiting'""",
+            (task_run_id, execution_id),
+        ).fetchone()
+        if task is None:
+            raise Conflict("The paused Workflow Task no longer exists.")
+        root = db.execute(
+            """SELECT id FROM task_runs WHERE execution_id = ?
+               AND external_id = '__workflow__' AND attempt = ? AND status = 'waiting'""",
+            (execution_id, task["attempt"]),
+        ).fetchone()
+        if root is None:
+            raise Conflict("The paused Workflow root Task Run no longer exists.")
+
+        state = json.loads(task["output_json"] or "{}")
+        previous_context = str(state.get("resume_context", ""))
+        human_text = response or "已确认阶段结果，无补充意见。"
+        resume_context = (
+            f"{previous_context}\n\n人工确认决定："
+            f"{'通过，继续下一阶段' if decision == 'approve' else '退回当前阶段修改'}"
+            f"\n人工意见：{human_text}"
+        ).strip()
+        resume_state = {
+            "resume_context": resume_context[-12000:],
+            "resume_from_phase": pending["phase_id"],
+            "resume_action": decision,
+        }
+        if decision == "revise":
+            phase_external_id = f"phase:{task_run_id}:{pending['phase_id']}"
+            db.execute(
+                """UPDATE task_runs SET status = 'queued', output_json = '{}',
+                   error = '', started_at = NULL, ended_at = NULL
+                   WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
+                   AND external_id = ?""",
+                (execution_id, task_run_id, phase_external_id),
+            )
+        db.execute(
+            """UPDATE task_runs SET status = 'queued', output_json = ?
+               WHERE id = ? AND status = 'waiting'""",
+            (json.dumps(resume_state, ensure_ascii=False), task_run_id),
+        )
+        db.execute(
+            "UPDATE task_runs SET status = 'queued' WHERE id = ? AND status = 'waiting'",
+            (root["id"],),
+        )
+        db.execute(
+            """UPDATE executions SET status = 'queued', pending_input_json = '',
+               error = '', event_token_hash = '' WHERE id = ? AND status = 'awaiting_input'""",
+            (execution_id,),
+        )
+        _event(db, execution_id, "execution.resumed", {
+            "task_run_id": task_run_id,
+            "phase_id": pending["phase_id"],
+            "decision": decision,
+            "response": human_text,
+        }, task_run_id)
+        return True
 
 
 def complete_task_run(execution_id, task_run_id, output_text):
