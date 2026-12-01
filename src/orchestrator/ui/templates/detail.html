@@ -18,7 +18,7 @@
       <span id="execution-status" class="state {{ execution.status }}">{{ statuses[execution.status] }}</span>
       <div>
         <h1 id="execution-title">{{ execution.skill_name }} <span class="run-id mono">#{{ execution.id }}</span></h1>
-        <div class="metadata"><span>{{ execution.agent|upper }} CLI</span><span>{{ execution.created_at }} UTC</span><span>{{ execution.workspace }}</span></div>
+        <div class="metadata"><span>{% if execution.agent == 'workflow' %}Workflow · TRAE CLI{% else %}{{ execution.agent|upper }} CLI{% endif %}</span><span>{{ execution.created_at }} UTC</span><span>{{ execution.workspace }}</span></div>
       </div>
     </div>
     <div class="execution-meta"><span>任务：{{ execution.prompt }}</span></div>

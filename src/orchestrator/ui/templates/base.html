@@ -26,9 +26,6 @@
 {% macro state_badge(state) -%}
 <span class="state {{ state }}"><span class="state-dot"></span>{{ statuses[state] }}</span>
 {%- endmacro %}
-{% macro state_badge(state) -%}
-<span class="state {{ state }}"><span class="state-dot"></span>{{ statuses[state] }}</span>
-{%- endmacro %}
 <header class="topbar">
   <a href="/" class="brand" aria-label="Kestra Lite 首页"><span class="brand-glyph" aria-hidden="true">◆</span><span>Kestra Lite</span></a>
   <nav class="crumbs" aria-label="当前位置">

@@ -1,31 +1,34 @@
 # Kestra Lite
 
-**Kestra Lite 是一个面向 Agent / Skill 的轻量工作流编排与执行可视化工作台。**
+**Kestra Lite 是一个面向 Agent / Skill 的轻量工作流编排与执行工作台。**
 
-它不绑定 Git、Wiki 或某个具体业务。用户选择一个已安装的 Skill，填写本次任务和工作目录，Kestra Lite 启动 Agent CLI，记录 Execution、Task Runs、事件、日志和产物。
+它不绑定 Git、Wiki 或某个具体业务。用户可以直接运行单个 Skill，也可以把多个 Skill Task 组合成 Workflow，声明依赖关系，由 Worker 按依赖顺序执行。
 
 ## 核心概念
 
 | 概念 | 含义 |
 | --- | --- |
-| Workflow | 一个可复用的 Skill + Agent 运行定义。首次执行时自动登记。 |
+| Workflow | 可复用的 Task 定义集合，可描述多个 Skill Task 及其依赖关系。 |
 | Execution | 一次 Workflow 运行实例，保存输入、状态、时间和最终输出。 |
-| Task Run | Agent 主任务，或 Agent 在执行过程中上报的阶段 / 子步骤。 |
-| Event | 状态变化、日志、Agent 输出和产物登记等执行事件。 |
-| Artifact | Agent 生成并登记的文件，以及最终响应。 |
-| Worker | 从队列领取 Execution，调用 Agent Adapter 并回写执行结果。 |
+| Task Run | Workflow 中一个 Task 的实际运行实例，或 Agent 在 Task 内上报的阶段 / 子步骤。 |
+| Event | 状态变化、日志、Agent 原始输出和产物登记等执行事件。 |
+| Artifact | Agent 生成并登记的文件，以及 Task / Workflow 最终输出。 |
+| Worker | 领取 Execution，按依赖关系调度 Task，并调用对应 Agent Adapter。 |
 
 ## 当前能力
 
-- 通过 Web 创建 Skill Execution。
-- 每次运行单独指定工作目录，不绑定固定仓库。
+- Web 创建单个 Skill Execution。
+- Web 创建多 Task Workflow，支持声明 Task 依赖。
+- 校验重复 ID、缺失依赖、自依赖和循环依赖。
+- 按拓扑依赖顺序调度 Task；上游 Task 输出会传递给直接依赖的下游 Task。
+- 单 Worker 顺序执行；独立 Task 当前也按顺序运行，不做并行调度。
 - TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json。
 - 捕获 CLI JSONL 输出流，作为原始 Agent 事件保存，不猜测或依赖未公开的事件字段。
 - 通过进度上报协议记录 Skill 内部阶段、父子步骤、输入输出摘要和日志。
-- 登记工作目录内的产物，并在 Web 中查看和下载。
+- Artifact 关联到具体 Task Run，并在 Web 中查看和下载。
 - SQLite 持久化 Workflow、Execution、Task Run、Event 和 Artifact。
 - Worker 单实例锁、失败状态和整次 Execution 重试。
-- 执行详情轮询更新状态、步骤和事件流。
+- 执行详情轮询更新执行状态、Task、日志和产物。
 
 ## 本地启动
 
@@ -33,7 +36,7 @@
 
 ~~~powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -e .
 .\.venv\Scripts\python.exe -m uvicorn orchestrator.api.web:app --host 127.0.0.1 --port 8000
 ~~~
 
@@ -45,17 +48,52 @@ python -m venv .venv
 
 Linux / macOS 将 Python 路径替换为 .venv/bin/python。
 
-打开 http://127.0.0.1:8000，填写：
+打开 http://127.0.0.1:8000：
 
-1. Skill 名称：例如 code-review、llm-wiki。Skill 必须已安装在 TRAE CLI 可访问的 Skill 目录中。
-2. 本次任务：告诉 Skill 这一次具体要完成什么。
-3. 工作目录：Agent 本次运行时使用的目录；不要求它是 Git 仓库。
+- Executions：直接启动一个 Skill，填写任务描述和工作目录。
+- Workflows：创建多个 Skill Task，配置依赖关系，然后指定工作目录启动一次 Execution。
 
-## Skill 步骤上报
+## Workflow 定义
 
-Skill 内部步骤是 Agent 动态执行的，平台不会根据自然语言内容臆测步骤。
+Workflow 页面使用一个轻量 JSON Task Definition，不要求编写 YAML，也不需要单独维护 DSL 文件。
 
-Kestra Lite 会在调用 Agent 时注入一个本地事件工具路径。Agent 可以在真实阶段开始 / 完成时调用：
+~~~json
+[
+  {
+    "id": "map-module",
+    "name": "梳理模块主线",
+    "skill": "module-map",
+    "agent": "trae",
+    "prompt": "梳理模块入口、核心流程和关键接口。",
+    "depends_on": []
+  },
+  {
+    "id": "write-doc",
+    "name": "生成模块文档",
+    "skill": "module-doc",
+    "agent": "trae",
+    "prompt": "根据上游结果生成模块文档。",
+    "depends_on": ["map-module"]
+  }
+]
+~~~
+
+字段说明：
+
+- id：Workflow 内唯一 Task ID。
+- name：Task 展示名称。
+- skill：TRAE CLI 可访问的 Skill 名称。
+- agent：当前固定为 trae。
+- prompt：本 Task 的具体任务描述。
+- depends_on：前置 Task ID 数组；为空表示没有依赖。
+
+一个 Workflow 最多包含 20 个 Task。依赖必须指向已定义 Task，且不能存在循环。执行时，上游 Task 的最终文本输出会作为上下文传给直接依赖的下游 Task。
+
+## Skill 阶段上报
+
+Skill 内部步骤仍由 Agent 自主执行，平台不会根据自然语言臆测步骤。每次 Task 调用都会获得独立的 Task Run 上下文，事件和 Artifact 会关联到当前 Task。
+
+Agent 可以在真实阶段开始 / 完成时调用：
 
 ~~~bash
 python "<event-helper-path>" step-start --id analyze --name "分析输入"
@@ -64,7 +102,7 @@ python "<event-helper-path>" log --step-id analyze --message "已完成入口梳
 python "<event-helper-path>" artifact --path "report.md"
 ~~~
 
-也支持 step-fail 和 --parent 子步骤关系。Agent 没有上报的阶段不会被伪造；未使用上报协议的 Skill 仍可运行，但页面只显示 Agent 主任务、CLI 原始输出和最终产物。
+也支持 step-fail 和 --parent 子步骤关系。未上报的阶段不会被伪造；没有使用上报协议的 Skill 仍可运行，页面会显示 Workflow Task、CLI 原始输出和最终产物。
 
 ## 配置与数据
 
@@ -80,18 +118,18 @@ kestra-lite/
 ├── src/
 │   └── orchestrator/
 │       ├── adapters/
-│       │   └── agents/       # Agent Runtime Adapter
+│       │   └── agents/       # Agent Runtime Adapter 与注册表
 │       ├── api/              # Web 与 Agent event API
-│       ├── storage/          # Workflow / Execution / TaskRun 持久化
+│       ├── storage/          # Workflow / Execution / TaskRun 持久化和调度
 │       ├── ui/               # 执行工作台
 │       ├── event_cli.py      # Skill 进度上报工具
-│       └── worker.py         # 执行 Worker
+│       └── worker.py         # Workflow Worker
 ├── tests/
 └── .github/workflows/        # 自动化测试
 ~~~
 
 ## 当前边界
 
-当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 以 Skill 调用为入口，Agent 通过事件协议上报动态阶段；当前还没有声明式 DAG 编辑器、并行调度、多 Worker、外部触发器或其他 Agent CLI Adapter。
+当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 支持静态依赖 DAG 和顺序调度，但不支持并行 Task、条件分支、循环、子 Workflow、多 Worker、暂停 / 取消、定时触发或其他 Agent CLI Adapter。
 
-后续应在真实使用场景出现后，再逐步加入显式任务依赖、分支 / 并行、取消 / 暂停、Codex / Claude Adapter 等能力。
+后续优先补齐任务级重试、执行取消 / 超时和更多 Agent Adapter；只有真实场景需要时，再考虑并行调度与条件分支。

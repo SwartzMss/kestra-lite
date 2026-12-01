@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -9,6 +10,8 @@ from pathlib import Path
 
 DATA = Path(os.environ.get("KESTRA_LITE_DATA", ".kestra-lite")).resolve()
 DB = DATA / "workbench.sqlite3"
+TASK_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workflows (
@@ -109,6 +112,65 @@ def initialize():
     with connection() as db:
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(SCHEMA)
+    _migrate_legacy_executions()
+
+
+def _migrate_legacy_executions():
+    """Convert queued/running executions created by the pre-DAG MVP."""
+    with connection(write=True) as db:
+        legacy = db.execute(
+            """SELECT e.* FROM executions e
+               WHERE e.status IN ('queued', 'running')
+               AND NOT EXISTS (
+                   SELECT 1 FROM task_runs t
+                   WHERE t.execution_id = e.id AND t.external_id = '__workflow__'
+               )"""
+        ).fetchall()
+        for execution in legacy:
+            root_id = db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, task_type, attempt, status, started_at)
+                   VALUES (?, '__workflow__', 'Workflow', 'workflow', 1, ?, ?)""",
+                (execution["id"], execution["status"], execution["started_at"]),
+            ).lastrowid
+            task = {
+                "id": "run",
+                "name": "执行 Skill",
+                "skill": execution["skill_name"],
+                "agent": execution["agent"],
+                "prompt": execution["prompt"],
+                "depends_on": [],
+            }
+            db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, parent_id, task_type, attempt,
+                    status, input_json, started_at)
+                   VALUES (?, 'workflow:run', ?, ?, 'workflow_task', 1, ?, ?, ?)""",
+                (
+                    execution["id"], task["name"], root_id, execution["status"],
+                    json.dumps(task, ensure_ascii=False), execution["started_at"],
+                ),
+            )
+            db.execute(
+                """UPDATE task_runs SET status = 'cancelled',
+                   error = 'Replaced by the Workflow Task model.',
+                   ended_at = CURRENT_TIMESTAMP
+                   WHERE execution_id = ? AND external_id = '__agent__'
+                   AND status IN ('queued', 'running')""",
+                (execution["id"],),
+            )
+            db.execute(
+                """UPDATE task_runs SET status = 'cancelled',
+                   error = 'Previous Agent process was migrated.',
+                   ended_at = CURRENT_TIMESTAMP
+                   WHERE execution_id = ? AND task_type = 'agent_step'
+                   AND status = 'running'""",
+                (execution["id"],),
+            )
+            _event(db, execution["id"], "execution.migrated", {
+                "from": "single_agent_task",
+                "to": "workflow_task",
+            }, root_id)
 
 
 def _hash_token(token):
@@ -124,42 +186,189 @@ def _event(db, execution_id, event_type, payload, task_run_id=None):
     ).lastrowid
 
 
+def validate_workflow_tasks(tasks):
+    if not isinstance(tasks, list) or not 1 <= len(tasks) <= 20:
+        raise ValueError("Workflow 必须包含 1 到 20 个 Task。")
+
+    normalized = []
+    ids = set()
+    for index, raw in enumerate(tasks):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
+        task_id = str(raw.get("id", "")).strip()
+        if not TASK_ID_PATTERN.fullmatch(task_id):
+            raise ValueError(f"Task #{index + 1} 的 id 格式无效。")
+        if task_id in ids:
+            raise ValueError(f"Task id 重复：{task_id}")
+        ids.add(task_id)
+
+        name = str(raw.get("name") or task_id).strip()
+        skill = str(raw.get("skill") or "").strip()
+        agent = str(raw.get("agent") or "trae").strip().lower()
+        prompt = str(raw.get("prompt") or "").strip()
+        if not name or len(name) > 120:
+            raise ValueError(f"Task '{task_id}' 的 name 长度必须为 1 到 120。")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", skill):
+            raise ValueError(f"Task '{task_id}' 的 skill 名称格式无效。")
+        if agent != "trae":
+            raise ValueError(f"当前仅支持 trae Agent，Task '{task_id}' 使用了 {agent}。")
+        if not prompt or len(prompt) > 20000:
+            raise ValueError(f"Task '{task_id}' 的 prompt 长度必须为 1 到 20000。")
+        depends_on = raw.get("depends_on", [])
+        if (
+            not isinstance(depends_on, list)
+            or any(not isinstance(item, str) for item in depends_on)
+            or len(depends_on) != len(set(depends_on))
+        ):
+            raise ValueError(f"Task '{task_id}' 的 depends_on 必须是无重复的字符串数组。")
+        if task_id in depends_on:
+            raise ValueError(f"Task '{task_id}' 不能依赖自身。")
+        normalized.append({
+            "id": task_id,
+            "name": name,
+            "skill": skill,
+            "agent": agent,
+            "prompt": prompt,
+            "depends_on": depends_on,
+        })
+
+    by_id = {task["id"]: task for task in normalized}
+    for task in normalized:
+        missing = [dependency for dependency in task["depends_on"] if dependency not in by_id]
+        if missing:
+            raise ValueError(
+                f"Task '{task['id']}' 依赖不存在的 Task：{', '.join(missing)}"
+            )
+
+    completed = set()
+    pending = set(by_id)
+    while pending:
+        ready = {
+            task_id for task_id in pending
+            if set(by_id[task_id]["depends_on"]).issubset(completed)
+        }
+        if not ready:
+            raise ValueError("Workflow 存在循环依赖，无法形成 DAG。")
+        completed.update(ready)
+        pending.difference_update(ready)
+    return normalized
+
+
+def create_workflow(name, tasks):
+    name = str(name).strip()
+    if not name or len(name) > 120:
+        raise ValueError("Workflow 名称长度必须为 1 到 120。")
+    tasks = validate_workflow_tasks(tasks)
+    slug = "workflow-" + secrets.token_hex(5)
+    definition = {
+        "type": "agent_dag",
+        "version": 1,
+        "tasks": tasks,
+    }
+    with connection(write=True) as db:
+        workflow_id = db.execute(
+            """INSERT INTO workflows (name, skill_name, agent, definition_json)
+               VALUES (?, ?, 'workflow', ?)""",
+            (name, slug, json.dumps(definition, ensure_ascii=False)),
+        ).lastrowid
+        return workflow_id
+
+
+def _insert_execution(db, workflow, workspace, prompt, tasks):
+    workflow_id = workflow["id"]
+    skill_name = workflow["name"]
+    agent = workflow["agent"]
+    execution_id = db.execute(
+        """INSERT INTO executions
+           (workflow_id, workflow_name, skill_name, agent, workspace, prompt, event_token_hash)
+           VALUES (?, ?, ?, ?, ?, ?, '')""",
+        (workflow_id, workflow["name"], skill_name, agent, workspace, prompt),
+    ).lastrowid
+    root_id = db.execute(
+        """INSERT INTO task_runs
+           (execution_id, external_id, name, task_type, status)
+           VALUES (?, '__workflow__', 'Workflow', 'workflow', 'queued')""",
+        (execution_id,),
+    ).lastrowid
+
+    for task in tasks:
+        task_status = "queued" if not task["depends_on"] else "blocked"
+        db.execute(
+            """INSERT INTO task_runs
+               (execution_id, external_id, name, parent_id, task_type, attempt,
+                status, input_json)
+               VALUES (?, ?, ?, ?, 'workflow_task', 1, ?, ?)""",
+            (
+                execution_id,
+                "workflow:" + task["id"],
+                task["name"],
+                root_id,
+                task_status,
+                json.dumps(task, ensure_ascii=False),
+            ),
+        )
+    _event(db, execution_id, "execution.created", {
+        "workflow": workflow["name"],
+        "workspace": workspace,
+        "task_count": len(tasks),
+    })
+    return execution_id
+
+
 def create_execution(skill_name, prompt, workspace, agent="trae"):
-    skill_name = skill_name.strip()
-    definition = {"type": "agent_skill", "skill": skill_name, "agent": agent}
+    skill_name = str(skill_name).strip()
+    prompt = str(prompt).strip()
+    if not skill_name or not prompt:
+        raise ValueError("Skill 名称和任务描述不能为空。")
+    if agent != "trae":
+        raise ValueError(f"当前仅支持 trae Agent，收到：{agent}")
+
+    task = {
+        "id": "run",
+        "name": "执行 Skill",
+        "skill": skill_name,
+        "agent": agent,
+        "prompt": prompt,
+        "depends_on": [],
+    }
     with connection(write=True) as db:
         workflow = db.execute(
-            "SELECT id FROM workflows WHERE skill_name = ? AND agent = ?",
+            "SELECT * FROM workflows WHERE skill_name = ? AND agent = ?",
             (skill_name, agent),
         ).fetchone()
         if workflow is None:
+            definition = {
+                "type": "agent_skill",
+                "version": 1,
+                "tasks": [task],
+            }
             workflow_id = db.execute(
                 """INSERT INTO workflows (name, skill_name, agent, definition_json)
                    VALUES (?, ?, ?, ?)""",
                 (skill_name, skill_name, agent, json.dumps(definition, ensure_ascii=False)),
             ).lastrowid
-        else:
-            workflow_id = workflow["id"]
-            db.execute(
-                "UPDATE workflows SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (workflow_id,),
-            )
-        execution_id = db.execute(
-            """INSERT INTO executions
-               (workflow_id, workflow_name, skill_name, agent, workspace, prompt, event_token_hash)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (workflow_id, skill_name, skill_name, agent, workspace, prompt, ""),
-        ).lastrowid
+            workflow = db.execute(
+                "SELECT * FROM workflows WHERE id = ?", (workflow_id,)
+            ).fetchone()
         db.execute(
-            """INSERT INTO task_runs
-               (execution_id, external_id, name, task_type, status)
-               VALUES (?, '__agent__', 'Agent session', 'agent', 'queued')""",
-            (execution_id,),
+            "UPDATE workflows SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (workflow["id"],),
         )
-        _event(db, execution_id, "execution.created", {
-            "skill": skill_name, "agent": agent, "workspace": workspace,
-        })
-        return execution_id
+        return _insert_execution(db, workflow, workspace, prompt, [task])
+
+
+def create_workflow_execution(workflow_id, workspace):
+    with connection(write=True) as db:
+        workflow = db.execute(
+            "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow'",
+            (workflow_id,),
+        ).fetchone()
+        if workflow is None:
+            raise Conflict("Workflow 不存在。")
+        definition = json.loads(workflow["definition_json"])
+        tasks = validate_workflow_tasks(definition.get("tasks"))
+        prompt = f"执行 Workflow：{workflow['name']}"
+        return _insert_execution(db, workflow, workspace, prompt, tasks)
 
 
 def claim():
@@ -169,14 +378,14 @@ def claim():
         ).fetchone()
         if execution is None:
             return None
-        task = db.execute(
+        root = db.execute(
             """SELECT * FROM task_runs
-               WHERE execution_id = ? AND external_id = '__agent__' AND status = 'queued'
+               WHERE execution_id = ? AND external_id = '__workflow__' AND status = 'queued'
                ORDER BY attempt DESC LIMIT 1""",
             (execution["id"],),
         ).fetchone()
-        if task is None:
-            raise Conflict(f"Execution {execution['id']} has no queued Agent task.")
+        if root is None:
+            raise Conflict(f"Execution {execution['id']} has no queued Workflow task.")
         token = secrets.token_urlsafe(32)
         db.execute(
             """UPDATE executions SET status = 'running', event_token_hash = ?,
@@ -186,15 +395,133 @@ def claim():
         db.execute(
             """UPDATE task_runs SET status = 'running', started_at = CURRENT_TIMESTAMP
                WHERE id = ?""",
-            (task["id"],),
+            (root["id"],),
         )
         current = db.execute(
             "SELECT * FROM executions WHERE id = ?", (execution["id"],)
         ).fetchone()
         result = dict(current)
         result["event_token"] = token
-        result["root_task_run_id"] = task["id"]
+        result["root_task_run_id"] = root["id"]
+        result["workflow_attempt"] = root["attempt"]
         return result
+
+
+def claim_next_task(execution_id):
+    with connection(write=True) as db:
+        execution = db.execute(
+            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if execution is None or execution["status"] != "running":
+            return None
+        root = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ?
+               AND external_id = '__workflow__' AND status = 'running'
+               ORDER BY attempt DESC LIMIT 1""",
+            (execution_id,),
+        ).fetchone()
+        if root is None:
+            raise Conflict("Workflow root Task Run is not running.")
+        rows = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ?
+               AND task_type = 'workflow_task' AND attempt = ? ORDER BY id""",
+            (execution_id, root["attempt"]),
+        ).fetchall()
+        by_external_id = {row["external_id"]: row for row in rows}
+
+        for row in rows:
+            if row["status"] != "blocked":
+                continue
+            definition = json.loads(row["input_json"])
+            dependencies = [
+                by_external_id.get("workflow:" + dependency)
+                for dependency in definition["depends_on"]
+            ]
+            if any(dependency is None for dependency in dependencies):
+                raise Conflict(f"Task '{definition['id']}' has a missing dependency.")
+            if any(dependency["status"] in {"failed", "cancelled"} for dependency in dependencies):
+                db.execute(
+                    """UPDATE task_runs SET status = 'cancelled',
+                       error = 'A dependency did not complete successfully.',
+                       ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                    (row["id"],),
+                )
+                _event(db, execution_id, "task.cancelled", {
+                    "task_id": definition["id"], "reason": "dependency_failed",
+                }, row["id"])
+            elif all(dependency["status"] == "succeeded" for dependency in dependencies):
+                db.execute(
+                    "UPDATE task_runs SET status = 'queued' WHERE id = ?",
+                    (row["id"],),
+                )
+
+        ready = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ?
+               AND task_type = 'workflow_task' AND attempt = ? AND status = 'queued'
+               ORDER BY id LIMIT 1""",
+            (execution_id, root["attempt"]),
+        ).fetchone()
+        if ready is None:
+            return None
+        db.execute(
+            """UPDATE task_runs SET status = 'running', started_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND status = 'queued'""",
+            (ready["id"],),
+        )
+        _event(db, execution_id, "task.started", {
+            "task_id": ready["external_id"].removeprefix("workflow:"),
+            "name": ready["name"],
+        }, ready["id"])
+        result = dict(ready)
+        definition = json.loads(ready["input_json"])
+        dependency_outputs = []
+        for dependency_id in definition["depends_on"]:
+            dependency = by_external_id["workflow:" + dependency_id]
+            dependency_output = json.loads(dependency["output_json"])
+            dependency_outputs.append({
+                "task_id": dependency_id,
+                "name": dependency["name"],
+                "text": dependency_output.get("text", ""),
+            })
+        definition["dependency_outputs"] = dependency_outputs
+        result["definition"] = definition
+        return result
+
+
+def complete_task_run(execution_id, task_run_id, output_text):
+    with connection(write=True) as db:
+        task = db.execute(
+            """SELECT status FROM task_runs
+               WHERE id = ? AND execution_id = ? AND task_type = 'workflow_task'""",
+            (task_run_id, execution_id),
+        ).fetchone()
+        if task is None or task["status"] != "running":
+            raise Conflict("Only a running Workflow Task can be completed.")
+        db.execute(
+            """UPDATE task_runs SET status = 'succeeded', output_json = ?,
+               ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+            (json.dumps({"text": output_text}, ensure_ascii=False), task_run_id),
+        )
+        db.execute(
+            """UPDATE task_runs SET status = 'cancelled',
+               error = 'Agent finished before reporting this step as complete.',
+               ended_at = CURRENT_TIMESTAMP
+               WHERE execution_id = ? AND parent_id = ? AND task_type = 'agent_step'
+               AND status = 'running'""",
+            (execution_id, task_run_id),
+        )
+        _event(db, execution_id, "task.succeeded", {
+            "task_run_id": task_run_id,
+        }, task_run_id)
+
+
+def get_running_task_run(execution_id, task_run_id):
+    with connection() as db:
+        return db.execute(
+            """SELECT * FROM task_runs WHERE id = ? AND execution_id = ?
+               AND task_type = 'workflow_task' AND status = 'running'""",
+            (task_run_id, execution_id),
+        ).fetchone()
 
 
 def authenticate_event(execution_id, token):
@@ -222,19 +549,49 @@ def record_agent_event(execution_id, event):
         ).fetchone()
         if execution is None or execution["status"] != "running":
             raise Conflict("Execution is no longer running.")
-        task_run_id = None
+
+        requested_task_id = event.get("task_run_id")
+        if requested_task_id is not None:
+            parent_task = db.execute(
+                """SELECT id FROM task_runs WHERE id = ? AND execution_id = ?
+                   AND task_type = 'workflow_task' AND status = 'running'""",
+                (requested_task_id, execution_id),
+            ).fetchone()
+            if parent_task is None:
+                raise Conflict("The referenced Workflow Task is not running.")
+            task_scope = str(requested_task_id)
+            parent_task_id = parent_task["id"]
+        else:
+            parent_task = db.execute(
+                """SELECT id FROM task_runs WHERE execution_id = ?
+                   AND external_id = '__workflow__' AND status = 'running'
+                   ORDER BY attempt DESC LIMIT 1""",
+                (execution_id,),
+            ).fetchone()
+            if parent_task is None:
+                raise Conflict("Workflow root Task Run is not running.")
+            task_scope = "legacy"
+            parent_task_id = parent_task["id"]
+
+        task_run_id = parent_task_id
         external_id = (event.get("step_id") or "").strip()
+        scoped_external_id = f"agent:{task_scope}:{external_id}" if task_scope != "legacy" else external_id
+
         if event_type == "step_started":
             if not external_id or len(external_id) > 120:
                 raise ValueError("step_id must contain 1 to 120 characters.")
             name = (event.get("name") or external_id).strip()[:160]
-            parent_id = None
+            parent_id = parent_task_id
             parent_external_id = (event.get("parent_step_id") or "").strip()
             if parent_external_id:
+                parent_key = (
+                    f"agent:{task_scope}:{parent_external_id}"
+                    if task_scope != "legacy" else parent_external_id
+                )
                 parent = db.execute(
                     """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
                        ORDER BY attempt DESC LIMIT 1""",
-                    (execution_id, parent_external_id),
+                    (execution_id, parent_key),
                 ).fetchone()
                 if parent is None:
                     raise Conflict(f"Parent step '{parent_external_id}' does not exist.")
@@ -242,7 +599,7 @@ def record_agent_event(execution_id, event):
             attempt = db.execute(
                 """SELECT COALESCE(MAX(attempt), 0) + 1 AS next_attempt FROM task_runs
                    WHERE execution_id = ? AND external_id = ?""",
-                (execution_id, external_id),
+                (execution_id, scoped_external_id),
             ).fetchone()["next_attempt"]
             task_run_id = db.execute(
                 """INSERT INTO task_runs
@@ -250,7 +607,7 @@ def record_agent_event(execution_id, event):
                     status, input_json, started_at)
                    VALUES (?, ?, ?, ?, 'agent_step', ?, 'running', ?, CURRENT_TIMESTAMP)""",
                 (
-                    execution_id, external_id, name, parent_id, attempt,
+                    execution_id, scoped_external_id, name, parent_id, attempt,
                     json.dumps(event.get("input", {}), ensure_ascii=False),
                 ),
             ).lastrowid
@@ -260,7 +617,7 @@ def record_agent_event(execution_id, event):
             task = db.execute(
                 """SELECT * FROM task_runs WHERE execution_id = ? AND external_id = ?
                    AND status = 'running' ORDER BY attempt DESC LIMIT 1""",
-                (execution_id, external_id),
+                (execution_id, scoped_external_id),
             ).fetchone()
             if task is None:
                 raise Conflict(f"Running step '{external_id}' was not found.")
@@ -283,9 +640,10 @@ def record_agent_event(execution_id, event):
                 task = db.execute(
                     """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
                        ORDER BY attempt DESC LIMIT 1""",
-                    (execution_id, external_id),
+                    (execution_id, scoped_external_id),
                 ).fetchone()
-                task_run_id = task["id"] if task else None
+                task_run_id = task["id"] if task else parent_task_id
+
         payload = dict(event)
         _event(db, execution_id, event_type, payload, task_run_id)
         return task_run_id
@@ -318,29 +676,86 @@ def add_artifact(execution_id, task_run_id, name, path, media_type, size):
 
 def complete_execution(execution_id, root_task_run_id, output_text):
     with connection(write=True) as db:
+        unfinished = db.execute(
+            """SELECT COUNT(*) AS count FROM task_runs
+               WHERE execution_id = ? AND task_type = 'workflow_task'
+               AND status != 'succeeded'
+               AND attempt = (SELECT attempt FROM task_runs WHERE id = ?)""",
+            (execution_id, root_task_run_id),
+        ).fetchone()["count"]
+        if unfinished:
+            raise Conflict("Workflow cannot complete while Task Runs are unfinished.")
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
-               ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               ended_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'""",
             (json.dumps({"text": output_text}, ensure_ascii=False), root_task_run_id),
         )
         db.execute(
-            """UPDATE task_runs SET status = 'cancelled',
-               error = 'Agent finished before reporting this step as complete.',
-               ended_at = CURRENT_TIMESTAMP
-               WHERE execution_id = ? AND status = 'running' AND id != ?""",
-            (execution_id, root_task_run_id),
-        )
-        db.execute(
             """UPDATE executions SET status = 'succeeded', output_text = ?,
-               ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
             (output_text, execution_id),
         )
         _event(db, execution_id, "execution.succeeded", {"task_run_id": root_task_run_id})
 
 
+def fail_task_run(execution_id, task_run_id, error):
+    error = str(error)[:4000]
+    with connection(write=True) as db:
+        task = db.execute(
+            """SELECT attempt FROM task_runs WHERE id = ? AND execution_id = ?
+               AND task_type = 'workflow_task' AND status = 'running'""",
+            (task_run_id, execution_id),
+        ).fetchone()
+        if task is None:
+            raise Conflict("Only a running Workflow Task can fail.")
+        db.execute(
+            """UPDATE task_runs SET status = 'failed', error = ?,
+               ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+            (error, task_run_id),
+        )
+        db.execute(
+            """UPDATE task_runs SET status = 'failed', error = ?,
+               ended_at = CURRENT_TIMESTAMP
+               WHERE execution_id = ? AND parent_id = ? AND task_type = 'agent_step'
+               AND status = 'running'""",
+            (error, execution_id, task_run_id),
+        )
+        db.execute(
+            """UPDATE task_runs SET status = 'cancelled',
+               error = 'A previous Workflow Task failed.',
+               ended_at = CURRENT_TIMESTAMP
+               WHERE execution_id = ? AND attempt = ? AND task_type = 'workflow_task'
+               AND status IN ('queued', 'blocked')""",
+            (execution_id, task["attempt"]),
+        )
+        root = db.execute(
+            """SELECT id FROM task_runs WHERE execution_id = ?
+               AND external_id = '__workflow__' AND attempt = ? AND status = 'running'""",
+            (execution_id, task["attempt"]),
+        ).fetchone()
+        if root:
+            db.execute(
+                """UPDATE task_runs SET status = 'failed', error = ?,
+                   ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                (error, root["id"]),
+            )
+        db.execute(
+            """UPDATE executions SET status = 'failed', error = ?,
+               event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+            (error, execution_id),
+        )
+        _event(db, execution_id, "execution.failed", {"error": error}, task_run_id)
+
+
 def fail_execution(execution_id, root_task_run_id, error):
     error = str(error)[:4000]
     with connection(write=True) as db:
+        root = db.execute(
+            "SELECT attempt FROM task_runs WHERE id = ? AND execution_id = ?",
+            (root_task_run_id, execution_id),
+        ).fetchone()
+        if root is None:
+            raise Conflict("Workflow root Task Run does not exist.")
         db.execute(
             """UPDATE task_runs SET status = 'failed', error = ?,
                ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
@@ -348,14 +763,15 @@ def fail_execution(execution_id, root_task_run_id, error):
         )
         db.execute(
             """UPDATE task_runs SET status = 'cancelled',
-               error = 'Agent process ended before this step completed.',
+               error = 'Workflow ended before this Task completed.',
                ended_at = CURRENT_TIMESTAMP
-               WHERE execution_id = ? AND status = 'running' AND id != ?""",
-            (execution_id, root_task_run_id),
+               WHERE execution_id = ? AND attempt = ? AND id != ?
+               AND status IN ('queued', 'blocked', 'running')""",
+            (execution_id, root["attempt"], root_task_run_id),
         )
         db.execute(
             """UPDATE executions SET status = 'failed', error = ?,
-               ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+               event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
             (error, execution_id),
         )
         _event(db, execution_id, "execution.failed", {"error": error}, root_task_run_id)
@@ -367,52 +783,93 @@ def recover_worker():
             "SELECT id FROM executions WHERE status = 'running'"
         ).fetchall()
         for execution in running:
-            db.execute(
-                """UPDATE task_runs SET status = 'failed',
-                   error = 'Worker stopped during this attempt. Retry the execution.',
-                   ended_at = CURRENT_TIMESTAMP
-                   WHERE execution_id = ? AND external_id = '__agent__' AND status = 'running'""",
+            roots = db.execute(
+                """SELECT id, attempt FROM task_runs WHERE execution_id = ?
+                   AND external_id = '__workflow__' AND status = 'running'""",
                 (execution["id"],),
-            )
-            db.execute(
-                """UPDATE task_runs SET status = 'cancelled',
-                   error = 'Worker stopped before this step completed.',
-                   ended_at = CURRENT_TIMESTAMP
-                   WHERE execution_id = ? AND status = 'running'""",
-                (execution["id"],),
-            )
+            ).fetchall()
+            for root in roots:
+                db.execute(
+                    """UPDATE task_runs SET status = 'failed',
+                       error = 'Worker stopped during this attempt. Retry the execution.',
+                       ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                    (root["id"],),
+                )
+                db.execute(
+                    """UPDATE task_runs SET status = 'failed',
+                       error = 'Worker stopped during this Task Run.',
+                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       AND attempt = ? AND task_type = 'workflow_task' AND status = 'running'""",
+                    (execution["id"], root["attempt"]),
+                )
+                db.execute(
+                    """UPDATE task_runs SET status = 'cancelled',
+                       error = 'Worker stopped before this Task Run started.',
+                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       AND attempt = ? AND task_type = 'workflow_task'
+                       AND status IN ('queued', 'blocked')""",
+                    (execution["id"], root["attempt"]),
+                )
             db.execute(
                 """UPDATE executions SET status = 'failed',
                    error = 'Worker stopped during this execution.',
-                   ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                   event_token_hash = '', ended_at = CURRENT_TIMESTAMP WHERE id = ?""",
                 (execution["id"],),
             )
+            _event(db, execution["id"], "execution.failed", {
+                "error": "Worker stopped during this execution.",
+            })
 
 
 def retry_execution(execution_id):
     with connection(write=True) as db:
         execution = db.execute(
-            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+            "SELECT * FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
         if execution is None or execution["status"] != "failed":
             raise Conflict("Only failed executions can be retried.")
-        latest = db.execute(
-            """SELECT COALESCE(MAX(attempt), 0) AS attempt FROM task_runs
-               WHERE execution_id = ? AND external_id = '__agent__'""",
+        latest_root = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ?
+               AND external_id = '__workflow__' ORDER BY attempt DESC LIMIT 1""",
             (execution_id,),
-        ).fetchone()["attempt"]
-        db.execute(
+        ).fetchone()
+        if latest_root is None:
+            raise Conflict("Workflow root Task Run does not exist.")
+        attempt = latest_root["attempt"] + 1
+        root_id = db.execute(
             """INSERT INTO task_runs
                (execution_id, external_id, name, task_type, attempt, status)
-               VALUES (?, '__agent__', 'Agent session', 'agent', ?, 'queued')""",
-            (execution_id, latest + 1),
-        )
+               VALUES (?, '__workflow__', 'Workflow', 'workflow', ?, 'queued')""",
+            (execution_id, attempt),
+        ).lastrowid
+        previous_tasks = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ?
+               AND task_type = 'workflow_task' AND attempt = ? ORDER BY id""",
+            (execution_id, latest_root["attempt"]),
+        ).fetchall()
+        for previous in previous_tasks:
+            definition = json.loads(previous["input_json"])
+            db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, parent_id, task_type, attempt,
+                    status, input_json)
+                   VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?)""",
+                (
+                    execution_id,
+                    previous["external_id"],
+                    previous["name"],
+                    root_id,
+                    attempt,
+                    "queued" if not definition["depends_on"] else "blocked",
+                    previous["input_json"],
+                ),
+            )
         db.execute(
             """UPDATE executions SET status = 'queued', error = '', ended_at = NULL,
                event_token_hash = '' WHERE id = ?""",
             (execution_id,),
         )
-        _event(db, execution_id, "execution.retried", {"attempt": latest + 1})
+        _event(db, execution_id, "execution.retried", {"attempt": attempt})
 
 
 def list_executions(query="", status=""):
@@ -430,12 +887,22 @@ def list_executions(query="", status=""):
 
 def list_workflows():
     with connection() as db:
-        return db.execute(
+        rows = db.execute(
             """SELECT w.*, COUNT(e.id) AS execution_count,
                MAX(e.created_at) AS last_execution_at
                FROM workflows w LEFT JOIN executions e ON e.workflow_id = w.id
                GROUP BY w.id ORDER BY last_execution_at DESC, w.name"""
         ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            definition = json.loads(item["definition_json"])
+            item["task_count"] = len(definition.get("tasks", [])) or 1
+        except (TypeError, ValueError):
+            item["task_count"] = 1
+        result.append(item)
+    return result
 
 
 def get_execution(execution_id):

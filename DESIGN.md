@@ -4,52 +4,67 @@
 
 Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 Wiki 生成器、Git 工作流工具或 TRAE CLI 的日志外壳。
 
-它借鉴 Kestra 的核心抽象：Workflow、Execution、Task Run、Worker、Outputs。核心职责是启动和管理执行、持久化状态变化、推进可控的任务生命周期，并把实际执行过程呈现在 Web 工作台。
+核心职责是定义可复用 Workflow、创建 Execution、依据依赖关系调度 Task、管理执行状态，并将 Task Runs、Events 和 Artifacts 呈现在 Web 工作台。
 
 ## 核心模型
 
 | 模型 | 职责 |
 | --- | --- |
-| Workflow | 可复用的 Skill + Agent 运行定义。当前由首次执行时自动登记，不要求用户编写 YAML / DSL。 |
-| Execution | 一次运行实例，固定 Skill、Agent、输入任务和工作目录。 |
-| Task Run | 一个 Agent 主任务，或 Agent 通过事件协议报告的动态步骤。 |
+| Workflow | 可复用的 Task 定义集合，包含 Task 元数据和依赖关系。 |
+| Execution | 一次 Workflow 运行实例，固定 Workflow 版本、工作目录和执行状态。 |
+| Task Run | Workflow 中一个 Task 的实际运行实例；Agent 阶段作为其子 Task Run。 |
 | Event | Execution / Task Run 的状态变化、日志、Agent 原始输出和产物事件。 |
-| Artifact | 最终响应及 Agent 登记的工作目录文件。 |
+| Artifact | Task 输出文件及 Workflow 最终输出。 |
 
-Workflow 当前采用最小定义：
+### Workflow Task Definition
+
+当前使用最小 JSON 结构，不引入 YAML DSL 或可视化 DAG 编辑器：
 
 ~~~json
-{
-  "type": "agent_skill",
-  "skill": "code-review",
-  "agent": "trae"
-}
+[
+  {
+    "id": "map-module",
+    "name": "梳理模块主线",
+    "skill": "module-map",
+    "agent": "trae",
+    "prompt": "梳理模块入口、核心流程和关键接口。",
+    "depends_on": []
+  },
+  {
+    "id": "write-doc",
+    "name": "生成模块文档",
+    "skill": "module-doc",
+    "agent": "trae",
+    "prompt": "根据上游结果生成模块文档。",
+    "depends_on": ["map-module"]
+  }
+]
 ~~~
 
-这不是通用 DAG DSL。它只描述当前 MVP 的执行入口，避免过早引入复杂流程配置。
+当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。Workflow 创建后当前不提供编辑入口，避免修改已被 Execution 引用的定义。
 
 ## 执行架构
 
 ~~~text
 Web UI
-  │ create Execution
+  │ create Workflow / Execution
   ▼
 SQLite Repository
   │ queued Execution
   ▼
 Workflow Worker
   │
-  ▼
-Agent Adapter
-  │
-  ├── TRAE CLI exec --json
-  │      └── raw JSONL -> Execution Events
-  │
-  └── Skill progress helper
-         ├── step_started
-         ├── step_completed / step_failed
-         ├── log / message
-         └── artifact
+  ├── claim ready Task
+  ├── resolve dependency outputs
+  └── Agent Adapter
+         │
+         └── TRAE CLI exec --json
+                ├── raw JSONL -> Task Events
+                └── Skill progress helper
+                       ├── step_started
+                       ├── step_completed / step_failed
+                       ├── log / message
+                       └── artifact
   │
   ▼
 SQLite Repository
@@ -60,55 +75,75 @@ Web UI: Workflow / Execution / Task Runs / Events / Artifacts
 
 ### 控制面与执行面
 
-- Web/API：接收执行请求、展示执行状态、接收经过 token 校验的 Agent 事件。
-- Workflow Engine / Store：维护状态、领取队列、管理重试和 Task Run 关系。
-- Worker：负责启动 Agent 进程，不决定 Skill 内部的业务内容。
+- Web/API：接收 Workflow / Execution 请求、展示状态、接收经过 token 校验的 Agent 事件。
+- Store / Scheduler：维护 Workflow 定义、Task Run 状态、依赖就绪判断和 Execution 生命周期。
+- Worker：领取 Execution，按依赖关系逐个执行就绪 Task。
 - Agent Adapter：隔离 CLI 的启动参数、工作目录和输出流差异。
-- Agent / Skill：完成实际工作；通过事件 helper 报告真实阶段。
+- Agent / Skill：完成实际 Task；通过事件 helper 报告真实阶段。
 
-当前只有一个本地 Worker 和 TRAE Adapter。未来增加 Codex / Claude 时，只新增 Adapter，不改 Execution 数据模型和 UI。
+当前只有一个本地 Worker。即使 DAG 中存在多个互不依赖的 Task，也按定义顺序串行执行；依赖关系控制可执行性，不代表并行能力。
 
-## 动态步骤的边界
+## Task 调度
 
-Skill 的内部步骤可能由 Agent 自主规划，不一定能在启动前静态枚举。因此分为两层：
+Task Run 状态：
 
-1. Agent 主任务：由 Kestra Lite 创建、调度和管理，保证每次 Execution 都有明确的 Task Run。
-2. Skill 阶段：由 Agent 在执行时通过 step-start、step-complete、step-fail 上报，形成动态 Task Runs，可建立父子关系。
+- queued：依赖已满足，等待 Worker 执行。
+- blocked：仍有未完成的上游依赖。
+- running：Worker 正在调用 Agent。
+- succeeded：Task 成功完成。
+- failed：Task 执行失败。
+- cancelled：因上游失败或 Execution 中断而未执行 / 被终止。
 
-TRAE CLI 的 --json 输出按原始行保存为 Agent stream，不对未公开的 JSON 字段作假设。进度上报协议是平台自己的稳定契约。未上报的步骤不会由平台猜测或伪造。
+调度规则：
 
-## 状态与重试
+1. 无依赖 Task 在 Execution 创建时进入 queued。
+2. 有依赖 Task 初始为 blocked。
+3. Worker 领取一个 queued Task 并启动 Agent Adapter。
+4. Task 成功后，Scheduler 检查依赖它的 Task；当所有直接依赖均 succeeded 时，将其从 blocked 转为 queued。
+5. 上游 Task 失败时，当前 Execution 失败，其余 queued / blocked Task 标记为 cancelled；当前版本采用 fail-fast。
+6. 所有 Task succeeded 后，Workflow 根 Task Run 和 Execution 才能进入 succeeded。
+
+上游 Task 的最终文本输出会作为上下文传给直接依赖的下游 Task。当前不提供任意变量表达式、文件映射或复杂数据类型传递。
+
+## Agent 阶段事件
+
+Workflow Task 是引擎控制的调度单元；Agent 阶段是 Task 执行期间动态产生的子 Task Runs。
+
+每次 Agent 调用都会获得当前 Task Run ID。事件 API 校验 Execution token 和 Task Run 归属 / 运行状态，避免一个 Task 的事件被错误挂到其他 Task。
+
+TRAE CLI 的 --json 输出按原始行保存为 Agent stream，不对未公开的 CLI JSON 字段作假设。进度上报协议是平台自己的稳定契约。
+
+## 状态、重试与恢复
 
 Execution 状态：queued、running、succeeded、failed。
 
-Task Run 状态：queued、running、succeeded、failed、cancelled。
+Task Run 状态：queued、blocked、running、succeeded、failed、cancelled。
 
-当前重试粒度是整次 Agent Execution：保留之前的尝试记录，创建新的 Agent 主 Task Run。后续当存在由引擎控制的多个独立 Task 时，再增加单 Task 重试和依赖恢复。
+当前重试粒度仍是整次 Execution：保留之前的尝试记录，重新创建 Workflow 根 Task 和全部 Workflow Task Runs。失败 Task 及其依赖链会在新 attempt 中重新执行。
 
-Worker 启动时会把上次异常退出留下的 running Execution 标记为 failed，用户可以从 UI 重试。
+Worker 启动时会将上次异常退出留下的 running Execution 标记为 failed。旧版单 Agent Execution 会在初始化时迁移为单 Task Workflow，历史终态记录保留。
 
 ## 安全与数据边界
 
 - 每次 Execution 使用独立随机 event token；数据库只保存 token hash。
 - Agent event API 只接受当前运行中的 Execution 的有效 token。
-- Artifact 只允许从本次 Execution 的工作目录内复制，拒绝越界路径。
+- Agent event 必须关联当前正在运行的 Workflow Task。
+- Artifact 只允许从本次 Execution 的工作目录内复制，拒绝越界路径，单文件限制 50 MiB。
 - TRAE CLI 的审批和沙箱策略沿用 CLI 配置，不由平台静默放宽。
 - SQLite 保存业务状态和事件；Artifact 文件存放在本地数据目录。
 
 ## 当前不做
 
-- 固定 Git 仓库或 Wiki 数据源。
-- 面向某个具体业务的固定步骤。
-- YAML 工作流 DSL 和可视化 DAG 编辑器。
-- 多 Worker / 分布式队列。
-- 自动计划 / 定时触发。
-- 多 Agent 并行和子流程。
+- 并行 Task 调度和多 Worker。
+- 条件分支、循环、动态 Task 生成和子 Workflow。
+- YAML DSL、拖拽式 DAG 编辑器。
+- 单 Task 重试、暂停 / 恢复、取消和定时触发。
+- Codex CLI / Claude Code 等其他 Agent Adapter。
 - 复杂权限、用户体系和多租户。
 
 ## 后续演进顺序
 
-1. 稳定通用 Workflow / Execution / Task Run / Event / Artifact 模型。
-2. 补充执行取消、超时、暂停 / 恢复和任务级重试。
-3. 验证 Skill 进度上报协议在真实 TRAE CLI 场景中的可靠性。
-4. 增加 Codex CLI / Claude Code Adapter。
-5. 当出现多个真实工作流需要引擎控制顺序时，再引入最小声明式 DAG。
+1. 稳定 Workflow / Execution / Task Run / Event / Artifact 模型和依赖调度。
+2. 补充任务级重试、执行取消、超时和恢复。
+3. 增加 Codex CLI / Claude Code Adapter。
+4. 在真实使用场景需要时再加入并行调度和条件分支。

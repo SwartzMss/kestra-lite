@@ -22,12 +22,13 @@ UI_DIR = Path(__file__).resolve().parents[1] / "ui"
 CSRF = secrets.token_urlsafe(32)
 STATUS = {
     "queued": "排队中",
+    "blocked": "等待依赖",
     "running": "运行中",
     "succeeded": "成功",
     "failed": "失败",
     "cancelled": "已取消",
 }
-RUN_STATES = tuple(STATUS)
+RUN_STATES = ("queued", "running", "succeeded", "failed", "cancelled")
 TABS = {
     "overview": "概览",
     "steps": "步骤",
@@ -38,6 +39,7 @@ TABS = {
 
 class AgentEvent(BaseModel):
     event: str = Field(min_length=1, max_length=40)
+    task_run_id: int | None = Field(default=None, gt=0)
     step_id: str | None = Field(default=None, max_length=120)
     name: str | None = Field(default=None, max_length=160)
     parent_step_id: str | None = Field(default=None, max_length=120)
@@ -69,6 +71,16 @@ def protect(token):
 
 def redirect_execution(execution_id):
     return RedirectResponse(f"/executions/{execution_id}", status_code=303)
+
+
+def _resolve_workspace(workspace):
+    try:
+        working_dir = Path(workspace).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise HTTPException(422, "工作目录不存在或无法访问。") from error
+    if not working_dir.is_dir():
+        raise HTTPException(422, "工作目录必须是一个已存在的目录。")
+    return str(working_dir)
 
 
 def _event_rows(rows):
@@ -104,8 +116,45 @@ def workflows(request: Request):
     return templates.TemplateResponse(
         request=request,
         name="workflows.html",
-        context={"workflows": store.list_workflows()},
+        context={
+            "workflows": store.list_workflows(),
+            "workspace_default": str(Path.cwd()),
+        },
     )
+
+
+@app.post("/workflows")
+def create_workflow(
+    token: str = Form(max_length=128),
+    name: str = Form(max_length=120),
+    tasks_json: str = Form(max_length=30000),
+):
+    protect(token)
+    try:
+        tasks = json.loads(tasks_json)
+        store.create_workflow(name, tasks)
+    except json.JSONDecodeError as error:
+        raise HTTPException(422, f"Task JSON 格式错误：{error.msg}") from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return RedirectResponse("/workflows", status_code=303)
+
+
+@app.post("/workflows/{workflow_id}/executions")
+def create_workflow_execution(
+    workflow_id: int,
+    token: str = Form(max_length=128),
+    workspace: str = Form(max_length=2000),
+):
+    protect(token)
+    working_dir = _resolve_workspace(workspace)
+    try:
+        execution_id = store.create_workflow_execution(workflow_id, working_dir)
+    except store.Conflict as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return redirect_execution(execution_id)
 
 
 @app.post("/executions")
@@ -122,13 +171,11 @@ def create_execution(
         raise HTTPException(422, "Skill 名称只允许字母、数字、点、下划线和连字符。")
     if not prompt:
         raise HTTPException(422, "请填写本次执行任务。")
+    working_dir = _resolve_workspace(workspace)
     try:
-        working_dir = Path(workspace).expanduser().resolve(strict=True)
-    except (OSError, RuntimeError) as error:
-        raise HTTPException(422, "工作目录不存在或无法访问。") from error
-    if not working_dir.is_dir():
-        raise HTTPException(422, "工作目录必须是一个已存在的目录。")
-    execution_id = store.create_execution(skill_name, prompt, str(working_dir), "trae")
+        execution_id = store.create_execution(skill_name, prompt, working_dir, "trae")
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     return redirect_execution(execution_id)
 
 
@@ -186,6 +233,10 @@ def receive_agent_event(
             execution = store.get_execution(execution_id)
             if execution is None:
                 raise HTTPException(404, "找不到这次 Execution。")
+            if event.task_run_id is None or store.get_running_task_run(
+                execution_id, event.task_run_id
+            ) is None:
+                raise HTTPException(409, "Artifact 必须关联当前运行中的 Workflow Task。")
             source = Path(event.path or "").expanduser()
             if not source.is_absolute():
                 source = Path(execution["workspace"]) / source
@@ -205,7 +256,12 @@ def receive_agent_event(
             shutil.copy2(source, destination)
             media_type = mimetypes.guess_type(display_name)[0] or "application/octet-stream"
             artifact_id = store.add_artifact(
-                execution_id, None, display_name, destination, media_type, destination.stat().st_size
+                execution_id,
+                event.task_run_id,
+                display_name,
+                destination,
+                media_type,
+                destination.stat().st_size,
             )
             return {"accepted": True, "artifact_id": artifact_id}
         if event.event not in {"step_started", "step_completed", "step_failed", "log", "message"}:
