@@ -48,10 +48,10 @@ class RealExecutionOnlyTests(unittest.TestCase):
                 "INSERT INTO runs (mode, topic, ref, flow_version) VALUES ('demo', 'Fake order lookup', 'HEAD', ?)",
                 (store.FLOW_VERSION,),
             ).lastrowid
-            db.execute(
+            step_id = db.execute(
                 "INSERT INTO steps (run_id, kind, draft_version, status) VALUES (?, 'generate', 1, 'succeeded')",
                 (run_id,),
-            )
+            ).lastrowid
             db.execute(
                 "INSERT INTO drafts (run_id, version, body) VALUES (?, 1, 'fake draft')",
                 (run_id,),
@@ -61,8 +61,14 @@ class RealExecutionOnlyTests(unittest.TestCase):
                 (run_id,),
             )
 
+        log_dir = self.data_dir / "logs"
+        log_dir.mkdir()
+        log_file = log_dir / f"{step_id}.log"
+        log_file.write_text("synthetic demo log", encoding="utf-8")
+
         store.initialize()
 
+        self.assertFalse(log_file.exists())
         with store.connection() as db:
             counts = {
                 table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]

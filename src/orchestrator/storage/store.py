@@ -87,7 +87,12 @@ def initialize():
     with connection() as db:
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(SCHEMA)
-        # Remove synthetic runs created by the retired Demo mode, including dependent records.
+        # Remove synthetic runs created by the retired Demo mode, including logs and dependent records.
+        demo_steps = db.execute(
+            "SELECT id FROM steps WHERE run_id IN (SELECT id FROM runs WHERE mode = 'demo')"
+        ).fetchall()
+        for step in demo_steps:
+            (DATA / "logs" / f"{step['id']}.log").unlink(missing_ok=True)
         db.execute("DELETE FROM reviews WHERE run_id IN (SELECT id FROM runs WHERE mode = 'demo')")
         db.execute("DELETE FROM drafts WHERE run_id IN (SELECT id FROM runs WHERE mode = 'demo')")
         db.execute("DELETE FROM steps WHERE run_id IN (SELECT id FROM runs WHERE mode = 'demo')")
