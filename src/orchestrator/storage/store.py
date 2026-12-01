@@ -438,38 +438,71 @@ def create_workflow_execution(workflow_id, workspace):
 
 def claim():
     with connection(write=True) as db:
-        execution = db.execute(
-            "SELECT * FROM executions WHERE status = 'queued' ORDER BY id LIMIT 1"
-        ).fetchone()
-        if execution is None:
-            return None
-        root = db.execute(
-            """SELECT * FROM task_runs
-               WHERE execution_id = ? AND external_id = '__workflow__' AND status = 'queued'
-               ORDER BY attempt DESC LIMIT 1""",
-            (execution["id"],),
-        ).fetchone()
-        if root is None:
-            raise Conflict(f"Execution {execution['id']} has no queued Workflow task.")
-        token = secrets.token_urlsafe(32)
-        db.execute(
-            """UPDATE executions SET status = 'running', event_token_hash = ?,
-               started_at = COALESCE(started_at, CURRENT_TIMESTAMP), error = '' WHERE id = ?""",
-            (_hash_token(token), execution["id"]),
-        )
-        db.execute(
-            """UPDATE task_runs SET status = 'running', started_at = CURRENT_TIMESTAMP
-               WHERE id = ?""",
-            (root["id"],),
-        )
-        current = db.execute(
-            "SELECT * FROM executions WHERE id = ?", (execution["id"],)
-        ).fetchone()
-        result = dict(current)
-        result["event_token"] = token
-        result["root_task_run_id"] = root["id"]
-        result["workflow_attempt"] = root["attempt"]
-        return result
+        while True:
+            execution = db.execute(
+                "SELECT * FROM executions WHERE status = 'queued' ORDER BY id LIMIT 1"
+            ).fetchone()
+            if execution is None:
+                return None
+
+            root = db.execute(
+                """SELECT * FROM task_runs
+                   WHERE execution_id = ? AND external_id = '__workflow__' AND status = 'queued'
+                   ORDER BY attempt DESC LIMIT 1""",
+                (execution["id"],),
+            ).fetchone()
+            if root is None:
+                # Quarantine malformed queue records instead of letting one poison the Worker loop.
+                error = "Queued Execution has no queued Workflow root Task Run."
+                db.execute(
+                    """UPDATE executions SET status = 'failed', error = ?,
+                       ended_at = CURRENT_TIMESTAMP, event_token_hash = ''
+                       WHERE id = ? AND status = 'queued'""",
+                    (error, execution["id"]),
+                )
+                db.execute(
+                    """UPDATE task_runs SET status = 'failed', error = ?,
+                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       AND status IN ('queued', 'blocked')""",
+                    (error, execution["id"]),
+                )
+                _event(db, execution["id"], "execution.failed", {"error": error})
+                continue
+
+            token = secrets.token_urlsafe(32)
+            claimed = db.execute(
+                """UPDATE executions SET status = 'running', event_token_hash = ?,
+                   started_at = COALESCE(started_at, CURRENT_TIMESTAMP), error = ''
+                   WHERE id = ? AND status = 'queued'""",
+                (_hash_token(token), execution["id"]),
+            )
+            if claimed.rowcount != 1:
+                # BEGIN IMMEDIATE serializes writers; keep the predicate as a state invariant.
+                continue
+
+            root_claimed = db.execute(
+                """UPDATE task_runs SET status = 'running', started_at = CURRENT_TIMESTAMP
+                   WHERE id = ? AND status = 'queued'""",
+                (root["id"],),
+            )
+            if root_claimed.rowcount != 1:
+                error = "Queued Workflow root Task Run could not be claimed."
+                db.execute(
+                    """UPDATE executions SET status = 'failed', error = ?,
+                       ended_at = CURRENT_TIMESTAMP, event_token_hash = '' WHERE id = ?""",
+                    (error, execution["id"]),
+                )
+                _event(db, execution["id"], "execution.failed", {"error": error})
+                continue
+
+            current = db.execute(
+                "SELECT * FROM executions WHERE id = ?", (execution["id"],)
+            ).fetchone()
+            result = dict(current)
+            result["event_token"] = token
+            result["root_task_run_id"] = root["id"]
+            result["workflow_attempt"] = root["attempt"]
+            return result
 
 
 def claim_next_task(execution_id):

@@ -1,6 +1,8 @@
 import json
 import os
+import sqlite3
 import time
+import traceback
 from contextlib import contextmanager
 
 from orchestrator.adapters.agents import get_agent_adapter
@@ -149,7 +151,23 @@ def main():
         store.recover_worker()
         print(f"Kestra Lite Worker ready: {store.DB}", flush=True)
         while True:
-            execution = store.claim()
+            try:
+                execution = store.claim()
+            except sqlite3.OperationalError as error:
+                print(
+                    f"Worker could not claim an Execution (database operation): {error}",
+                    flush=True,
+                )
+                time.sleep(1)
+                continue
+            except Exception as error:
+                print(
+                    f"Worker could not claim an Execution: {type(error).__name__}: {error}",
+                    flush=True,
+                )
+                traceback.print_exc()
+                time.sleep(1)
+                continue
             if execution is None:
                 time.sleep(0.5)
                 continue

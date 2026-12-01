@@ -3,7 +3,9 @@ import json
 import io
 import os
 import signal
+import sqlite3
 import tempfile
+from contextlib import nullcontext
 import threading
 import time
 import unittest
@@ -13,7 +15,7 @@ from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.storage import store
-from orchestrator.worker import execute
+from orchestrator.worker import execute, main as worker_main
 
 
 class WorkbenchStoreTests(unittest.TestCase):
@@ -558,8 +560,12 @@ class WorkbenchStoreTests(unittest.TestCase):
 
         command = observed["command"]
         self.assertEqual(
-            command[:4],
-            ["/usr/bin/traecli", "exec", "--json", "--skip-git-repo-check"],
+            command[:8],
+            [
+                "/usr/bin/traecli", "--sandbox", "read-only",
+                "--ask-for-approval", "never", "exec", "--json",
+                "--skip-git-repo-check",
+            ],
         )
         self.assertIn("--output-last-message", command)
         self.assertEqual(command[-1], "-")
@@ -812,6 +818,51 @@ class WorkbenchStoreTests(unittest.TestCase):
                             "timeout_seconds": invalid,
                         },
                     ])
+
+    def test_claim_quarantines_queued_execution_without_queued_root_and_continues(self):
+        broken_id = store.create_execution(
+            "broken-skill", "This queue record is malformed.", str(self.data_dir), "trae"
+        )
+        with store.connection(write=True) as db:
+            db.execute(
+                """UPDATE task_runs SET status = 'failed'
+                   WHERE execution_id = ? AND external_id = '__workflow__'""",
+                (broken_id,),
+            )
+
+        valid_id = store.create_execution(
+            "valid-skill", "This execution should still be claimed.", str(self.data_dir), "trae"
+        )
+        claimed = store.claim()
+
+        self.assertEqual(claimed["id"], valid_id)
+        broken = store.get_execution(broken_id)
+        self.assertEqual(broken["status"], "failed")
+        self.assertIn("no queued Workflow root", broken["error"])
+        self.assertTrue(any(
+            event["event_type"] == "execution.failed"
+            for event in store.get_events(broken_id)
+        ))
+
+    def test_worker_main_retries_after_transient_claim_database_error(self):
+        with (
+            patch("orchestrator.worker.store.initialize"),
+            patch("orchestrator.worker.single_worker", return_value=nullcontext()),
+            patch("orchestrator.worker.store.recover_worker"),
+            patch(
+                "orchestrator.worker.store.claim",
+                side_effect=[sqlite3.OperationalError("database is locked"), None],
+            ) as claim,
+            patch(
+                "orchestrator.worker.time.sleep",
+                side_effect=[None, KeyboardInterrupt],
+            ) as sleep,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                worker_main()
+
+        self.assertEqual(claim.call_count, 2)
+        self.assertEqual(sleep.call_args_list[0].args, (1,))
 
     def test_queued_execution_can_be_cancelled_without_worker(self):
         execution_id = store.create_execution(
