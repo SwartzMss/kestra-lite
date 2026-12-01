@@ -223,17 +223,31 @@ def validate_workflow_tasks(tasks):
     for index, raw in enumerate(tasks):
         if not isinstance(raw, dict):
             raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
-        task_id = str(raw.get("id", "")).strip()
+        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on"}
+        if unknown_fields:
+            raise ValueError(
+                f"Task #{index + 1} 包含不支持的字段：{', '.join(sorted(unknown_fields))}"
+            )
+        raw_id = raw.get("id")
+        if not isinstance(raw_id, str):
+            raise ValueError(f"Task #{index + 1} 的 id 必须是字符串。")
+        task_id = raw_id.strip()
         if not TASK_ID_PATTERN.fullmatch(task_id):
             raise ValueError(f"Task #{index + 1} 的 id 格式无效。")
         if task_id in ids:
             raise ValueError(f"Task id 重复：{task_id}")
         ids.add(task_id)
 
-        name = str(raw.get("name") or task_id).strip()
-        skill = str(raw.get("skill") or "").strip()
-        agent = str(raw.get("agent") or "trae").strip().lower()
-        prompt = str(raw.get("prompt") or "").strip()
+        raw_name = raw.get("name") or task_id
+        raw_skill = raw.get("skill")
+        raw_agent = raw.get("agent", "trae")
+        raw_prompt = raw.get("prompt")
+        if not all(isinstance(value, str) for value in (raw_name, raw_skill, raw_agent, raw_prompt)):
+            raise ValueError(f"Task '{task_id}' 的 name、skill、agent 和 prompt 必须是字符串。")
+        name = raw_name.strip()
+        skill = raw_skill.strip()
+        agent = raw_agent.strip().lower()
+        prompt = raw_prompt.strip()
         if not name or len(name) > 120:
             raise ValueError(f"Task '{task_id}' 的 name 长度必须为 1 到 120。")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", skill):

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.storage import store
 from orchestrator.worker import execute
@@ -167,10 +168,10 @@ class WorkbenchStoreTests(unittest.TestCase):
         execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
         store.claim()
         first = store.claim_next_task(execution_id)
-        second = store.claim_next_task(execution_id)
-        self.assertEqual([first["definition"]["id"], second["definition"]["id"]], ["a", "b"])
+        self.assertEqual(first["definition"]["id"], "a")
         store.complete_task_run(execution_id, first["id"], "A done")
-        self.assertIsNone(store.claim_next_task(execution_id))
+        second = store.claim_next_task(execution_id)
+        self.assertEqual(second["definition"]["id"], "b")
         store.complete_task_run(execution_id, second["id"], "B done")
         third = store.claim_next_task(execution_id)
         self.assertEqual(third["definition"]["id"], "c")
@@ -314,6 +315,31 @@ class WorkbenchStoreTests(unittest.TestCase):
         agent_steps = [row for row in rows if row["task_type"] == "agent_step"]
         self.assertEqual(agent_steps[0]["status"], "failed")
         self.assertEqual(store.get_execution(execution["id"])["status"], "failed")
+
+    def test_workflow_rejects_unknown_fields_instead_of_ignoring_typos(self):
+        with self.assertRaisesRegex(ValueError, "不支持的字段"):
+            store.create_workflow("invalid", [
+                {
+                    "id": "a",
+                    "skill": "skill-a",
+                    "prompt": "A",
+                    "depends": ["missing"],
+                },
+            ])
+
+    def test_trae_prompt_includes_dependency_outputs(self):
+        prompt = TraeAdapter._build_prompt({
+            "task_name": "生成模块文档",
+            "skill_name": "module-doc",
+            "prompt": "根据上游结果生成文档。",
+            "dependency_outputs": [{
+                "task_id": "map",
+                "name": "梳理模块主线",
+                "text": "模块入口是 main，核心流程为 A -> B。",
+            }],
+        }, "python event_cli.py")
+        self.assertIn("模块入口是 main", prompt)
+        self.assertIn("梳理模块主线", prompt)
 
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
