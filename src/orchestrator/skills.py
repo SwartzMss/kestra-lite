@@ -66,7 +66,7 @@ def parse_skill_phases(markdown):
     )
     if section:
         code = re.search(
-            r"(?is)(?:`{3,}|~{3,})json\s*(.*?)\1",
+            r"(?is)(\x60{3,}|~{3,})json\s*(.*?)\1",
             section.group(1),
         )
         if not code:
@@ -74,7 +74,7 @@ def parse_skill_phases(markdown):
                 "The 'Kestra Lite Workflow' section must contain a fenced JSON declaration."
             )
         try:
-            declaration = json.loads(code.group(1))
+            declaration = json.loads(code.group(2))
         except json.JSONDecodeError as error:
             raise ValueError(f"Invalid Kestra Lite Workflow JSON: {error}") from error
         if not isinstance(declaration, dict):
