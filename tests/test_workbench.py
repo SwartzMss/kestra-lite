@@ -1,10 +1,14 @@
 from pathlib import Path
+import io
 import os
 import signal
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import call, patch
 
+from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.storage import store
@@ -342,6 +346,120 @@ class WorkbenchStoreTests(unittest.TestCase):
         }, "python event_cli.py")
         self.assertIn("模块入口是 main", prompt)
         self.assertIn("梳理模块主线", prompt)
+
+    def test_trae_adapter_terminates_process_when_task_times_out(self):
+        class FakeProcess:
+            pid = 1234
+
+            def __init__(self):
+                self.stopped = threading.Event()
+                self.stdin = io.StringIO()
+                self.stdout = self
+
+            def __iter__(self):
+                while not self.stopped.is_set():
+                    time.sleep(0.005)
+                    yield ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def poll(self):
+                return -15 if self.stopped.is_set() else None
+
+            def terminate(self):
+                self.stopped.set()
+
+            def kill(self):
+                self.stopped.set()
+
+            def wait(self, timeout=None):
+                if not self.stopped.is_set():
+                    raise TimeoutError("process is still running")
+                return -15
+
+        process = FakeProcess()
+        with tempfile.TemporaryDirectory() as workspace:
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
+                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
+                patch.object(
+                    TraeAdapter, "_terminate_process",
+                    side_effect=lambda child: child.terminate(),
+                ),
+            ):
+                with self.assertRaisesRegex(TimeoutError, "0.01 秒"):
+                    TraeAdapter().run({
+                        "id": 1,
+                        "event_token": "token",
+                        "task_run_id": 1,
+                        "workspace": workspace,
+                        "skill_name": "demo",
+                        "prompt": "do work",
+                        "timeout_seconds": 0.01,
+                    }, lambda line: None)
+
+        self.assertTrue(process.stopped.is_set())
+
+    def test_trae_adapter_terminates_process_when_cancel_requested(self):
+        class FakeProcess:
+            pid = 1234
+
+            def __init__(self):
+                self.stopped = threading.Event()
+                self.stdin = io.StringIO()
+                self.stdout = self
+
+            def __iter__(self):
+                while not self.stopped.is_set():
+                    time.sleep(0.005)
+                    yield ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def poll(self):
+                return -15 if self.stopped.is_set() else None
+
+            def terminate(self):
+                self.stopped.set()
+
+            def kill(self):
+                self.stopped.set()
+
+            def wait(self, timeout=None):
+                if not self.stopped.is_set():
+                    raise TimeoutError("process is still running")
+                return -15
+
+        process = FakeProcess()
+        with tempfile.TemporaryDirectory() as workspace:
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
+                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
+                patch.object(
+                    TraeAdapter, "_terminate_process",
+                    side_effect=lambda child: child.terminate(),
+                ),
+            ):
+                with self.assertRaises(AgentExecutionCancelled):
+                    TraeAdapter().run({
+                        "id": 1,
+                        "event_token": "token",
+                        "task_run_id": 1,
+                        "workspace": workspace,
+                        "skill_name": "demo",
+                        "prompt": "do work",
+                        "should_cancel": lambda: True,
+                    }, lambda line: None)
+
+        self.assertTrue(process.stopped.is_set())
 
     @unittest.skipIf(os.name == "nt", "POSIX process-group behavior")
     def test_trae_termination_kills_remaining_process_group_after_parent_exits(self):
