@@ -196,6 +196,8 @@ def receive_agent_event(
                 raise HTTPException(400, "Artifact 必须是工作目录内已存在的文件。") from error
             if not source.is_file():
                 raise HTTPException(400, "Artifact 路径不是文件。")
+            if source.stat().st_size > 50 * 1024 * 1024:
+                raise HTTPException(413, "单个 Artifact 不能超过 50 MiB。")
             display_name = Path(event.name or source.name).name[:200]
             destination_dir = store.DATA / "artifacts" / str(execution_id)
             destination_dir.mkdir(parents=True, exist_ok=True)

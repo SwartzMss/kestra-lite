@@ -292,6 +292,7 @@ def record_agent_event(execution_id, event):
 
 
 def append_output(execution_id, task_run_id, line):
+    line = line[:20000]
     with connection(write=True) as db:
         _event(db, execution_id, "agent.stream", {"line": line}, task_run_id)
 
