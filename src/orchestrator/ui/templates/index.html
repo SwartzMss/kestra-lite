@@ -1,11 +1,14 @@
 {% extends "base.html" %}
-{% block title %}执行记录 · Kestra Lite{% endblock %}
-{% block actions %}{% if sources_configured %}<a class="button primary" href="/?launch=true#launch">{{ icon('play') }} 新建运行</a>{% endif %}{% endblock %}
+{% block title %}Executions · Kestra Lite{% endblock %}
+{% block actions %}<a class="button primary" href="/?launch=true#launch">{{ icon('play') }} 新建 Execution</a>{% endblock %}
 {% block content %}
 <div class="content">
-  <form method="get" action="/" class="filters" aria-label="筛选执行记录">
-    <div class="search-field">{{ icon('search') }}<input aria-label="搜索执行记录" name="q" type="search" value="{{ q }}" placeholder="搜索主题或运行 ID" maxlength="160"></div>
-    <select name="status" aria-label="运行状态">
+  <section class="page-heading">
+    <div><h1>Executions</h1><p class="muted">每一次 Skill / Agent 工作流执行及其运行记录</p></div>
+  </section>
+  <form method="get" action="/" class="filters" aria-label="筛选 Execution">
+    <div class="search-field">{{ icon('search') }}<input aria-label="搜索 Execution" name="q" type="search" value="{{ q }}" placeholder="搜索 Skill、任务或 Execution ID" maxlength="160"></div>
+    <select name="status" aria-label="Execution 状态">
       <option value="">所有状态</option>
       {% for item in run_states %}<option value="{{ item }}" {% if item == status %}selected{% endif %}>{{ statuses[item] }}</option>{% endfor %}
     </select>
@@ -14,50 +17,36 @@
     <a class="button ghost refresh" href="/?{{ {'q': q, 'status': status}|urlencode }}">{{ icon('refresh') }} 刷新</a>
   </form>
   {% if launch %}
-    {% if sources_configured %}
-    <form id="launch" class="surface launch-form" action="/runs" method="post" aria-labelledby="new-run">
-      <header><h1 id="new-run">新建运行</h1><a class="plain" href="/">取消</a></header>
-      <input type="hidden" name="token" value="{{ csrf }}">
-      <div class="field"><label for="topic">文档主题（必填）</label><input id="topic" name="topic" placeholder="例如：模块架构与核心执行流程" maxlength="160" required></div>
-      <div class="field"><label for="ref">Git 分支、标签或提交</label><input id="ref" name="ref" value="HEAD" maxlength="160" spellcheck="false" autocapitalize="none"></div>
-      <button class="primary" type="submit">{{ icon('play') }} 开始真实运行</button>
-    </form>
-    {% else %}
-    <section id="launch" class="surface launch-form" aria-labelledby="config-required">
-      <header><h1 id="config-required">尚未配置真实数据源</h1><a class="plain" href="/">关闭</a></header>
-      <p class="muted">请在启动 Web 服务前配置 <code>KESTRA_LITE_REPO</code> 和 <code>KESTRA_LITE_WIKI_API</code>。配置完成后才能创建真实运行。</p>
-    </section>
-    {% endif %}
+  <form id="launch" class="surface launch-form" action="/executions" method="post" aria-labelledby="new-execution">
+    <header><h2 id="new-execution">启动 Agent Workflow</h2><a class="plain" href="/">取消</a></header>
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="field"><label for="skill-name">Skill 名称</label><input id="skill-name" name="skill_name" placeholder="例如：code-review、llm-wiki" maxlength="80" required></div>
+    <div class="field"><label for="prompt">本次任务</label><textarea id="prompt" name="prompt" rows="4" maxlength="20000" placeholder="描述这次 Skill 需要完成的任务" required></textarea></div>
+    <div class="field"><label for="workspace">工作目录</label><input id="workspace" name="workspace" value="{{ workspace_default }}" maxlength="2000" required><small class="muted">Agent 在该目录下执行。这里是每次 Execution 的运行上下文，不会绑定到平台配置。</small></div>
+    <button class="primary" type="submit">{{ icon('play') }} 启动 TRAE CLI</button>
+  </form>
   {% endif %}
-  <section class="surface activity" aria-labelledby="activity-title">
-    <h1 id="activity-title">执行总览</h1>
-    <p class="muted">近 7 天 · {{ recent_total }} 次运行 · UTC</p>
-    <div class="legend">{% for item in run_states %}<span><i class="{{ item }}"></i>{{ statuses[item] }}</span>{% endfor %}</div>
-    <div class="histogram">
-      {% for day, counts in activity.items() %}
-      {% set total = counts.values()|sum %}
-      <div class="day" aria-label="{{ day }}，共 {{ total }} 次{% for state, count in counts.items() if count %}，{{ statuses[state] }} {{ count }} 次{% endfor %}">
-        <div class="bar-stack" style="--level: {{ total / peak * 100 }}%" aria-hidden="true">
-          {% for state, count in counts.items() if count %}<span class="{{ state }}" style="flex: {{ count }}" title="{{ statuses[state] }} {{ count }}"></span>{% endfor %}
-        </div>
-        <small>{{ day[5:] }}</small>
-      </div>
-      {% endfor %}
+  <section class="surface execution-list">
+    <div class="section-heading"><h2>执行历史</h2><span class="muted">{{ executions|length }} 条记录</span></div>
+    <div class="table-scroll" role="region" aria-label="Execution 列表" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">ID</th><th scope="col">Skill / Workflow</th><th scope="col">任务</th><th scope="col">Agent</th><th scope="col">创建时间（UTC）</th><th scope="col">状态</th></tr></thead>
+        <tbody>
+        {% for item in executions %}
+        <tr>
+          <th scope="row"><a class="mono" href="/executions/{{ item.id }}">#{{ item.id }}</a></th>
+          <td><a href="/executions/{{ item.id }}">{{ item.skill_name }}</a></td>
+          <td class="task-summary">{{ item.prompt }}</td>
+          <td><span class="tag">{{ item.agent|upper }} CLI</span></td>
+          <td>{{ item.created_at }}</td>
+          <td>{{ state_badge(item.status) }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty">{% if q or status %}没有匹配的 Execution。{% else %}暂无执行记录。启动一个 Skill 工作流后，执行过程会显示在这里。{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
     </div>
   </section>
-  <div class="table-scroll surface" role="region" aria-label="运行记录表" tabindex="0">
-    <table>
-      <thead><tr><th scope="col">ID</th><th scope="col">创建时间（UTC）</th><th scope="col">文档主题</th><th scope="col">流程</th><th scope="col">状态</th></tr></thead>
-      <tbody>
-      {% for run in runs %}
-      <tr><th scope="row"><a class="mono" href="/runs/{{ run.id }}">#{{ run.id }}</a></th>
-        <td>{{ run.created_at }}</td><td><a href="/runs/{{ run.id }}">{{ run.topic }}</a></td>
-        <td><span class="tag">{{ icon('file') }} {{ run.flow_version }}</span></td>
-        <td>{{ state_badge(run.status) }}</td></tr>
-      {% else %}<tr><td colspan="5" class="empty">{% if q or status %}没有匹配的运行记录。{% elif sources_configured %}暂无执行记录。创建一次运行后，这里会显示真实执行记录。{% else %}暂无执行记录。请先配置 Git 仓库和 Wiki 数据源。{% endif %}</td></tr>{% endfor %}
-      </tbody>
-    </table>
-  </div>
-  <p class="footer-count muted">共 {{ runs|length }} 条记录</p>
 </div>
 {% endblock %}

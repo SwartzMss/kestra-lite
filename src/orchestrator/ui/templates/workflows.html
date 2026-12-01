@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Workflows · Kestra Lite{% endblock %}
+{% block content %}
+<div class="content">
+  <section class="page-heading"><div><h1>Workflows</h1><p class="muted">由已执行过的 Skill 自动形成工作流入口</p></div></section>
+  <section class="surface execution-list">
+    <div class="table-scroll" role="region" aria-label="Workflow 列表" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">Workflow / Skill</th><th scope="col">Agent</th><th scope="col">Execution 次数</th><th scope="col">最近执行（UTC）</th><th scope="col"></th></tr></thead>
+        <tbody>
+        {% for item in workflows %}
+        <tr><th scope="row">{{ item.name }}</th><td>{{ item.agent|upper }} CLI</td><td>{{ item.execution_count }}</td><td>{{ item.last_execution_at or '—' }}</td><td><a href="/?q={{ item.skill_name|urlencode }}">查看执行</a></td></tr>
+        {% else %}<tr><td colspan="5" class="empty">还没有注册的 Workflow。首次执行一个 Skill 后，它会自动出现在这里。</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

@@ -12,29 +12,28 @@
 {% if name == 'play' %}<path d="m8 5 11 7-11 7z"/>
 {% elif name == 'check' %}<circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/>
 {% elif name == 'clock' %}<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
-{% elif name == 'pause' %}<circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/>
 {% elif name == 'error' %}<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>
-{% elif name == 'git' %}<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10m0-3c0-5 12-1 12-6"/>
+{% elif name == 'workflow' %}<rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M10 7h4a2 2 0 0 1 2 2v5M7 10v4h7"/>
 {% elif name == 'search' %}<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>
 {% elif name == 'terminal' %}<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>
-{% elif name == 'review' %}<path d="M5 5h14v12H9l-4 3z"/><path d="m9 11 2 2 4-4"/>
 {% elif name == 'file' %}<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/>
 {% elif name == 'refresh' %}<path d="M20 8a8 8 0 1 0 .5 7M20 4v4h-4"/>
 {% elif name == 'download' %}<path d="M12 4v11m-4-4 4 4 4-4M5 16v4h14v-4"/>
+{% elif name == 'folder' %}<path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3z"/>
 {% endif %}
 </svg>
 {%- endmacro %}
 {% macro state_badge(state) -%}
-<span class="state {{ state }}">{{ icon({
-  'queued': 'clock', 'running': 'play', 'succeeded': 'check', 'failed': 'error',
-  'awaiting_review': 'pause', 'waiting': 'pause', 'approved': 'check'
-}[state]) }}{{ statuses[state] }}</span>
+<span class="state {{ state }}"><span class="state-dot"></span>{{ statuses[state] }}</span>
+{%- endmacro %}
+{% macro state_badge(state) -%}
+<span class="state {{ state }}"><span class="state-dot"></span>{{ statuses[state] }}</span>
 {%- endmacro %}
 <header class="topbar">
   <a href="/" class="brand" aria-label="Kestra Lite 首页"><span class="brand-glyph" aria-hidden="true">◆</span><span>Kestra Lite</span></a>
   <nav class="crumbs" aria-label="当前位置">
-    <a href="/">{{ icon('play') }} 执行记录</a>
-    {% if run is defined %}<span aria-hidden="true">/</span><span class="crumb-topic">{{ run.topic }}</span><span aria-hidden="true">/</span><strong>#{{ run.id }}</strong>{% endif %}
+    <a href="/">执行记录</a>
+    {% if execution is defined %}<span aria-hidden="true">/</span><span class="crumb-topic">{{ execution.skill_name }}</span><span aria-hidden="true">/</span><strong>#{{ execution.id }}</strong>{% endif %}
   </nav>
   <div class="top-actions">{% block actions %}{% endblock %}</div>
 </header>
@@ -42,8 +41,8 @@
   <aside class="sidebar">
     <nav aria-label="工作区">
       <div class="nav-caption">工作区</div>
-      <a href="/" {% if status|default('') != 'awaiting_review' %}aria-current="page"{% endif %}>{{ icon('play') }} 执行记录</a>
-      <a href="/?status=awaiting_review" {% if status|default('') == 'awaiting_review' %}aria-current="page"{% endif %}>{{ icon('review') }} 待审查</a>
+      <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ icon('play') }} Executions</a>
+      <a href="/workflows" {% if request.url.path == '/workflows' %}aria-current="page"{% endif %}>{{ icon('workflow') }} Workflows</a>
     </nav>
   </aside>
   <main>{% block content %}{% endblock %}</main>

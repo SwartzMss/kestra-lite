@@ -1,118 +1,173 @@
 {% extends "base.html" %}
-{% block title %}{{ run.topic }} · Kestra Lite{% endblock %}
+{% block title %}{{ execution.skill_name }} · Execution #{{ execution.id }} · Kestra Lite{% endblock %}
 {% block actions %}
-{% if run.approved_version %}<a class="button primary" href="/runs/{{ run.id }}/approved.md">{{ icon('download') }} 下载批准版 v{{ run.approved_version }}</a>
-{% elif run.status == 'awaiting_review' %}<a class="button primary" href="?tab=review">{{ icon('review') }} 审查 v{{ run.version }}</a>
-{% else %}<a class="button ghost" href="?tab={{ tab }}">{{ icon('refresh') }} 刷新</a>{% endif %}
+<a class="button ghost" href="/executions/{{ execution.id }}">{{ icon('refresh') }} 刷新</a>
+{% if execution.status == 'failed' %}
+<form action="/executions/{{ execution.id }}/retry" method="post" class="inline-form">
+  <input type="hidden" name="token" value="{{ csrf }}"><button class="primary" type="submit">{{ icon('refresh') }} 重试 Execution</button>
+</form>
+{% endif %}
 {% endblock %}
 {% block content %}
-<nav class="section-tabs" aria-label="执行详情">
+<nav class="section-tabs" aria-label="Execution 详情">
   {% for key, label in tabs.items() %}<a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
 </nav>
-<div class="content detail">
-  <section class="surface execution-header" aria-labelledby="run-title">
+<div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-initial-event-id="{{ initial_event_id }}">
+  <section class="surface execution-header" aria-labelledby="execution-title">
     <div class="execution-main">
-      {{ state_badge(run.status) }}
-      <div><h1 id="run-title">{{ run.topic }} <span class="run-id mono">#{{ run.id }}</span></h1>
-        <div class="metadata"><span>{{ icon('file') }} {{ run.flow_version }}</span><span>{{ icon('play') }} TRAE CLI</span><span>{{ icon('clock') }} {{ run.created_at }} UTC</span></div>
+      <span id="execution-status" class="state {{ execution.status }}">{{ statuses[execution.status] }}</span>
+      <div>
+        <h1 id="execution-title">{{ execution.skill_name }} <span class="run-id mono">#{{ execution.id }}</span></h1>
+        <div class="metadata"><span>{{ execution.agent|upper }} CLI</span><span>{{ execution.created_at }} UTC</span><span>{{ execution.workspace }}</span></div>
       </div>
     </div>
-    <div class="execution-meta">
-      <div><span class="tag">ref: {{ run.ref }}</span>{% if run.commit_sha %} <span class="tag mono">commit: {{ run.commit_sha }}</span>{% endif %}</div>
-      <div><span>{{ steps|length }} 条执行记录</span>{% if run.version %} · <span>{{ run.version }} 个草稿版本</span>{% endif %}</div>
-    </div>
+    <div class="execution-meta"><span>任务：{{ execution.prompt }}</span></div>
   </section>
-  {% if tab == 'overview' %}
-  <section class="surface topology" aria-label="执行拓扑">
-    <div class="topology-toolbar"><h2>执行拓扑</h2><a class="plain" href="?tab=tasks">查看执行记录</a></div>
-    <div class="canvas" role="region" aria-label="可滚动的流程图" tabindex="0">
-      <ol class="graph">
-        {% set symbols = {'snapshot': 'git', 'wiki': 'search', 'generate': 'terminal', 'review': 'review'} %}
-        {% for key, label in labels.items() %}
-        {% set node = latest_steps.get(key) %}
-        <li>
-          {% if node %}
-          <a class="node {{ node.status }}" href="?tab=overview&amp;step={{ node.id }}#step-output" {% if step_selected and node.id == active.id %}aria-current="step"{% endif %}>
-            <span class="task-icon">{{ icon(symbols[key]) }}</span><span class="node-body"><strong>{{ label }}</strong>{{ state_badge(node.status) }}</span>
-            {% if key in ('generate', 'review') %}<span class="muted mono">v{{ node.draft_version }}</span>{% endif %}
-          </a>
-          {% else %}<span class="node inactive"><span class="task-icon">{{ icon(symbols[key]) }}</span><span class="node-body"><strong>{{ label }}</strong><small>未开始</small></span></span>{% endif %}
-        </li>
-        {% endfor %}
-      </ol>
-    </div>
-  </section>
-  {% if run.status == 'awaiting_review' and not step_selected %}
-    <section class="surface callout"><div><h2>等待人工审查</h2><p class="muted">草稿 v{{ run.version }} 已保存。</p></div><a class="button" href="?tab=review">查看草稿</a></section>
-  {% endif %}
-  {% if step_selected or run.status == 'failed' %}
-  <section id="step-output" class="surface panel">
-    <header class="panel-heading"><h2>{{ labels[active.kind] }}</h2>{{ state_badge(active.status) }}</header>
-    <p class="muted">草稿 v{{ active.draft_version }} · 第 {{ active.attempt }} 次尝试</p>
-    {% if active.kind == 'wiki' and sources %}
-      <ul class="sources">{% for source in sources %}<li><a href="{{ source.url }}" rel="noreferrer">{{ source.title }}</a><p>{{ source.excerpt }}</p></li>{% endfor %}</ul>
-    {% elif active.kind == 'generate' and active.status == 'succeeded' %}
-      <a href="?tab=outputs&amp;version={{ active.draft_version }}">查看草稿 v{{ active.draft_version }}</a>
-    {% elif active.kind == 'review' %}
-      <a href="?tab=review">打开审查</a>
-    {% endif %}
-    {% if active.status == 'failed' %}<p class="error-text">{{ active.detail }}</p>{% endif %}
-    {% if log %}<a href="?tab=logs&amp;step={{ active.id }}">查看日志</a>{% endif %}
-    {% if run.status == 'failed' and steps[-1].id == active.id %}
-      <form action="/runs/{{ run.id }}/retry" method="post" aria-label="重试失败步骤">
-        <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="step_id" value="{{ active.id }}">
-        <button class="primary" type="submit">{{ icon('refresh') }} 重试此步骤</button>
-      </form>
-    {% endif %}
-  </section>
-  {% endif %}
-  {% elif tab == 'tasks' %}
-  <div class="table-scroll surface" role="region" aria-label="步骤执行记录" tabindex="0">
-    <table><thead><tr><th scope="col">步骤</th><th scope="col">草稿版本</th><th scope="col">尝试</th><th scope="col">开始（UTC）</th><th scope="col">结束（UTC）</th><th scope="col">状态</th></tr></thead>
-      <tbody>{% for item in steps %}<tr><th scope="row"><a href="?step={{ item.id }}#step-output">{{ labels[item.kind] }}</a></th><td>v{{ item.draft_version }}</td><td>{{ item.attempt }}</td><td>{{ item.started_at or '—' }}</td><td>{{ item.ended_at or '—' }}</td><td>{{ state_badge(item.status) }}</td></tr>{% endfor %}</tbody>
-    </table>
-  </div>
-  {% elif tab == 'logs' %}
+
+  {% if tab == 'overview' or tab == 'steps' %}
   <section class="surface panel">
-    <h2>运行日志</h2>
-    <nav class="inline-tabs" aria-label="日志步骤">{% for item in steps if item.kind != 'review' %}<a href="?tab=logs&amp;step={{ item.id }}" {% if item.id == active.id %}aria-current="page"{% endif %}>{{ labels[item.kind] }} · v{{ item.draft_version }}/{{ item.attempt }}</a>{% endfor %}</nav>
-    {% if log %}<pre class="terminal">{{ log }}</pre>{% else %}<p class="muted">该步骤暂无日志。</p>{% endif %}
+    <div class="section-heading"><h2>Task Runs</h2><span class="muted" id="task-run-count">{{ task_runs|length }} 个步骤</span></div>
+    <ol class="task-run-list" id="task-run-list">
+      {% for task in task_runs %}
+      <li class="task-run-item {{ task.status }} {% if task.parent_id %}nested{% endif %}" data-task-run-id="{{ task.id }}" {% if task.parent_id %}style="margin-inline-start: 1.4rem"{% endif %}>
+        <div class="task-run-marker"></div>
+        <div class="task-run-content">
+          <div class="task-run-heading"><strong>{{ task.name }}</strong>{{ state_badge(task.status) }}</div>
+          <div class="metadata"><span>尝试 {{ task.attempt }}</span><span>{{ task.started_at or '等待执行' }}</span>{% if task.ended_at %}<span>{{ task.ended_at }}</span>{% endif %}</div>
+          {% if task.error %}<p class="error-text">{{ task.error }}</p>{% endif %}
+          {% if task.input_json != '{}' %}<details><summary>输入</summary><pre>{{ task.input_json }}</pre></details>{% endif %}
+          {% if task.output_json != '{}' %}<details><summary>输出</summary><pre>{{ task.output_json }}</pre></details>{% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% if not task_runs %}<p class="muted">等待 Worker 领取任务。</p>{% endif %}
   </section>
-  {% elif tab in ('outputs', 'review') %}
-  <div class="detail-columns">
-    <section class="surface panel" aria-labelledby="draft-title">
-      <h2 id="draft-title">Markdown 草稿{% if draft %} · v{{ draft.version }}{% endif %}</h2>
-      {% if draft %}
-        <nav class="inline-tabs" aria-label="草稿版本">{% for item in drafts %}<a href="?tab={{ tab }}&amp;version={{ item.version }}" {% if item.version == draft.version %}aria-current="page"{% endif %}>v{{ item.version }}</a>{% endfor %}</nav>
-        <pre>{{ draft.body }}</pre>
-        {% if diff %}<details><summary>与上一版的差异</summary><pre>{{ diff }}</pre></details>{% endif %}
-      {% else %}<p class="muted">草稿尚未生成。</p>{% endif %}
-    </section>
-    {% if tab == 'outputs' %}
-    <section class="surface panel">
-      <h2>Wiki 来源</h2>
-      {% if sources %}<ul class="sources">{% for source in sources %}<li><a href="{{ source.url }}" rel="noreferrer">{{ source.title }}</a><p>{{ source.excerpt }}</p></li>{% endfor %}</ul>
-      {% else %}<p class="muted">Wiki 检索尚未完成。</p>{% endif %}
-    </section>
-    {% else %}
-    <section class="surface panel" aria-labelledby="review-title">
-      <h2 id="review-title">人工审查</h2>
-      {% if draft and run.status == 'awaiting_review' and draft.version == run.version %}
-        <form class="form" action="/runs/{{ run.id }}/review" method="post" aria-labelledby="review-title">
-          <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="version" value="{{ draft.version }}">
-          <div class="field"><label for="reviewer">审查人（必填）</label><input id="reviewer" name="reviewer" maxlength="80" autocomplete="name" required></div>
-          <div class="field"><label for="feedback">修改意见</label><textarea id="feedback" name="feedback" rows="4" maxlength="5000" aria-describedby="feedback-help"></textarea><small id="feedback-help" class="muted">退回 v{{ draft.version }} 时必填。</small></div>
-          <div class="actions"><button type="submit" name="decision" value="revise">退回修改</button><button class="primary" type="submit" name="decision" value="approve">批准 v{{ draft.version }}</button></div>
-        </form>
-      {% elif not reviews %}<p class="muted">暂无可审查的草稿。</p>{% endif %}
-      {% if reviews %}<ol class="reviews">{% for review in reviews %}<li>
-        <strong>v{{ review.version }} · {{ '已批准' if review.decision == 'approve' else '要求修改' }}</strong>
-        <small class="muted">{{ review.reviewer }} · {{ review.created_at }} UTC</small>
-        {% if review.feedback %}<p>{{ review.feedback }}</p>{% endif %}
-      </li>{% endfor %}</ol>{% endif %}
-    </section>
-    {% endif %}
-  </div>
   {% endif %}
+
+  {% if tab == 'overview' or tab == 'logs' %}
+  <section class="surface panel">
+    <div class="section-heading"><h2>Execution Events</h2><span class="muted">实时事件流</span></div>
+    <pre class="event-stream" id="event-stream">{% for event in events %}{% if event.event_type == 'agent.stream' %}{{ event.payload.line }}{% elif event.payload.message is defined %}[{{ event.event_type }}] {{ event.payload.message }}{% else %}[{{ event.event_type }}] {{ event.payload|tojson }}{% endif %}
+{% endfor %}</pre>
+  </section>
+  {% endif %}
+
+  {% if tab == 'overview' or tab == 'outputs' %}
+  <section class="surface panel">
+    <div class="section-heading"><h2>Artifacts</h2><span class="muted" id="artifact-count">{{ artifacts|length }} 个文件</span></div>
+    <ul class="artifact-list" id="artifact-list">
+      {% for artifact in artifacts %}
+      <li><span>{{ icon('file') }} {{ artifact.name }}</span><small class="muted">{{ artifact.size }} bytes</small><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a></li>
+      {% else %}<li class="muted" id="no-artifacts">暂无产物。</li>{% endfor %}
+    </ul>
+    {% if execution.output_text %}<h3>最终输出</h3><pre id="final-output">{{ execution.output_text }}</pre>{% else %}<pre id="final-output" hidden></pre>{% endif %}
+  </section>
+  {% endif %}
+  {% if execution.error %}<section class="surface panel"><h2>错误信息</h2><p class="error-text">{{ execution.error }}</p></section>{% endif %}
 </div>
+<script>
+(() => {
+  const root = document.getElementById("execution-live");
+  if (!root) return;
+  const executionId = root.dataset.executionId;
+  let lastEventId = Number(root.dataset.initialEventId || 0);
+  const terminal = new Set(["succeeded", "failed", "cancelled"]);
+  const statusLabels = {{ statuses|tojson }};
+  const statusNode = document.getElementById("execution-status");
+  const taskList = document.getElementById("task-run-list");
+  const eventStream = document.getElementById("event-stream");
+  const artifactList = document.getElementById("artifact-list");
+  const outputNode = document.getElementById("final-output");
+
+  function addText(parent, tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.textContent = text;
+    parent.appendChild(node);
+    return node;
+  }
+
+  function renderTasks(tasks) {
+    if (!taskList) return;
+    taskList.replaceChildren();
+    for (const task of tasks) {
+      const item = document.createElement("li");
+      item.className = "task-run-item " + task.status;
+      if (task.parent_id) item.style.marginInlineStart = "1.4rem";
+      addText(item, "div", "task-run-marker", "");
+      const body = addText(item, "div", "task-run-content", "");
+      const heading = addText(body, "div", "task-run-heading", "");
+      addText(heading, "strong", "", task.name);
+      const badge = addText(heading, "span", "state " + task.status, statusLabels[task.status] || task.status);
+      addText(body, "div", "metadata", "尝试 " + task.attempt + " · " + (task.started_at || "等待执行") + (task.ended_at ? " · " + task.ended_at : ""));
+      if (task.error) addText(body, "p", "error-text", task.error);
+      if (task.input_json && task.input_json !== "{}") {
+        const details = addText(body, "details", "", "");
+        addText(details, "summary", "", "输入");
+        addText(details, "pre", "", task.input_json);
+      }
+      if (task.output_json && task.output_json !== "{}") {
+        const details = addText(body, "details", "", "");
+        addText(details, "summary", "", "输出");
+        addText(details, "pre", "", task.output_json);
+      }
+      item.appendChild(body);
+      taskList.appendChild(item);
+    }
+    const count = document.getElementById("task-run-count");
+    if (count) count.textContent = tasks.length + " 个步骤";
+  }
+
+  function eventText(event) {
+    const payload = event.payload || {};
+    if (event.event_type === "agent.stream") return payload.line || "";
+    if (payload.message) return "[" + event.event_type + "] " + payload.message;
+    return "[" + event.event_type + "] " + JSON.stringify(payload);
+  }
+
+  function renderArtifacts(artifacts) {
+    if (!artifactList) return;
+    artifactList.replaceChildren();
+    for (const artifact of artifacts) {
+      const item = document.createElement("li");
+      addText(item, "span", "", artifact.name);
+      addText(item, "small", "muted", artifact.size + " bytes");
+      const link = addText(item, "a", "", "下载");
+      link.href = "/executions/" + executionId + "/artifacts/" + artifact.id;
+      item.appendChild(link);
+      artifactList.appendChild(item);
+    }
+    const count = document.getElementById("artifact-count");
+    if (count) count.textContent = artifacts.length + " 个文件";
+    if (!artifacts.length) addText(artifactList, "li", "muted", "暂无产物。");
+  }
+
+  async function poll() {
+    try {
+      const response = await fetch("/api/executions/" + executionId + "/snapshot?after=" + lastEventId, {cache: "no-store"});
+      if (!response.ok) return;
+      const data = await response.json();
+      const execution = data.execution;
+      statusNode.className = "state " + execution.status;
+      statusNode.textContent = statusLabels[execution.status] || execution.status;
+      renderTasks(data.task_runs);
+      renderArtifacts(data.artifacts);
+      if (execution.output_text && outputNode) {
+        outputNode.hidden = false;
+        outputNode.textContent = execution.output_text;
+      }
+      for (const event of data.events) {
+        if (eventStream) eventStream.textContent += eventText(event) + "\n";
+        lastEventId = Math.max(lastEventId, event.id);
+      }
+      if (!terminal.has(execution.status)) window.setTimeout(poll, 1200);
+    } catch (error) {
+      window.setTimeout(poll, 2500);
+    }
+  }
+
+  if (!terminal.has(statusNode.classList[1])) window.setTimeout(poll, 1200);
+})();
+</script>
 {% endblock %}

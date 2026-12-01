@@ -1,16 +1,18 @@
-import difflib
 import hmac
 import json
-import os
+import mimetypes
+import re
 import secrets
+import shutil
+import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi import FastAPI, Form, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from orchestrator.storage import store
@@ -18,16 +20,33 @@ from orchestrator.storage import store
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui"
 CSRF = secrets.token_urlsafe(32)
-REPOSITORY = os.environ.get("KESTRA_LITE_REPO")
-WIKI_API = os.environ.get("KESTRA_LITE_WIKI_API")
 STATUS = {
-    "queued": "排队中", "running": "运行中", "succeeded": "已完成",
-    "failed": "失败", "awaiting_review": "待审查", "waiting": "等待审查", "approved": "已批准",
+    "queued": "排队中",
+    "running": "运行中",
+    "succeeded": "成功",
+    "failed": "失败",
+    "cancelled": "已取消",
 }
-RUN_STATES = ("queued", "running", "awaiting_review", "approved", "failed")
+RUN_STATES = tuple(STATUS)
 TABS = {
-    "overview": "概览", "tasks": "执行记录", "logs": "日志", "outputs": "输入 / 输出", "review": "审查",
+    "overview": "概览",
+    "steps": "步骤",
+    "logs": "日志",
+    "outputs": "产物",
 }
+
+
+class AgentEvent(BaseModel):
+    event: str = Field(min_length=1, max_length=40)
+    step_id: str | None = Field(default=None, max_length=120)
+    name: str | None = Field(default=None, max_length=160)
+    parent_step_id: str | None = Field(default=None, max_length=120)
+    input_data: object | None = Field(default=None, alias="input")
+    output: object | None = None
+    error: str | None = Field(default=None, max_length=4000)
+    message: str | None = Field(default=None, max_length=8000)
+    level: str | None = Field(default="info", max_length=20)
+    path: str | None = Field(default=None, max_length=2000)
 
 
 @asynccontextmanager
@@ -40,7 +59,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 app.mount("/static", StaticFiles(directory=UI_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=UI_DIR / "templates")
-templates.env.globals.update(csrf=CSRF, statuses=STATUS, labels=store.LABELS)
+templates.env.globals.update(csrf=CSRF, statuses=STATUS)
 
 
 def protect(token):
@@ -48,138 +67,178 @@ def protect(token):
         raise HTTPException(403, "表单已过期，请刷新页面。")
 
 
-def redirect(run_id):
-    return RedirectResponse(f"/runs/{run_id}", status_code=303)
+def redirect_execution(execution_id):
+    return RedirectResponse(f"/executions/{execution_id}", status_code=303)
+
+
+def _event_rows(rows):
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["payload"] = json.loads(item.pop("payload_json"))
+        result.append(item)
+    return result
 
 
 @app.get("/")
 def index(request: Request, q: str = "", status: str = "", launch: bool = False):
     q = q.strip()[:160]
     status = status if status in RUN_STATES else ""
-    days = [(datetime.now(timezone.utc).date() - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
-    with store.connection() as db:
-        runs = db.execute(
-            """SELECT * FROM runs WHERE mode != 'demo'
-               AND (? = '' OR status = ?)
-               AND (? = '' OR instr(lower(topic), lower(?)) OR CAST(id AS TEXT) = ?)
-               ORDER BY id DESC""",
-            (status, status, q, q, q.removeprefix("#")),
-        ).fetchall()
-        activity = db.execute(
-            """SELECT date(created_at) AS day, status, count(*) AS total FROM runs
-               WHERE created_at >= ? AND mode != 'demo' GROUP BY day, status""",
-            (days[0],),
-        ).fetchall()
-    by_day = {day: {key: 0 for key in RUN_STATES} for day in days}
-    for item in activity:
-        if item["day"] in by_day:
-            by_day[item["day"]][item["status"]] = item["total"]
-    peak = max(1, *(sum(counts.values()) for counts in by_day.values()))
+    executions = store.list_executions(q, status)
     return templates.TemplateResponse(
-        request=request, name="index.html", context={
-            "runs": runs, "sources_configured": bool(REPOSITORY and WIKI_API),
-            "q": q, "status": status, "run_states": RUN_STATES, "launch": launch,
-            "activity": by_day, "peak": peak,
-            "recent_total": sum(sum(counts.values()) for counts in by_day.values()),
-        }
+        request=request,
+        name="index.html",
+        context={
+            "executions": executions,
+            "q": q,
+            "status": status,
+            "run_states": RUN_STATES,
+            "launch": launch,
+            "workspace_default": str(Path.cwd()),
+        },
     )
 
 
-@app.post("/runs")
-def create(
+@app.get("/workflows")
+def workflows(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="workflows.html",
+        context={"workflows": store.list_workflows()},
+    )
+
+
+@app.post("/executions")
+def create_execution(
     token: str = Form(max_length=128),
-    topic: str = Form(max_length=160),
-    ref: str = Form("HEAD", max_length=160),
+    skill_name: str = Form(max_length=80),
+    prompt: str = Form(max_length=20000),
+    workspace: str = Form(max_length=2000),
 ):
     protect(token)
-    if not topic.strip():
-        raise HTTPException(422, "请提供文档主题。")
-    if not (REPOSITORY and WIKI_API):
-        raise HTTPException(409, "请先配置 KESTRA_LITE_REPO 和 KESTRA_LITE_WIKI_API，再创建真实运行。")
-    repo = str(Path(REPOSITORY).resolve())
-    return redirect(store.create_run(topic.strip(), ref.strip() or "HEAD", repo, WIKI_API))
-
-
-def tail_log(step_id):
-    path = store.DATA / "logs" / f"{step_id}.log"
+    skill_name = skill_name.strip()
+    prompt = prompt.strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", skill_name):
+        raise HTTPException(422, "Skill 名称只允许字母、数字、点、下划线和连字符。")
+    if not prompt:
+        raise HTTPException(422, "请填写本次执行任务。")
     try:
-        with path.open("rb") as log:
-            size = log.seek(0, 2)
-            log.seek(max(0, size - 24000))
-            return ("…\n" if size > 24000 else "") + log.read(24000).decode("utf-8", errors="replace")
-    except FileNotFoundError:
-        return ""
+        working_dir = Path(workspace).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise HTTPException(422, "工作目录不存在或无法访问。") from error
+    if not working_dir.is_dir():
+        raise HTTPException(422, "工作目录必须是一个已存在的目录。")
+    execution_id = store.create_execution(skill_name, prompt, str(working_dir), "trae")
+    return redirect_execution(execution_id)
 
 
-@app.get("/runs/{run_id}")
-def detail(request: Request, run_id: int, step: int | None = None, version: int | None = None, tab: str = "overview"):
+@app.get("/executions/{execution_id}")
+def execution_detail(
+    request: Request,
+    execution_id: int,
+    tab: str = "overview",
+):
+    execution = store.get_execution(execution_id)
+    if execution is None:
+        raise HTTPException(404, "找不到这次 Execution。")
     tab = tab if tab in TABS else "overview"
-    with store.connection() as db:
-        db.execute("BEGIN")
-        run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-        if run is None or run["mode"] == "demo":
-            raise HTTPException(404, "找不到这次运行。")
-        steps = db.execute("SELECT * FROM steps WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
-        drafts = db.execute("SELECT * FROM drafts WHERE run_id = ? ORDER BY version", (run_id,)).fetchall()
-        reviews = db.execute("SELECT * FROM reviews WHERE run_id = ? ORDER BY version", (run_id,)).fetchall()
-    default_step = next((item for item in reversed(steps) if item["kind"] != "review"), steps[-1]) if tab == "logs" else steps[-1]
-    selected = next((item for item in steps if item["id"] == step), default_step)
-    latest_steps = {item["kind"]: item for item in steps}
-    if latest_steps.get("generate") and latest_steps.get("review"):
-        if latest_steps["review"]["draft_version"] < latest_steps["generate"]["draft_version"]:
-            del latest_steps["review"]
-    draft = next((item for item in drafts if item["version"] == version), drafts[-1] if drafts else None)
-    diff = ""
-    if draft and draft["version"] > 1:
-        preceding = drafts[draft["version"] - 2]
-        diff = "".join(difflib.unified_diff(
-            preceding["body"].splitlines(keepends=True), draft["body"].splitlines(keepends=True),
-            fromfile=f"v{preceding['version']}", tofile=f"v{draft['version']}",
-        ))
-    return templates.TemplateResponse(request=request, name="detail.html", context={
-        "run": run, "steps": steps, "latest_steps": latest_steps, "active": selected, "draft": draft,
-        "sources": json.loads(run["sources"]) if run["sources"] else [],
-        "drafts": drafts, "reviews": reviews, "diff": diff, "log": tail_log(selected["id"]),
-        "tab": tab, "tabs": TABS, "step_selected": step is not None,
-    })
+    task_runs = store.get_task_runs(execution_id)
+    events = _event_rows(store.get_events(execution_id))
+    artifacts = store.get_artifacts(execution_id)
+    return templates.TemplateResponse(
+        request=request,
+        name="detail.html",
+        context={
+            "execution": execution,
+            "task_runs": task_runs,
+            "events": events,
+            "artifacts": artifacts,
+            "tab": tab,
+            "tabs": TABS,
+            "statuses": STATUS,
+            "initial_event_id": events[-1]["id"] if events else 0,
+        },
+    )
 
 
-@app.post("/runs/{run_id}/review")
-def review(
-    run_id: int, token: str = Form(max_length=128), version: int = Form(ge=1),
-    reviewer: str = Form(max_length=80), decision: str = Form(max_length=20),
-    feedback: str = Form("", max_length=5000),
+@app.get("/api/executions/{execution_id}/snapshot")
+def execution_snapshot(execution_id: int, after: int = 0):
+    snapshot = store.snapshot(execution_id, after)
+    if snapshot is None:
+        raise HTTPException(404, "找不到这次 Execution。")
+    snapshot["events"] = _event_rows(snapshot["events"])
+    snapshot["execution"]["status_label"] = STATUS[snapshot["execution"]["status"]]
+    return JSONResponse(snapshot)
+
+
+@app.post("/api/executions/{execution_id}/events")
+def receive_agent_event(
+    execution_id: int,
+    event: AgentEvent,
+    authorization: str | None = Header(default=None),
+):
+    token = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    if not store.authenticate_event(execution_id, token):
+        raise HTTPException(401, "无效或已过期的 Execution event token。")
+    payload = event.dict(by_alias=True, exclude_none=True)
+    try:
+        if event.event == "artifact":
+            execution = store.get_execution(execution_id)
+            if execution is None:
+                raise HTTPException(404, "找不到这次 Execution。")
+            source = Path(event.path or "").expanduser()
+            if not source.is_absolute():
+                source = Path(execution["workspace"]) / source
+            try:
+                source = source.resolve(strict=True)
+                source.relative_to(Path(execution["workspace"]).resolve())
+            except (OSError, RuntimeError, ValueError) as error:
+                raise HTTPException(400, "Artifact 必须是工作目录内已存在的文件。") from error
+            if not source.is_file():
+                raise HTTPException(400, "Artifact 路径不是文件。")
+            display_name = Path(event.name or source.name).name[:200]
+            destination_dir = store.DATA / "artifacts" / str(execution_id)
+            destination_dir.mkdir(parents=True, exist_ok=True)
+            destination = destination_dir / f"{uuid.uuid4().hex[:10]}-{display_name}"
+            shutil.copy2(source, destination)
+            media_type = mimetypes.guess_type(display_name)[0] or "application/octet-stream"
+            artifact_id = store.add_artifact(
+                execution_id, None, display_name, destination, media_type, destination.stat().st_size
+            )
+            return {"accepted": True, "artifact_id": artifact_id}
+        if event.event not in {"step_started", "step_completed", "step_failed", "log", "message"}:
+            raise HTTPException(422, "不支持的 Agent event 类型。")
+        task_run_id = store.record_agent_event(execution_id, payload)
+        return {"accepted": True, "task_run_id": task_run_id}
+    except store.Conflict as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.get("/executions/{execution_id}/artifacts/{artifact_id}")
+def download_artifact(execution_id: int, artifact_id: int):
+    artifact = store.get_artifact(execution_id, artifact_id)
+    if artifact is None:
+        raise HTTPException(404, "找不到这个 Artifact。")
+    path = Path(artifact["path"])
+    if not path.is_file():
+        raise HTTPException(404, "Artifact 文件已不存在。")
+    return FileResponse(
+        path,
+        media_type=artifact["media_type"],
+        filename=artifact["name"],
+    )
+
+
+@app.post("/executions/{execution_id}/retry")
+def retry_execution(
+    execution_id: int,
+    token: str = Form(max_length=128),
 ):
     protect(token)
-    if decision not in {"approve", "revise"} or not reviewer.strip() or (decision == "revise" and not feedback.strip()):
-        raise HTTPException(422, "请填写审查人。退回时需要写明修改意见。")
     try:
-        store.review(run_id, version, reviewer.strip(), decision, feedback.strip())
+        store.retry_execution(execution_id)
     except store.Conflict as error:
         raise HTTPException(409, str(error)) from error
-    return redirect(run_id)
-
-
-@app.post("/runs/{run_id}/retry")
-def retry(run_id: int, token: str = Form(max_length=128), step_id: int = Form(ge=1)):
-    protect(token)
-    try:
-        store.retry(run_id, step_id)
-    except store.Conflict as error:
-        raise HTTPException(409, str(error)) from error
-    return redirect(run_id)
-
-
-@app.get("/runs/{run_id}/approved.md")
-def download(run_id: int):
-    with store.connection() as db:
-        draft = db.execute(
-            """SELECT d.body, d.version FROM runs r JOIN drafts d
-               ON d.run_id = r.id AND d.version = r.approved_version WHERE r.id = ?""",
-            (run_id,),
-        ).fetchone()
-    if draft is None:
-        raise HTTPException(404, "还没有批准的文档。")
-    return PlainTextResponse(draft["body"], headers={
-        "Content-Disposition": f'attachment; filename="run-{run_id}-v{draft["version"]}.md"'
-    })
+    return redirect_execution(execution_id)
