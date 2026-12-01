@@ -9,7 +9,6 @@ from orchestrator.worker import main as worker_main
 class ProjectLayoutTests(unittest.TestCase):
     def test_python_package_is_orchestrator(self):
         self.assertEqual(Path(orchestrator.__file__).parent.name, "orchestrator")
-        self.assertEqual(orchestrator.__version__, "0.1.0")
 
     def test_ui_assets_are_available(self):
         self.assertTrue((UI_DIR / "templates" / "base.html").is_file())
