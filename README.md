@@ -115,7 +115,7 @@ python "<event-helper-path>" artifact --path "report.md"
 
 Skill 可以在正文中增加可选的阶段声明，不改变 TRAE 的标准 Skill 格式：
 
-~~~markdown
+~~~~markdown
 ## Kestra Lite Workflow
 
 ~~~json
@@ -132,7 +132,7 @@ Skill 可以在正文中增加可选的阶段声明，不改变 TRAE 的标准 S
   ]
 }
 ~~~
-~~~
+~~~~
 
 也可使用 Phase 1 或 阶段一 这类标题自动识别阶段；正文包含“等待用户确认”或“用户确认后继续”等明确表达时，会识别为确认点。显式 JSON 声明优先。
 

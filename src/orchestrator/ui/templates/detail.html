@@ -137,6 +137,7 @@
       const heading = addText(body, "div", "task-run-heading", "");
       addText(heading, "strong", "", task.name);
       addText(heading, "span", "state " + task.status, statusLabels[task.status] || task.status);
+      if (task.task_type === "skill_phase") addText(heading, "span", "tag", "Skill 阶段");
       if (task.reused_from_task_run_id) addText(heading, "span", "tag", "复用历史结果");
       const attemptText = task.reused_from_task_run_id
         ? "复用来源 #" + task.reused_from_task_run_id

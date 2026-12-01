@@ -620,7 +620,7 @@ def initialize_skill_phases(execution_id, task_run_id, phases):
         return
     with connection(write=True) as db:
         task = db.execute(
-            """SELECT id, status FROM task_runs WHERE id = ?
+            """SELECT id, status, attempt FROM task_runs WHERE id = ?
                AND execution_id = ? AND task_type = 'workflow_task'""",
             (task_run_id, execution_id),
         ).fetchone()
@@ -632,13 +632,14 @@ def initialize_skill_phases(execution_id, task_run_id, phases):
                 """INSERT INTO task_runs
                    (execution_id, external_id, name, parent_id, task_type, attempt,
                     status, input_json)
-                   VALUES (?, ?, ?, ?, 'skill_phase', 1, 'queued', ?)
+                   VALUES (?, ?, ?, ?, 'skill_phase', ?, 'queued', ?)
                    ON CONFLICT(execution_id, external_id, attempt) DO NOTHING""",
                 (
                     execution_id,
                     external_id,
                     phase["name"],
                     task_run_id,
+                    task["attempt"],
                     json.dumps(phase, ensure_ascii=False),
                 ),
             )

@@ -222,6 +222,11 @@ class TraeAdapter(AgentAdapter):
             f"\n阶段结果与人工意见：\n{resume_context}\n"
             if resume_context else ""
         )
+        resume_instructions = (
+            "你正在从人工确认点恢复执行。若人工处理方式为 approve，保留已完成阶段结果，从下一阶段继续，不要重做已确认阶段；"
+            "若人工处理方式为 revise，先按人工意见重新执行上次暂停阶段，再继续后续阶段。"
+            if resume_context else ""
+        )
         phase_instructions = (
             f"""
 Skill 声明的阶段（按顺序执行）：
@@ -245,6 +250,7 @@ Skill：{execution['skill_name']}
 上游 Task 输出：
 {dependency_context}
 {resume_section}
+{resume_instructions}
 请按该 Skill 自身的说明完成本 Task。只处理本 Task 的输入和目标，不要假设存在 Git、Wiki 或其他固定业务数据源。
 
 执行过程上报协议：
