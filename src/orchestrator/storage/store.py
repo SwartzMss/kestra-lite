@@ -116,61 +116,89 @@ def initialize():
 
 
 def _migrate_legacy_executions():
-    """Convert queued/running executions created by the pre-DAG MVP."""
+    """Convert historical single-Agent Task Runs into one-Task Workflows."""
     with connection(write=True) as db:
         legacy = db.execute(
             """SELECT e.* FROM executions e
-               WHERE e.status IN ('queued', 'running')
-               AND NOT EXISTS (
+               WHERE NOT EXISTS (
                    SELECT 1 FROM task_runs t
                    WHERE t.execution_id = e.id AND t.external_id = '__workflow__'
                )"""
         ).fetchall()
         for execution in legacy:
-            root_id = db.execute(
-                """INSERT INTO task_runs
-                   (execution_id, external_id, name, task_type, attempt, status, started_at)
-                   VALUES (?, '__workflow__', 'Workflow', 'workflow', 1, ?, ?)""",
-                (execution["id"], execution["status"], execution["started_at"]),
-            ).lastrowid
-            task = {
-                "id": "run",
-                "name": "执行 Skill",
-                "skill": execution["skill_name"],
-                "agent": execution["agent"],
-                "prompt": execution["prompt"],
-                "depends_on": [],
-            }
-            db.execute(
-                """INSERT INTO task_runs
-                   (execution_id, external_id, name, parent_id, task_type, attempt,
-                    status, input_json, started_at)
-                   VALUES (?, 'workflow:run', ?, ?, 'workflow_task', 1, ?, ?, ?)""",
-                (
-                    execution["id"], task["name"], root_id, execution["status"],
-                    json.dumps(task, ensure_ascii=False), execution["started_at"],
-                ),
-            )
-            db.execute(
-                """UPDATE task_runs SET status = 'cancelled',
-                   error = 'Replaced by the Workflow Task model.',
-                   ended_at = CURRENT_TIMESTAMP
-                   WHERE execution_id = ? AND external_id = '__agent__'
-                   AND status IN ('queued', 'running')""",
+            old_roots = db.execute(
+                """SELECT * FROM task_runs WHERE execution_id = ?
+                   AND external_id = '__agent__' ORDER BY attempt""",
                 (execution["id"],),
-            )
-            db.execute(
-                """UPDATE task_runs SET status = 'cancelled',
-                   error = 'Previous Agent process was migrated.',
-                   ended_at = CURRENT_TIMESTAMP
-                   WHERE execution_id = ? AND task_type = 'agent_step'
-                   AND status = 'running'""",
-                (execution["id"],),
-            )
+            ).fetchall()
+            if not old_roots:
+                old_roots = [{
+                    "id": None,
+                    "attempt": 1,
+                    "status": execution["status"],
+                    "output_json": json.dumps(
+                        {"text": execution["output_text"]}, ensure_ascii=False
+                    ),
+                    "error": execution["error"],
+                    "started_at": execution["started_at"],
+                    "ended_at": execution["ended_at"],
+                }]
+
+            for old_root in old_roots:
+                if old_root["id"] is None:
+                    root_id = db.execute(
+                        """INSERT INTO task_runs
+                           (execution_id, external_id, name, task_type, attempt,
+                            status, output_json, error, started_at, ended_at)
+                           VALUES (?, '__workflow__', 'Workflow', 'workflow', ?, ?, ?, ?, ?, ?)""",
+                        (
+                            execution["id"], old_root["attempt"], old_root["status"],
+                            old_root["output_json"], old_root["error"],
+                            old_root["started_at"], old_root["ended_at"],
+                        ),
+                    ).lastrowid
+                else:
+                    root_id = old_root["id"]
+                    db.execute(
+                        """UPDATE task_runs SET external_id = '__workflow__',
+                           name = 'Workflow', task_type = 'workflow' WHERE id = ?""",
+                        (root_id,),
+                    )
+
+                task = {
+                    "id": "run",
+                    "name": "执行 Skill",
+                    "skill": execution["skill_name"],
+                    "agent": execution["agent"],
+                    "prompt": execution["prompt"],
+                    "depends_on": [],
+                }
+                task_id = db.execute(
+                    """INSERT INTO task_runs
+                       (execution_id, external_id, name, parent_id, task_type, attempt,
+                        status, input_json, output_json, error, started_at, ended_at)
+                       VALUES (?, 'workflow:run', ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        execution["id"], task["name"], root_id, old_root["attempt"],
+                        old_root["status"], json.dumps(task, ensure_ascii=False),
+                        old_root["output_json"], old_root["error"],
+                        old_root["started_at"], old_root["ended_at"],
+                    ),
+                ).lastrowid
+                if old_root["id"] is not None:
+                    db.execute(
+                        """UPDATE task_runs SET parent_id = ?
+                           WHERE execution_id = ? AND parent_id = ?
+                           AND task_type = 'agent_step'""",
+                        (task_id, execution["id"], root_id),
+                    )
+
             _event(db, execution["id"], "execution.migrated", {
                 "from": "single_agent_task",
                 "to": "workflow_task",
-            }, root_id)
+            })
+
+
 
 
 def _hash_token(token):
@@ -809,6 +837,13 @@ def recover_worker():
                        AND attempt = ? AND task_type = 'workflow_task'
                        AND status IN ('queued', 'blocked')""",
                     (execution["id"], root["attempt"]),
+                )
+                db.execute(
+                    """UPDATE task_runs SET status = 'failed',
+                       error = 'Worker stopped during this Agent step.',
+                       ended_at = CURRENT_TIMESTAMP WHERE execution_id = ?
+                       AND task_type = 'agent_step' AND status = 'running'""",
+                    (execution["id"],),
                 )
             db.execute(
                 """UPDATE executions SET status = 'failed',

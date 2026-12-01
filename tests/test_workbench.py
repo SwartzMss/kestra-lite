@@ -256,6 +256,65 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertTrue(any(row["external_id"] == "__workflow__" for row in rows))
         self.assertTrue(any(row["external_id"] == "workflow:run" for row in rows))
 
+    def test_legacy_failed_execution_migrates_and_remains_retryable(self):
+        with store.connection(write=True) as db:
+            workflow_id = db.execute(
+                """INSERT INTO workflows (name, skill_name, agent, definition_json)
+                   VALUES ('legacy-failed', 'legacy-failed-skill', 'trae', '{}')"""
+            ).lastrowid
+            execution_id = db.execute(
+                """INSERT INTO executions
+                   (workflow_id, workflow_name, skill_name, agent, workspace, prompt,
+                    status, event_token_hash, error)
+                   VALUES (?, 'legacy-failed', 'legacy-failed-skill', 'trae', ?,
+                           'old prompt', 'failed', '', 'old failure')""",
+                (workflow_id, str(self.data_dir)),
+            ).lastrowid
+            root_id = db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, task_type, status, error)
+                   VALUES (?, '__agent__', 'Agent session', 'agent', 'failed', 'old failure')""",
+                (execution_id,),
+            ).lastrowid
+            db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, parent_id, task_type, status, error)
+                   VALUES (?, 'inspect', 'Inspect', ?, 'agent_step', 'failed', 'old step failure')""",
+                (execution_id, root_id),
+            )
+
+        store.initialize()
+        rows = store.get_task_runs(execution_id)
+        workflow_root = next(row for row in rows if row["external_id"] == "__workflow__")
+        workflow_task = next(row for row in rows if row["external_id"] == "workflow:run")
+        legacy_step = next(row for row in rows if row["external_id"] == "inspect")
+        self.assertEqual(workflow_root["status"], "failed")
+        self.assertEqual(workflow_task["status"], "failed")
+        self.assertEqual(legacy_step["parent_id"], workflow_task["id"])
+
+        store.retry_execution(execution_id)
+        retried = store.claim()
+        task = store.claim_next_task(execution_id)
+        self.assertEqual(retried["workflow_attempt"], 2)
+        self.assertEqual(task["definition"]["prompt"], "old prompt")
+
+    def test_worker_recovery_closes_running_task_and_agent_steps(self):
+        execution, task = self.create_and_claim()
+        store.record_agent_event(execution["id"], {
+            "event": "step_started",
+            "task_run_id": task["id"],
+            "step_id": "inspect",
+            "name": "检查文件",
+        })
+        store.recover_worker()
+        rows = store.get_task_runs(execution["id"])
+        states = {row["task_type"]: row["status"] for row in rows}
+        self.assertEqual(states["workflow"], "failed")
+        self.assertEqual(states["workflow_task"], "failed")
+        agent_steps = [row for row in rows if row["task_type"] == "agent_step"]
+        self.assertEqual(agent_steps[0]["status"], "failed")
+        self.assertEqual(store.get_execution(execution["id"])["status"], "failed")
+
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())
