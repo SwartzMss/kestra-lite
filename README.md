@@ -27,7 +27,8 @@
 - 通过进度上报协议记录 Skill 内部阶段、父子步骤、输入输出摘要和日志。
 - Artifact 关联到具体 Task Run，并在 Web 中查看和下载。
 - SQLite 持久化 Workflow、Execution、Task Run、Event 和 Artifact。
-- Worker 单实例锁、失败状态和整次 Execution 重试。
+- Worker 单实例锁、失败状态、Task 级重试和整次 Execution 重试。
+- Task 级重试复用已成功 Task 的输出，只重跑失败节点、其下游节点及 Fail-fast 时尚未执行的 Task。
 - 支持取消排队中的 Execution，或请求 Worker 终止正在运行的 Agent 进程。
 - 支持为每个 Workflow Task 配置超时时间；超时会终止 TRAE CLI 进程树并将 Task 标记为失败。
 - 执行详情轮询更新执行状态、Task、日志和产物。

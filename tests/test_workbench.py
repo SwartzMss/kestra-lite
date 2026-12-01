@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import io
 import os
 import signal
@@ -111,6 +112,147 @@ class WorkbenchStoreTests(unittest.TestCase):
             if row["external_id"] == "__workflow__"
         ]
         self.assertEqual([row["attempt"] for row in roots], [1, 2])
+
+    def test_initialize_adds_task_reuse_metadata_to_existing_database(self):
+        with store.connection(write=True) as db:
+            db.execute("ALTER TABLE task_runs DROP COLUMN reused_from_task_run_id")
+
+        store.initialize()
+
+        with store.connection() as db:
+            columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(task_runs)")
+            }
+        self.assertIn("reused_from_task_run_id", columns)
+
+    def test_task_retry_reuses_successful_tasks_and_resumes_cancelled_tasks(self):
+        workflow_id = store.create_workflow("task-retry-flow", [
+            {"id": "map", "skill": "skill-map", "prompt": "Map", "depends_on": []},
+            {"id": "analyze", "skill": "skill-analyze", "prompt": "Analyze", "depends_on": ["map"]},
+            {"id": "document", "skill": "skill-document", "prompt": "Document", "depends_on": ["analyze"]},
+            {"id": "independent", "skill": "skill-independent", "prompt": "Independent", "depends_on": []},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        store.claim()
+        map_task = store.claim_next_task(execution_id)
+        store.complete_task_run(execution_id, map_task["id"], "Map output")
+        failed_task = store.claim_next_task(execution_id)
+        self.assertEqual(failed_task["definition"]["id"], "analyze")
+        store.fail_task_run(execution_id, failed_task["id"], "temporary failure")
+
+        old_task_runs = {
+            row["external_id"]: row
+            for row in store.get_task_runs(execution_id)
+            if row["task_type"] == "workflow_task" and row["attempt"] == 1
+        }
+        self.assertEqual(old_task_runs["workflow:independent"]["status"], "cancelled")
+
+        self.assertEqual(store.retry_task_run(execution_id, failed_task["id"]), 2)
+        retried_execution = store.claim()
+        self.assertEqual(retried_execution["workflow_attempt"], 2)
+
+        current_tasks = {
+            row["external_id"]: row
+            for row in store.get_task_runs(execution_id)
+            if row["task_type"] == "workflow_task" and row["attempt"] == 2
+        }
+        self.assertEqual(current_tasks["workflow:map"]["status"], "succeeded")
+        self.assertEqual(
+            current_tasks["workflow:map"]["reused_from_task_run_id"],
+            old_task_runs["workflow:map"]["id"],
+        )
+        self.assertEqual(
+            json.loads(current_tasks["workflow:map"]["output_json"])["text"],
+            "Map output",
+        )
+        self.assertEqual(current_tasks["workflow:analyze"]["status"], "queued")
+        self.assertEqual(current_tasks["workflow:document"]["status"], "blocked")
+        self.assertEqual(current_tasks["workflow:independent"]["status"], "queued")
+
+        calls = []
+
+        class FakeAdapter:
+            def run(self, task_execution, on_output):
+                calls.append({
+                    "skill": task_execution["skill_name"],
+                    "dependencies": task_execution["dependency_outputs"],
+                })
+                return f"output:{task_execution['skill_name']}"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(retried_execution)
+
+        self.assertEqual(
+            [call["skill"] for call in calls],
+            ["skill-analyze", "skill-document", "skill-independent"],
+        )
+        self.assertEqual(calls[0]["dependencies"][0]["text"], "Map output")
+        self.assertEqual(calls[1]["dependencies"][0]["text"], "output:skill-analyze")
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual(
+            [
+                row["status"] for row in store.get_task_runs(execution_id)
+                if row["task_type"] == "workflow_task" and row["attempt"] == 2
+            ],
+            ["succeeded", "succeeded", "succeeded", "succeeded"],
+        )
+        events = store.get_events(execution_id)
+        retry_event = next(
+            row for row in events
+            if row["event_type"] == "execution.task_retry_requested"
+        )
+        payload = json.loads(retry_event["payload_json"])
+        self.assertEqual(payload["task_id"], "analyze")
+        self.assertEqual(payload["rerun_task_ids"], ["analyze", "document", "independent"])
+        self.assertEqual(payload["reused_task_ids"], ["map"])
+
+    def test_task_retry_rejects_cancelled_and_stale_task_runs(self):
+        workflow_id = store.create_workflow("invalid-task-retry", [
+            {"id": "first", "skill": "skill-a", "prompt": "A", "depends_on": []},
+            {"id": "second", "skill": "skill-b", "prompt": "B", "depends_on": ["first"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        store.claim()
+        first = store.claim_next_task(execution_id)
+        store.fail_task_run(execution_id, first["id"], "failed")
+        second = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:second" and row["attempt"] == 1
+        )
+        with self.assertRaisesRegex(store.Conflict, "failed Task"):
+            store.retry_task_run(execution_id, second["id"])
+
+        store.retry_task_run(execution_id, first["id"])
+        with self.assertRaises(store.Conflict):
+            store.retry_task_run(execution_id, first["id"])
+
+    def test_full_execution_retry_after_task_retry_recreates_every_task(self):
+        workflow_id = store.create_workflow("full-retry-after-task-retry", [
+            {"id": "first", "skill": "skill-a", "prompt": "A", "depends_on": []},
+            {"id": "second", "skill": "skill-b", "prompt": "B", "depends_on": ["first"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        store.claim()
+        first = store.claim_next_task(execution_id)
+        store.complete_task_run(execution_id, first["id"], "A done")
+        second = store.claim_next_task(execution_id)
+        store.fail_task_run(execution_id, second["id"], "first failure")
+
+        store.retry_task_run(execution_id, second["id"])
+        store.claim()
+        retried_second = store.claim_next_task(execution_id)
+        store.fail_task_run(execution_id, retried_second["id"], "second failure")
+
+        store.retry_execution(execution_id)
+        full_retry = store.claim()
+        self.assertEqual(full_retry["workflow_attempt"], 3)
+        third_attempt = [
+            row for row in store.get_task_runs(execution_id)
+            if row["task_type"] == "workflow_task" and row["attempt"] == 3
+        ]
+        self.assertEqual(len(third_attempt), 2)
+        self.assertTrue(all(row["status"] in {"queued", "blocked"} for row in third_attempt))
+        self.assertTrue(all(row["reused_from_task_run_id"] is None for row in third_attempt))
 
     def test_artifact_is_recorded_as_an_execution_event(self):
         execution, task = self.create_and_claim()
@@ -639,6 +781,9 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())
+        detail_template = (UI_DIR / "templates" / "detail.html").read_text(encoding="utf-8")
+        self.assertIn("task-retry-form", detail_template)
+        self.assertIn("复用历史结果", detail_template)
         self.assertTrue((UI_DIR / "templates" / "workflows.html").is_file())
         paths = {route.path for route in app.routes}
         expected = {
@@ -648,6 +793,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             "/api/executions/{execution_id}/snapshot",
             "/executions/{execution_id}/retry",
             "/executions/{execution_id}/cancel",
+            "/executions/{execution_id}/tasks/{task_run_id}/retry",
         }
         self.assertTrue(expected.issubset(paths))
 
