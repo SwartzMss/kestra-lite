@@ -211,7 +211,7 @@ def execute(execution):
                 task_run_id,
                 f"{task['name']} - 输出",
                 output,
-                f"task-{definition['id']}-attempt-{task['attempt']}.md",
+                f"task-run-{task_run_id}.md",
             )
             _retry_sqlite_busy(
                 lambda: store.complete_task_run(execution_id, task_run_id, output),

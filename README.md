@@ -22,7 +22,7 @@
 - 校验重复 ID、缺失依赖、自依赖和循环依赖。
 - 按拓扑依赖顺序调度 Task；上游 Task 输出会传递给直接依赖的下游 Task。
 - 单 Worker 顺序执行；独立 Task 当前也按顺序运行，不做并行调度。
-- TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json，并显式指定 read-only 沙箱与 never 审批策略。
+- TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json，按执行指定工作区权限，并使用 never 审批策略。
 - 捕获 CLI JSONL 输出流，作为原始 Agent 事件保存，不猜测或依赖未公开的事件字段。
 - 自动发现项目级 / 用户级 Skill，并读取 SKILL.md 中声明的执行阶段；阶段会在 Agent 启动前展示，不要求 Skill 自己创建阶段记录。
 - Agent 按 Kestra Lite 注入的协议上报阶段开始 / 完成；遇到声明的人工确认点时自动暂停 Execution，用户确认或退回修改后继续执行。
@@ -118,7 +118,7 @@ Skill 按以下顺序查找，使用第一个找到的文件：
 
 ### 执行权限与输出
 
-TRAE CLI 固定使用 `--sandbox read-only` 和 `--ask-for-approval never`。纯分析、问答类 Skill 比较适合当前模式；需要写入工作区、修改代码或安装依赖的 Skill 不能假定可执行，应先在实际运行环境验证。平台没有按 Skill 配置写入权限的入口。
+从网页运行单个 Skill 时，默认复制所选 Skill 到新工作区，再以 `--sandbox workspace-write` 执行。新目录不复制原项目的其他文件。如果要使用来源目录，可选择 `read-only` 或明确允许 `workspace-write`。DAG Workflow 在指定的已有目录以 `read-only` 执行。审批策略始终为 `never`。删除执行会清理本次自动新建的工作区；用户选择的已有目录会保留。
 
 Task 必须让 CLI 生成非空的最终消息，Worker 会将其保存为 Markdown 产物，并作为直接下游 Task 的文本上下文。这个文件由 Worker 保存，不代表 Agent 获得了工作目录写入权限。当前尚无结构化输出 Schema 校验。
 
@@ -175,14 +175,14 @@ Skill 可以在正文中增加可选的阶段声明，不改变 TRAE 的标准 S
 
 阶段列表会在 Agent 启动前生成到执行详情中。Kestra Lite 会要求 Agent 在阶段开始 / 完成时调用 phase-start / phase-complete。收到 confirm_after 为 true 的阶段完成事件后，Worker 会停止当前 CLI 进程并进入“等待人工确认”。用户确认或退回修改后，平台重新启动 CLI，并将阶段摘要和人工意见传入提示词，要求继续下一阶段或重新执行当前阶段；这不是恢复原来的 Agent 会话。
 
-**当前人工确认依赖 Agent 正确上报，并非引擎强制审批节点。** 如果 Agent 未上报阶段而直接成功结束，未上报阶段会标记为 `not_reported`，Task 仍可能成功。因此不能把阶段声明当作不可跳过的审批保障。
+需要强制上报的阶段可以设置 `"require_report": true`。如果 Agent 结束时这类阶段没有上报完成，Task 会失败。普通阶段未上报时仍会显示为 `not_reported`。
 
 ## 配置与数据
 
 - 不需要 KESTRA_LITE_REPO 或 KESTRA_LITE_WIKI_API。
 - KESTRA_LITE_DATA 可选，用于指定 SQLite 和产物存储目录；默认是当前目录下的 .kestra-lite/。
 - KESTRA_LITE_BASE_URL 可选，只有 Web 与 Worker 之间不能通过默认的 http://127.0.0.1:8000 通信时才需要设置。
-- TRAE CLI 的模型和登录配置遵循 CLI 自身配置；Kestra Lite 固定使用 --sandbox read-only 与 --ask-for-approval never，避免执行策略随用户默认配置漂移。
+- TRAE CLI 的模型和登录配置遵循 CLI 自身配置；Kestra Lite 显式传入该次执行的沙箱模式和 `--ask-for-approval never`。
 
 ## 项目结构
 

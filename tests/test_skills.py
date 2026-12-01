@@ -82,6 +82,26 @@ description: Component documentation workflow
         self.assertTrue(phases[0]["confirm_after"])
         self.assertFalse(phases[1]["confirm_after"])
 
+    def test_inferred_phases_stop_at_regular_headings_and_ignore_fenced_headings(self):
+        phases = parse_skill_phases(
+            """## Phase 1: Analyze
+Read the input.
+
+~~~markdown
+## Kestra Lite Workflow
+## Phase 9: Example
+~~~
+
+## Publishing
+Wait for human approval.
+
+### Phase 2: Summarize
+Write the summary.
+"""
+        )
+        self.assertEqual([phase["id"] for phase in phases], ["phase-1", "phase-2"])
+        self.assertFalse(phases[0]["confirm_after"])
+
     def test_rejects_duplicate_phase_ids(self):
         with self.assertRaisesRegex(ValueError, "Duplicate Skill phase id"):
             parse_skill_phases(
@@ -102,7 +122,7 @@ description: Component documentation workflow
             with self.assertRaises(SkillNotFound) as error:
                 resolve_skill(workspace, "missing-skill", home=home)
 
-        self.assertIn(".trae/skills/missing-skill/SKILL.md", str(error.exception))
+        self.assertIn(str(Path(".trae", "skills", "missing-skill", "SKILL.md")), str(error.exception))
 
 
 if __name__ == "__main__":

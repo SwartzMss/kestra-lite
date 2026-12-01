@@ -107,6 +107,65 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(resumed_task["definition"]["resume_action"], "approve")
         self.assertIn("确认，继续写作", resumed_task["definition"]["resume_context"])
 
+    def test_agent_events_require_task_scope_and_step_cannot_complete_phase(self):
+        execution, task = self.create_and_claim()
+        store.initialize_skill_phases(execution["id"], task["id"], [
+            {"id": "gate", "name": "Gate", "confirm_after": True},
+        ])
+        store.record_agent_event(execution["id"], {
+            "event": "phase_started", "task_run_id": task["id"], "phase_id": "gate",
+        })
+        with self.assertRaisesRegex(ValueError, "task_run_id"):
+            store.record_agent_event(execution["id"], {"event": "step_completed", "step_id": "unscoped"})
+        with self.assertRaisesRegex(store.Conflict, "Running step"):
+            store.record_agent_event(execution["id"], {
+                "event": "step_completed", "task_run_id": task["id"], "step_id": "gate",
+            })
+        with self.assertRaisesRegex(store.Conflict, "Required human-confirmation"):
+            store.complete_task_run(execution["id"], task["id"], "done")
+
+    def test_terminal_task_closes_nested_agent_steps(self):
+        for outcome, expected in (("complete", "cancelled"), ("fail", "failed")):
+            with self.subTest(outcome=outcome):
+                execution, task = self.create_and_claim()
+                for step_id, parent in (("outer", None), ("inner", "outer")):
+                    store.record_agent_event(execution["id"], {
+                        "event": "step_started", "task_run_id": task["id"],
+                        "step_id": step_id, "parent_step_id": parent,
+                    })
+                if outcome == "complete":
+                    store.complete_task_run(execution["id"], task["id"], "done")
+                    store.complete_execution(execution["id"], execution["root_task_run_id"], "done")
+                else:
+                    store.fail_task_run(execution["id"], task["id"], "failed")
+                steps = [
+                    row for row in store.get_task_runs(execution["id"])
+                    if row["task_type"] == "agent_step"
+                ]
+                self.assertEqual([row["status"] for row in steps], [expected, expected])
+                self.assertTrue(all(row["ended_at"] for row in steps))
+
+    def test_worker_saves_separate_artifacts_for_case_distinct_task_ids(self):
+        workflow_id = store.create_workflow("case-sensitive tasks", [
+            {"id": task_id, "skill": "skill-a", "prompt": task_id}
+            for task_id in ("A", "a")
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                return execution["prompt"]
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+
+        artifacts = [
+            row for row in store.get_artifacts(execution_id)
+            if row["task_type"] == "workflow_task"
+        ]
+        self.assertEqual([Path(row["path"]).read_text(encoding="utf-8") for row in artifacts], ["A", "a"])
+        self.assertEqual(len({row["path"].casefold() for row in artifacts}), 2)
+
     def test_skill_phase_revision_requeues_the_confirmed_phase(self):
         execution, task = self.create_and_claim()
         phases = [{"id": "collect", "name": "收集", "confirm_after": True}]
@@ -230,6 +289,26 @@ class WorkbenchStoreTests(unittest.TestCase):
             if row["id"] == task["id"]
         )
         self.assertEqual(current["status"], "running")
+
+    def test_required_skill_phase_must_be_reported_before_task_completion(self):
+        execution, task = self.create_and_claim()
+        store.initialize_skill_phases(execution["id"], task["id"], [
+            {"id": "check", "name": "Check sample", "require_report": True},
+        ])
+
+        with self.assertRaisesRegex(store.Conflict, "Check sample"):
+            store.complete_task_run(execution["id"], task["id"], "Agent returned text")
+
+        store.record_agent_event(execution["id"], {
+            "event": "phase_completed",
+            "task_run_id": task["id"],
+            "phase_id": "check",
+        })
+        store.complete_task_run(execution["id"], task["id"], "Sample checked")
+        self.assertTrue(any(
+            row["id"] == task["id"] and row["status"] == "succeeded"
+            for row in store.get_task_runs(execution["id"])
+        ))
 
     def test_skill_phases_must_be_reported_in_declared_order(self):
         execution, task = self.create_and_claim()
@@ -686,6 +765,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                    VALUES (?, '__agent__', 'Agent session', 'agent', 'queued')""",
                 (execution_id,),
             )
+            db.execute("ALTER TABLE executions DROP COLUMN event_count")
         store.initialize()
         rows = store.get_task_runs(execution_id)
         self.assertTrue(any(row["external_id"] == "__workflow__" for row in rows))
@@ -762,8 +842,18 @@ class WorkbenchStoreTests(unittest.TestCase):
             "step_id": "inspect",
             "name": "检查文件",
         })
+        store.initialize_skill_phases(execution["id"], task["id"], [
+            {"id": "first", "name": "First"},
+            {"id": "second", "name": "Second"},
+        ])
+        store.record_agent_event(execution["id"], {
+            "event": "phase_started", "task_run_id": task["id"], "phase_id": "first",
+        })
         store.recover_worker()
         rows = store.get_task_runs(execution["id"])
+        phases = [row for row in rows if row["task_type"] == "skill_phase"]
+        self.assertEqual([row["status"] for row in phases], ["failed", "not_reported"])
+        self.assertTrue(all(row["ended_at"] for row in phases))
         states = {row["task_type"]: row["status"] for row in rows}
         self.assertEqual(states["workflow"], "failed")
         self.assertEqual(states["workflow_task"], "failed")
@@ -1330,6 +1420,59 @@ class WorkbenchStoreTests(unittest.TestCase):
         events = store.get_events(execution_id)
         self.assertTrue(any(row["event_type"] == "execution.cancelled" for row in events))
 
+    def test_delete_execution_requires_terminal_state_and_does_not_reuse_id(self):
+        execution, task = self.create_and_claim()
+        execution_id = execution["id"]
+        with self.assertRaises(store.Conflict):
+            store.delete_execution(execution_id)
+
+        original = self.data_dir / "original.txt"
+        original.write_text("keep", encoding="utf-8")
+        managed = self.data_dir / "artifacts" / str(execution_id) / "copy.txt"
+        managed.parent.mkdir(parents=True)
+        managed.write_text("keep", encoding="utf-8")
+        store.add_artifact(execution_id, task["id"], "copy.txt", managed, "text/plain", 4)
+        store.request_cancel_execution(execution_id)
+        store.finish_cancel_execution(execution_id, execution["root_task_run_id"])
+
+        store.delete_execution(execution_id)
+        self.assertIsNone(store.get_execution(execution_id))
+        self.assertFalse(store.get_task_runs(execution_id))
+        self.assertFalse(store.get_events(execution_id))
+        self.assertFalse(store.get_artifacts(execution_id))
+        self.assertFalse(managed.exists())
+        self.assertEqual(original.read_text(encoding="utf-8"), "keep")
+        new_id = store.create_execution("code-review", "Run again.", str(self.data_dir), "trae")
+        self.assertGreater(new_id, execution_id)
+
+    def test_new_workspace_copies_skill_and_leaves_source_files_untouched(self):
+        source_skill = self.data_dir / ".trae" / "skills" / "code-review"
+        (source_skill / "sample.txt").write_text("fixture", encoding="utf-8")
+        source_file = self.data_dir / "project.txt"
+        source_file.write_text("original", encoding="utf-8")
+
+        response = web_module.create_execution(
+            token=web_module.CSRF, skill_name="code-review",
+            prompt="", workspace=str(self.data_dir),
+        )
+        execution_id = int(response.headers["location"].rsplit("/", 1)[-1])
+        execution = store.claim()
+        self.assertEqual(execution["id"], execution_id)
+        self.assertEqual(execution["sandbox_mode"], "workspace-write")
+        new_workspace = Path(execution["workspace"])
+        self.assertEqual(new_workspace.parent, self.data_dir / "workspaces")
+        sample = new_workspace / ".trae" / "skills" / "code-review" / "sample.txt"
+        self.assertEqual(sample.read_text(encoding="utf-8"), "fixture")
+        self.assertFalse((new_workspace / "project.txt").exists())
+        sample.write_text("changed", encoding="utf-8")
+        self.assertEqual((source_skill / "sample.txt").read_text(encoding="utf-8"), "fixture")
+
+        store.request_cancel_execution(execution_id)
+        store.finish_cancel_execution(execution_id, execution["root_task_run_id"])
+        store.delete_execution(execution_id)
+        self.assertFalse(new_workspace.exists())
+        self.assertEqual(source_file.read_text(encoding="utf-8"), "original")
+
     def test_running_execution_cancel_waits_for_worker_finalization(self):
         execution, task = self.create_and_claim()
         store.record_agent_event(execution["id"], {
@@ -1433,7 +1576,7 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())
-        detail_template = (UI_DIR / "templates" / "detail.html").read_text(encoding="utf-8")
+        detail_template = (UI_DIR / "templates" / "execution_flow.html").read_text(encoding="utf-8")
         self.assertIn("task-retry-form", detail_template)
         self.assertIn("复用历史结果", detail_template)
         self.assertTrue((UI_DIR / "templates" / "workflows.html").is_file())

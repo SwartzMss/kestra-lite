@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}删除执行 #{{ execution.id }} · Kestra Lite{% endblock %}
+{% block content %}
+<div class="content">
+  <section class="surface launch-form">
+    <h1 id="delete-title">删除执行 #{{ execution.id }}？</h1>
+    <p>{{ execution.skill_name }} · {{ statuses[execution.status] }}</p>
+    <p id="delete-effect" class="muted">将永久删除执行记录、日志和产物。{% if execution.managed_workspace %}这次执行专用的新工作区也会一起删除。{% endif %}</p>
+    <form action="/executions/{{ execution.id }}/delete" method="post" class="inline-form" aria-labelledby="delete-title" aria-describedby="delete-effect">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <a class="button ghost" href="/">取消</a>
+      <button class="danger" type="submit">确认删除</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

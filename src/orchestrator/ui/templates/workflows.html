@@ -57,7 +57,7 @@
     <div class="section-heading"><h2>Workflow 列表</h2><span class="muted">{{ workflows|length }} 个</span></div>
     <div class="table-scroll" role="region" aria-label="Workflow 列表" tabindex="0">
       <table>
-        <thead><tr><th scope="col">Workflow</th><th scope="col">类型</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行（UTC）</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">Workflow</th><th scope="col">类型</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行（北京时间）</th><th scope="col">操作</th></tr></thead>
         <tbody>
         {% for item in workflows %}
         <tr>
@@ -65,7 +65,7 @@
           <td>{% if item.agent == 'workflow' %}<span class="tag">DAG Workflow</span>{% else %}<span class="tag">Skill Shortcut</span>{% endif %}</td>
           <td>{{ item.task_count }}</td>
           <td>{{ item.execution_count }}</td>
-          <td>{{ item.last_execution_at or '—' }}</td>
+          <td>{{ item.last_execution_at|beijing_time }}</td>
           <td>
             {% if item.agent == 'workflow' %}
             <form action="/workflows/{{ item.id }}/executions" method="post" class="workflow-run-form">

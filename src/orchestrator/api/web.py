@@ -4,22 +4,27 @@ import mimetypes
 import re
 import secrets
 import shutil
+import stat
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, Form, Header, HTTPException, Request
+from fastapi import FastAPI, Form, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from orchestrator.skills import SkillNotFound, resolve_skill
+from orchestrator.skills import SkillNotFound, list_skill_names, resolve_skill
+from orchestrator.api.execution_view import beijing_time, execution_overview, flow_view, phase_reporting_incomplete
 from orchestrator.storage import store
 
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui"
+DEFAULT_SKILL_PROMPT = "按照所选 Skill 的说明执行完整流程。"
 CSRF = secrets.token_urlsafe(32)
 STATUS = {
     "queued": "排队中",
@@ -36,15 +41,16 @@ STATUS = {
 RUN_STATES = ("queued", "running", "awaiting_input", "cancelling", "succeeded", "failed", "cancelled")
 TABS = {
     "overview": "概览",
-    "steps": "步骤",
+    "flow": "流程",
     "logs": "日志",
     "outputs": "产物",
 }
+FLOW_VIEW_ALIASES = {"steps": "flow", "gantt": "flow", "topology": "flow"}
 
 
 class AgentEvent(BaseModel):
     event: str = Field(min_length=1, max_length=40)
-    task_run_id: int | None = Field(default=None, gt=0)
+    task_run_id: int = Field(gt=0)
     step_id: str | None = Field(default=None, max_length=120)
     phase_id: str | None = Field(default=None, max_length=80)
     name: str | None = Field(default=None, max_length=160)
@@ -68,6 +74,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1
 app.mount("/static", StaticFiles(directory=UI_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=UI_DIR / "templates")
 templates.env.globals.update(csrf=CSRF, statuses=STATUS)
+templates.env.filters["beijing_time"] = beijing_time
 
 
 def protect(token):
@@ -89,6 +96,36 @@ def _resolve_workspace(workspace):
     return str(working_dir)
 
 
+def _skip_linked_skill_entries(directory, names):
+    skipped = []
+    for name in names:
+        entry = (Path(directory) / name).lstat()
+        if (
+            name in {".git", "__pycache__"} or stat.S_ISLNK(entry.st_mode)
+            or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            skipped.append(name)
+    return skipped
+
+
+def _create_managed_workspace(skill):
+    root = store.DATA / "workspaces"
+    root.mkdir(parents=True, exist_ok=True)
+    if root.resolve() != store.DATA.resolve() / "workspaces":
+        raise OSError("工作区存储目录无法使用。")
+    workspace = Path(tempfile.mkdtemp(prefix="run-", dir=root))
+    try:
+        shutil.copytree(
+            Path(skill["path"]).parent,
+            workspace / ".trae" / "skills" / skill["name"],
+            ignore=_skip_linked_skill_entries,
+        )
+    except BaseException:
+        shutil.rmtree(workspace, ignore_errors=True)
+        raise
+    return workspace
+
+
 def _event_rows(rows):
     result = []
     for row in rows:
@@ -99,22 +136,40 @@ def _event_rows(rows):
 
 
 @app.get("/")
-def index(request: Request, q: str = "", status: str = "", launch: bool = False):
+def index(request: Request, q: str = "", status: str = "", launch: bool = False, workspace: str = ""):
     q = q.strip()[:160]
     status = status if status in RUN_STATES else ""
     executions = store.list_executions(q, status)
+    workspace = workspace or str(Path.cwd())
+    skills = []
+    workspace_error = ""
+    if launch:
+        try:
+            workspace = _resolve_workspace(workspace)
+            skills = list_skill_names(workspace)
+        except HTTPException as error:
+            workspace_error = error.detail
     return templates.TemplateResponse(
         request=request,
         name="index.html",
         context={
             "executions": executions,
+            "deletable_states": store.DELETABLE_EXECUTION_STATES,
             "q": q,
             "status": status,
             "run_states": RUN_STATES,
             "launch": launch,
-            "workspace_default": str(Path.cwd()),
+            "workspace_default": workspace,
+            "workspace_error": workspace_error,
+            "skills": skills,
         },
     )
+
+
+@app.get("/skills")
+def skills_for_workspace(workspace: Annotated[str, Query(min_length=1, max_length=2000)]):
+    workspace = _resolve_workspace(workspace)
+    return {"workspace": workspace, "skills": list_skill_names(workspace)}
 
 
 @app.get("/workflows")
@@ -175,24 +230,39 @@ def create_workflow_execution(
 def create_execution(
     token: str = Form(max_length=128),
     skill_name: str = Form(max_length=80),
-    prompt: str = Form(max_length=20000),
     workspace: str = Form(max_length=2000),
+    prompt: str = Form(default="", max_length=20000),
+    workspace_mode: Annotated[str, Form()] = "new",
 ):
     protect(token)
     skill_name = skill_name.strip()
-    prompt = prompt.strip()
+    prompt = prompt.strip() or DEFAULT_SKILL_PROMPT
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", skill_name):
         raise HTTPException(422, "Skill 名称只允许字母、数字、点、下划线和连字符。")
-    if not prompt:
-        raise HTTPException(422, "请填写本次执行任务。")
+    if workspace_mode != "new" and workspace_mode not in store.SANDBOX_MODES:
+        raise HTTPException(422, "不支持的工作区权限。")
     working_dir = _resolve_workspace(workspace)
+    managed = None
+    execution_id = None
     try:
-        resolve_skill(working_dir, skill_name)
-        execution_id = store.create_execution(skill_name, prompt, working_dir, "trae")
+        skill = resolve_skill(working_dir, skill_name)
+        if workspace_mode == "new":
+            managed = _create_managed_workspace(skill)
+            working_dir = str(managed)
+        execution_id = store.create_execution(
+            skill_name, prompt, working_dir, "trae",
+            sandbox_mode="workspace-write" if managed else workspace_mode,
+            managed_workspace=managed is not None,
+        )
     except SkillNotFound as error:
         raise HTTPException(422, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    except OSError as error:
+        raise HTTPException(500, "无法准备新工作区。") from error
+    finally:
+        if managed is not None and execution_id is None:
+            shutil.rmtree(managed, ignore_errors=True)
     return redirect_execution(execution_id)
 
 
@@ -205,12 +275,9 @@ def execution_detail(
     execution = store.get_execution(execution_id)
     if execution is None:
         raise HTTPException(404, "找不到这次 Execution。")
+    tab = FLOW_VIEW_ALIASES.get(tab, tab)
     tab = tab if tab in TABS else "overview"
     task_runs = store.get_task_runs(execution_id)
-    current_attempt = max(
-        (row["attempt"] for row in task_runs if row["external_id"] == "__workflow__"),
-        default=1,
-    )
     event_rows = store.get_events(execution_id, limit=store.EVENT_PAGE_SIZE + 1)
     initial_has_more_events = len(event_rows) > store.EVENT_PAGE_SIZE
     events = _event_rows(event_rows[:store.EVENT_PAGE_SIZE])
@@ -227,7 +294,10 @@ def execution_detail(
         context={
             "execution": execution,
             "task_runs": task_runs,
-            "current_attempt": current_attempt,
+            "flow": flow_view(execution, task_runs) if tab == "flow" else None,
+            "overview": execution_overview(execution, task_runs) if tab == "overview" else None,
+            "task_input": execution["prompt"] if execution["prompt"] != DEFAULT_SKILL_PROMPT else "",
+            "reporting_incomplete": phase_reporting_incomplete(execution, task_runs),
             "events": events,
             "initial_has_more_events": initial_has_more_events,
             "artifacts": artifacts,
@@ -241,11 +311,19 @@ def execution_detail(
 
 
 @app.get("/api/executions/{execution_id}/snapshot")
-def execution_snapshot(execution_id: int, after: int = 0):
+def execution_snapshot(execution_id: int, after: int = 0, view: str = ""):
     snapshot = store.snapshot(execution_id, after)
     if snapshot is None:
         raise HTTPException(404, "找不到这次 Execution。")
+    if FLOW_VIEW_ALIASES.get(view, view) == "flow":
+        snapshot["flow_html"] = templates.get_template("execution_flow.html").render(
+            execution=snapshot["execution"],
+            flow=flow_view(snapshot["execution"], snapshot["task_runs"]),
+        )
+    elif view == "overview":
+        snapshot["overview"] = execution_overview(snapshot["execution"], snapshot["task_runs"])
     snapshot["events"] = _event_rows(snapshot["events"])
+    snapshot["reporting_incomplete"] = phase_reporting_incomplete(snapshot["execution"], snapshot["task_runs"])
     snapshot["execution"]["status_label"] = STATUS[snapshot["execution"]["status"]]
     return JSONResponse(snapshot)
 
@@ -265,7 +343,7 @@ def receive_agent_event(
             execution = store.get_execution(execution_id)
             if execution is None:
                 raise HTTPException(404, "找不到这次 Execution。")
-            if event.task_run_id is None or store.get_running_task_run(
+            if store.get_running_task_run(
                 execution_id, event.task_run_id
             ) is None:
                 raise HTTPException(409, "Artifact 必须关联当前运行中的 Workflow Task。")
@@ -356,6 +434,32 @@ def cancel_execution(
     except store.Conflict as error:
         raise HTTPException(409, str(error)) from error
     return redirect_execution(execution_id)
+
+
+@app.get("/executions/{execution_id}/delete")
+def confirm_delete_execution(request: Request, execution_id: int):
+    execution = store.get_execution(execution_id)
+    try:
+        store.check_execution_deletable(execution)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except store.Conflict as error:
+        raise HTTPException(409, str(error)) from error
+    return templates.TemplateResponse(
+        request=request, name="delete_execution.html", context={"execution": execution}
+    )
+
+
+@app.post("/executions/{execution_id}/delete")
+def delete_execution(execution_id: int, token: str = Form(max_length=128)):
+    protect(token)
+    try:
+        store.delete_execution(execution_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except store.Conflict as error:
+        raise HTTPException(409, str(error)) from error
+    return RedirectResponse("/", status_code=303)
 
 
 @app.post("/executions/{execution_id}/tasks/{task_run_id}/retry")

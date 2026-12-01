@@ -16,19 +16,18 @@
 {% endif %}
 {% endblock %}
 {% block content %}
-<nav class="section-tabs" aria-label="Execution 详情">
+<nav class="section-tabs execution-tabs" aria-label="Execution 详情">
   {% for key, label in tabs.items() %}<a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
 </nav>
-<div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-initial-event-id="{{ initial_event_id }}" data-has-more-events="{{ 'true' if initial_has_more_events else 'false' }}" data-csrf="{{ csrf }}">
+<div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-status="{{ execution.status }}" data-initial-event-id="{{ initial_event_id }}" data-has-more-events="{{ 'true' if initial_has_more_events else 'false' }}">
   <section class="surface execution-header" aria-labelledby="execution-title">
     <div class="execution-main">
-      <span id="execution-status" class="state {{ execution.status }}">{{ statuses[execution.status] }}</span>
+      <span id="execution-status" class="state {{ 'not_reported' if reporting_incomplete else execution.status }}">{{ '阶段未验证' if reporting_incomplete else statuses[execution.status] }}</span>
       <div>
         <h1 id="execution-title">{{ execution.skill_name }} <span class="run-id mono">#{{ execution.id }}</span></h1>
-        <div class="metadata"><span>{% if execution.agent == 'workflow' %}Workflow · TRAE CLI{% else %}{{ execution.agent|upper }} CLI{% endif %}</span><span>{{ execution.created_at }} UTC</span><span>{{ execution.workspace }}</span></div>
+        <div class="metadata"><span>{% if execution.agent == 'workflow' %}Workflow · TRAE CLI{% else %}{{ execution.agent|upper }} CLI{% endif %}</span><span>{{ execution.created_at|beijing_time }}</span><span>{{ execution.workspace }}</span></div>
       </div>
     </div>
-    <div class="execution-meta"><span>任务：{{ execution.prompt }}</span></div>
   </section>
 
   {% if execution.status == 'awaiting_input' and pending_input %}
@@ -51,68 +50,81 @@
   </section>
   {% endif %}
 
-  {% if tab == 'overview' or tab == 'steps' %}
-  <section class="surface panel">
-    <div class="section-heading"><h2>Task Runs</h2><span class="muted" id="task-run-count">{{ task_runs|length }} 个步骤</span></div>
-    <ol class="task-run-list" id="task-run-list">
-      {% for task in task_runs %}
-      <li class="task-run-item {{ task.status }} {% if task.parent_id %}nested{% endif %}" data-task-run-id="{{ task.id }}" {% if task.parent_id %}style="margin-inline-start: 1.4rem"{% endif %}>
-        <div class="task-run-marker"></div>
-        <div class="task-run-content">
-          <div class="task-run-heading"><strong>{{ task.name }}</strong>{{ state_badge(task.status) }}{% if task.task_type == 'skill_phase' %}<span class="tag">Skill 阶段</span>{% endif %}{% if task.reused_from_task_run_id %}<span class="tag">复用历史结果</span>{% endif %}</div>
-          <div class="metadata"><span>{% if task.reused_from_task_run_id %}复用来源 #{{ task.reused_from_task_run_id }}{% else %}尝试 {{ task.attempt }}{% endif %}</span><span>{{ task.started_at or '等待执行' }}</span>{% if task.ended_at %}<span>{{ task.ended_at }}</span>{% endif %}</div>
-          {% if execution.status == 'failed' and task.task_type == 'workflow_task' and task.attempt == current_attempt and task.status == 'failed' %}
-          <form action="/executions/{{ execution.id }}/tasks/{{ task.id }}/retry" method="post" class="inline-form task-retry-form">
-            <input type="hidden" name="token" value="{{ csrf }}"><button class="primary" type="submit">{{ icon('refresh') }} 重试此 Task</button>
-          </form>
-          {% endif %}
-          {% if task.error %}<p class="error-text">{{ task.error }}</p>{% endif %}
-          {% if task.input_json != '{}' %}<details><summary>输入</summary><pre>{{ task.input_json }}</pre></details>{% endif %}
-          {% if task.output_json != '{}' %}<details><summary>输出</summary><pre>{{ task.output_json }}</pre></details>{% endif %}
-        </div>
-      </li>
-      {% endfor %}
-    </ol>
-    {% if not task_runs %}<p class="muted">等待 Worker 领取任务。</p>{% endif %}
-  </section>
+  {% if tab == 'flow' %}
+  <div id="execution-flow" class="flow-view">{% include "execution_flow.html" %}</div>
   {% endif %}
 
-  {% if tab == 'overview' or tab == 'logs' %}
+  {% if tab == 'logs' %}
   <section class="surface panel">
-    <div class="section-heading"><h2>Execution Events</h2><span class="muted">实时事件流</span></div>
+    <div class="section-heading"><h2>执行日志</h2><span class="muted">实时事件流</span></div>
+    <p class="muted" id="phase-reporting-note"{% if not reporting_incomplete %} hidden{% endif %}>TRAE 没有上报全部阶段，无法确认这些步骤是否完成。</p>
+    <p class="error-text" id="execution-error"{% if not execution.error %} hidden{% endif %}>{{ execution.error }}</p>
     <pre class="event-stream" id="event-stream">{% for event in events %}{% if event.event_type == 'agent.stream' %}{{ event.payload.line }}{% elif event.payload.message is defined %}[{{ event.event_type }}] {{ event.payload.message }}{% else %}[{{ event.event_type }}] {{ event.payload|tojson }}{% endif %}
 {% endfor %}</pre>
   </section>
   {% endif %}
 
-  {% if tab == 'overview' or tab == 'outputs' %}
-  <section class="surface panel">
-    <div class="section-heading"><h2>Artifacts</h2><span class="muted" id="artifact-count">{{ artifacts|length }} 个文件</span></div>
-    <ul class="artifact-list" id="artifact-list">
-      {% for artifact in artifacts %}
-      <li><span>{{ icon('file') }} {{ artifact.name }}</span><small class="muted">{{ artifact.size }} bytes · 尝试 {{ artifact.attempt or 1 }}</small><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a></li>
-      {% else %}<li class="muted" id="no-artifacts">暂无产物。</li>{% endfor %}
-    </ul>
-    {% if execution.output_text %}<h3>最终输出</h3><pre id="final-output">{{ execution.output_text }}</pre>{% else %}<pre id="final-output" hidden></pre>{% endif %}
+  {% if tab == 'overview' %}
+  <section class="surface panel overview-panel" id="overview-summary" aria-labelledby="overview-title"{% if execution.status == 'failed' %} hidden{% endif %}>
+    <h2 id="overview-title">执行摘要</h2>
+    <dl class="overview-facts" id="execution-overview">
+      <div><dt>已用时间</dt><dd id="overview-elapsed">{{ (overview.elapsed_seconds ~ ' 秒') if overview.elapsed_seconds is not none else '尚未开始' }}</dd></div>
+      <div><dt id="overview-kind">{{ overview.kind }}进度</dt><dd><span id="overview-completed">{{ ('已完成 ' ~ overview.completed ~ ' / ' ~ overview.total) if overview.total else '等待步骤' }}</span><small id="overview-unreported"{% if not overview.unreported %} hidden{% endif %}>{{ overview.unreported }} 个未上报</small></dd></div>
+    </dl>
+    {% if task_input %}
+    <details class="overview-input"><summary>任务输入</summary><pre>{{ task_input }}</pre></details>
+    {% endif %}
+  </section>
+  <section class="surface panel result-panel" id="execution-result" aria-labelledby="result-title"{% if execution.status == 'failed' or not execution.output_text %} hidden{% endif %}>
+    <h2 id="result-title">最终结果</h2>
+    <pre id="final-output">{{ execution.output_text }}</pre>
   </section>
   {% endif %}
-  {% if execution.error %}<section class="surface panel"><h2>错误信息</h2><p class="error-text">{{ execution.error }}</p></section>{% endif %}
+
+  {% if tab == 'outputs' %}
+  <section class="surface panel" aria-labelledby="artifact-title">
+    <div class="section-heading"><h2 id="artifact-title">可下载文件</h2><span class="muted" id="artifact-count">{{ artifacts|length }} 个文件</span></div>
+    <ul class="artifact-list" id="artifact-list">
+      {% for artifact in artifacts %}
+      <li><span>{{ icon('file') }} {{ '最终结果' if artifact.task_type == 'workflow' and artifact.name == 'Final output' else artifact.name }}</span><small class="muted">{{ artifact.size }} bytes · 尝试 {{ artifact.attempt or 1 }}</small><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a></li>
+      {% else %}<li class="muted" id="no-artifacts">暂无产物。</li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
 </div>
 <script>
 (() => {
   const root = document.getElementById("execution-live");
   if (!root) return;
   const executionId = root.dataset.executionId;
-  const csrfToken = root.dataset.csrf || "";
   let lastEventId = Number(root.dataset.initialEventId || 0);
   let hasMoreEvents = root.dataset.hasMoreEvents === "true";
   const terminal = new Set(["succeeded", "failed", "cancelled", "awaiting_input"]);
   const statusLabels = {{ statuses|tojson }};
   const statusNode = document.getElementById("execution-status");
-  const taskList = document.getElementById("task-run-list");
+  const flowNode = document.getElementById("execution-flow");
+  const overviewNode = document.getElementById("execution-overview");
   const eventStream = document.getElementById("event-stream");
+  const reportingNote = document.getElementById("phase-reporting-note");
+  const executionError = document.getElementById("execution-error");
   const artifactList = document.getElementById("artifact-list");
   const outputNode = document.getElementById("final-output");
+  let pendingFlow;
+
+  function updateFlow() {
+    if (!pendingFlow || flowNode.contains(document.activeElement)) return;
+    const openRows = [...flowNode.querySelectorAll(".gantt-details[open]")].map(details => details.closest("tr").id);
+    const scrollLeft = flowNode.querySelector(".gantt-scroll")?.scrollLeft || 0;
+    flowNode.innerHTML = pendingFlow;
+    pendingFlow = "";
+    const scroll = flowNode.querySelector(".gantt-scroll");
+    if (scroll) scroll.scrollLeft = scrollLeft;
+    for (const rowId of openRows) {
+      const details = document.getElementById(rowId)?.querySelector(".gantt-details");
+      if (details) details.open = true;
+    }
+  }
+  flowNode?.addEventListener("focusout", () => window.setTimeout(updateFlow));
 
   function addText(parent, tag, className, text) {
     const node = document.createElement(tag);
@@ -120,61 +132,6 @@
     node.textContent = text;
     parent.appendChild(node);
     return node;
-  }
-
-  function renderTasks(tasks, executionStatus) {
-    if (!taskList) return;
-    const currentAttempt = Math.max(
-      1,
-      ...tasks.filter(task => task.external_id === "__workflow__").map(task => Number(task.attempt))
-    );
-    taskList.replaceChildren();
-    for (const task of tasks) {
-      const item = document.createElement("li");
-      item.className = "task-run-item " + task.status;
-      if (task.parent_id) item.style.marginInlineStart = "1.4rem";
-      addText(item, "div", "task-run-marker", "");
-      const body = addText(item, "div", "task-run-content", "");
-      const heading = addText(body, "div", "task-run-heading", "");
-      addText(heading, "strong", "", task.name);
-      addText(heading, "span", "state " + task.status, statusLabels[task.status] || task.status);
-      if (task.task_type === "skill_phase") addText(heading, "span", "tag", "Skill 阶段");
-      if (task.reused_from_task_run_id) addText(heading, "span", "tag", "复用历史结果");
-      const attemptText = task.reused_from_task_run_id
-        ? "复用来源 #" + task.reused_from_task_run_id
-        : "尝试 " + task.attempt;
-      addText(body, "div", "metadata", attemptText + " · " + (task.started_at || "等待执行") + (task.ended_at ? " · " + task.ended_at : ""));
-      if (executionStatus === "failed" && task.task_type === "workflow_task"
-          && Number(task.attempt) === currentAttempt && task.status === "failed") {
-        const form = document.createElement("form");
-        form.action = "/executions/" + executionId + "/tasks/" + task.id + "/retry";
-        form.method = "post";
-        form.className = "inline-form task-retry-form";
-        const token = document.createElement("input");
-        token.type = "hidden";
-        token.name = "token";
-        token.value = csrfToken;
-        form.appendChild(token);
-        const retryButton = addText(form, "button", "primary", "重试此 Task");
-        retryButton.type = "submit";
-        body.appendChild(form);
-      }
-      if (task.error) addText(body, "p", "error-text", task.error);
-      if (task.input_json && task.input_json !== "{}") {
-        const details = addText(body, "details", "", "");
-        addText(details, "summary", "", "输入");
-        addText(details, "pre", "", task.input_json);
-      }
-      if (task.output_json && task.output_json !== "{}") {
-        const details = addText(body, "details", "", "");
-        addText(details, "summary", "", "输出");
-        addText(details, "pre", "", task.output_json);
-      }
-      item.appendChild(body);
-      taskList.appendChild(item);
-    }
-    const count = document.getElementById("task-run-count");
-    if (count) count.textContent = tasks.length + " 个步骤";
   }
 
   function eventText(event) {
@@ -189,7 +146,8 @@
     artifactList.replaceChildren();
     for (const artifact of artifacts) {
       const item = document.createElement("li");
-      addText(item, "span", "", artifact.name);
+      const name = artifact.task_type === "workflow" && artifact.name === "Final output" ? "最终结果" : artifact.name;
+      addText(item, "span", "", name);
       addText(item, "small", "muted", artifact.size + " bytes · 尝试 " + (artifact.attempt || 1));
       const link = addText(item, "a", "", "下载");
       link.href = "/executions/" + executionId + "/artifacts/" + artifact.id;
@@ -203,7 +161,8 @@
 
   async function poll() {
     try {
-      const response = await fetch("/api/executions/" + executionId + "/snapshot?after=" + lastEventId, {cache: "no-store"});
+      const view = flowNode ? "&view=flow" : overviewNode ? "&view=overview" : "";
+      const response = await fetch("/api/executions/" + executionId + "/snapshot?after=" + lastEventId + view, {cache: "no-store"});
       if (!response.ok) return;
       const data = await response.json();
       const execution = data.execution;
@@ -211,13 +170,31 @@
         window.location.reload();
         return;
       }
-      statusNode.className = "state " + execution.status;
-      statusNode.textContent = statusLabels[execution.status] || execution.status;
-      renderTasks(data.task_runs, execution.status);
+      statusNode.className = "state " + (data.reporting_incomplete ? "not_reported" : execution.status);
+      statusNode.textContent = data.reporting_incomplete ? "阶段未验证" : statusLabels[execution.status] || execution.status;
+      if (reportingNote) reportingNote.hidden = !data.reporting_incomplete;
+      if (executionError) {
+        executionError.hidden = !execution.error;
+        executionError.textContent = execution.error || "";
+      }
+      if (overviewNode && data.overview) {
+        document.getElementById("overview-summary").hidden = execution.status === "failed";
+        const summary = data.overview;
+        document.getElementById("overview-elapsed").textContent = summary.elapsed_seconds === null ? "尚未开始" : summary.elapsed_seconds + " 秒";
+        document.getElementById("overview-kind").textContent = summary.kind + "进度";
+        document.getElementById("overview-completed").textContent = summary.total ? "已完成 " + summary.completed + " / " + summary.total : "等待步骤";
+        const unreported = document.getElementById("overview-unreported");
+        unreported.hidden = !summary.unreported;
+        unreported.textContent = summary.unreported + " 个未上报";
+      }
+      if (flowNode && typeof data.flow_html === "string") {
+        pendingFlow = data.flow_html;
+        updateFlow();
+      }
       renderArtifacts(data.artifacts);
-      if (execution.output_text && outputNode) {
-        outputNode.hidden = false;
-        outputNode.textContent = execution.output_text;
+      if (outputNode) {
+        document.getElementById("execution-result").hidden = execution.status === "failed" || !execution.output_text;
+        outputNode.textContent = execution.output_text || "";
       }
       for (const event of data.events) {
         if (eventStream) eventStream.textContent += eventText(event) + "\n";
@@ -230,7 +207,7 @@
     }
   }
 
-  if (!terminal.has(statusNode.classList[1]) || hasMoreEvents) window.setTimeout(poll, 1200);
+  if (!terminal.has(root.dataset.status) || hasMoreEvents) window.setTimeout(poll, 1200);
 })();
 </script>
 {% endblock %}

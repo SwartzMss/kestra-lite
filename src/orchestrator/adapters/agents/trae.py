@@ -31,6 +31,9 @@ class TraeAdapter(AgentAdapter):
         workspace = Path(execution["workspace"]).expanduser().resolve()
         if not workspace.is_dir():
             raise RuntimeError(f"工作目录不存在或不是目录：{workspace}")
+        sandbox_mode = execution.get("sandbox_mode", "read-only")
+        if sandbox_mode not in {"read-only", "workspace-write"}:
+            raise ValueError("不支持的工作区权限。")
 
         event_helper = Path(__file__).resolve().parents[2] / "event_cli.py"
         helper_command = (
@@ -45,7 +48,7 @@ class TraeAdapter(AgentAdapter):
             command = [
                 executable,
                 "--sandbox",
-                "read-only",
+                sandbox_mode,
                 "--ask-for-approval",
                 "never",
                 "exec",
