@@ -8,8 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import store
-from .sources import git, wiki_sources
+from orchestrator.adapters.sources import git, wiki_sources
+from orchestrator.storage import store
 
 
 @contextmanager

@@ -13,10 +13,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import store
+from orchestrator.storage import store
 
 
-ROOT = Path(__file__).parent
+UI_DIR = Path(__file__).resolve().parents[1] / "ui"
 CSRF = secrets.token_urlsafe(32)
 REPOSITORY = os.environ.get("KESTRA_LITE_REPO")
 WIKI_API = os.environ.get("KESTRA_LITE_WIKI_API")
@@ -38,8 +38,8 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
-app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
-templates = Jinja2Templates(directory=ROOT / "templates")
+app.mount("/static", StaticFiles(directory=UI_DIR / "static"), name="static")
+templates = Jinja2Templates(directory=UI_DIR / "templates")
 templates.env.globals.update(csrf=CSRF, statuses=STATUS, labels=store.LABELS)
 
 
