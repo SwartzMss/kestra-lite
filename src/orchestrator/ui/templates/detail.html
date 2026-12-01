@@ -14,7 +14,7 @@
     <div class="execution-main">
       {{ state_badge(run.status) }}
       <div><h1 id="run-title">{{ run.topic }} <span class="run-id mono">#{{ run.id }}</span></h1>
-        <div class="metadata"><span>{{ icon('file') }} {{ run.flow_version }}</span><span>{{ icon('play') }} {{ '样例运行' if run.mode == 'demo' else 'TRAE' }}</span><span>{{ icon('clock') }} {{ run.created_at }} UTC</span></div>
+        <div class="metadata"><span>{{ icon('file') }} {{ run.flow_version }}</span><span>{{ icon('play') }} TRAE CLI</span><span>{{ icon('clock') }} {{ run.created_at }} UTC</span></div>
       </div>
     </div>
     <div class="execution-meta">

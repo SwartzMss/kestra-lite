@@ -59,14 +59,15 @@ def index(request: Request, q: str = "", status: str = "", launch: bool = False)
     days = [(datetime.now(timezone.utc).date() - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
     with store.connection() as db:
         runs = db.execute(
-            """SELECT * FROM runs WHERE (? = '' OR status = ?)
+            """SELECT * FROM runs WHERE mode != 'demo'
+               AND (? = '' OR status = ?)
                AND (? = '' OR instr(lower(topic), lower(?)) OR CAST(id AS TEXT) = ?)
                ORDER BY id DESC""",
             (status, status, q, q, q.removeprefix("#")),
         ).fetchall()
         activity = db.execute(
             """SELECT date(created_at) AS day, status, count(*) AS total FROM runs
-               WHERE created_at >= ? GROUP BY day, status""",
+               WHERE created_at >= ? AND mode != 'demo' GROUP BY day, status""",
             (days[0],),
         ).fetchall()
     by_day = {day: {key: 0 for key in RUN_STATES} for day in days}
@@ -76,7 +77,7 @@ def index(request: Request, q: str = "", status: str = "", launch: bool = False)
     peak = max(1, *(sum(counts.values()) for counts in by_day.values()))
     return templates.TemplateResponse(
         request=request, name="index.html", context={
-            "runs": runs, "real_enabled": bool(REPOSITORY and WIKI_API),
+            "runs": runs, "sources_configured": bool(REPOSITORY and WIKI_API),
             "q": q, "status": status, "run_states": RUN_STATES, "launch": launch,
             "activity": by_day, "peak": peak,
             "recent_total": sum(sum(counts.values()) for counts in by_day.values()),
@@ -86,16 +87,17 @@ def index(request: Request, q: str = "", status: str = "", launch: bool = False)
 
 @app.post("/runs")
 def create(
-    token: str = Form(max_length=128), mode: str = Form(max_length=8),
-    topic: str = Form(max_length=160), ref: str = Form("HEAD", max_length=160),
+    token: str = Form(max_length=128),
+    topic: str = Form(max_length=160),
+    ref: str = Form("HEAD", max_length=160),
 ):
     protect(token)
-    if mode not in {"demo", "real"} or not topic.strip():
-        raise HTTPException(422, "请提供有效的生成模式和文档主题。")
-    if mode == "real" and not (REPOSITORY and WIKI_API):
-        raise HTTPException(409, "请先在服务端配置仓库和 Wiki。")
-    repo = str(Path(REPOSITORY).resolve()) if mode == "real" else None
-    return redirect(store.create_run(mode, topic.strip(), ref.strip() or "HEAD", repo, WIKI_API if repo else None))
+    if not topic.strip():
+        raise HTTPException(422, "请提供文档主题。")
+    if not (REPOSITORY and WIKI_API):
+        raise HTTPException(409, "请先配置 KESTRA_LITE_REPO 和 KESTRA_LITE_WIKI_API，再创建真实运行。")
+    repo = str(Path(REPOSITORY).resolve())
+    return redirect(store.create_run(topic.strip(), ref.strip() or "HEAD", repo, WIKI_API))
 
 
 def tail_log(step_id):
@@ -115,7 +117,7 @@ def detail(request: Request, run_id: int, step: int | None = None, version: int 
     with store.connection() as db:
         db.execute("BEGIN")
         run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-        if run is None:
+        if run is None or run["mode"] == "demo":
             raise HTTPException(404, "找不到这次运行。")
         steps = db.execute("SELECT * FROM steps WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
         drafts = db.execute("SELECT * FROM drafts WHERE run_id = ? ORDER BY version", (run_id,)).fetchall()
