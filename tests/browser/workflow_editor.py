@@ -1,0 +1,113 @@
+"""Real browser smoke test; uses an isolated DB and no Agent CLI."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def run_test():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        workspace = root / "source"
+        for skill in ("collect-docs", "write-docs"):
+            target = workspace / ".trae" / "skills" / skill
+            target.mkdir(parents=True)
+            (target / "SKILL.md").write_text("# Test Skill\n", encoding="utf-8")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        url = f"http://127.0.0.1:{port}"
+        env = {**os.environ, "KESTRA_LITE_DATA": str(root / "data")}
+        server = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "orchestrator.api.web:app",
+             "--host", "127.0.0.1", "--port", str(port)],
+            env=env,
+        )
+        try:
+            for _ in range(100):
+                if server.poll() is not None:
+                    raise RuntimeError("Web server exited before startup")
+                try:
+                    with urlopen(url + "/workflows", timeout=1):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError("Web server did not start")
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(url + "/workflows")
+                page.locator("#workflow-builder > summary").click()
+                page.locator("#builder-workspace").fill(str(workspace))
+                page.locator("#builder-scan").click()
+                expect(page.locator("#builder-scan-status")).to_contain_text("已发现")
+                page.locator("#workflow-name").fill("Browser approval workflow")
+                page.locator("#builder-add-skill").click()
+                page.locator("#task-1-name").fill("收集资料")
+                page.locator("#task-1-skill").select_option("collect-docs")
+                page.locator("#task-1-prompt").fill("收集")
+                page.locator("#builder-add-approval").click()
+                page.locator("#task-2-name").fill("审核")
+                page.locator("#builder-add-skill").click()
+                page.locator("#task-3-name").fill("写作")
+                page.locator("#task-3-skill").select_option("write-docs")
+                page.locator("#task-3-prompt").fill("写作")
+                page.locator("#task-3-timeout").fill("60")
+                expect(page.locator("#builder-save")).to_be_enabled()
+                expect(page.locator("#builder-graph .graph-node")).to_have_count(3)
+                expect(page.locator("#builder-graph .graph-edge")).to_have_count(2)
+                expect(page.get_by_role("button", name="删除 task-1")).to_be_disabled()
+                # Reordering never changes IDs or dependencies.
+                page.get_by_role("button", name="上移 task-3").click()
+                definition = json.loads(page.locator("#workflow-tasks").input_value())
+                assert [task["id"] for task in definition] == ["task-1", "task-3", "task-2"]
+                assert definition[1]["depends_on"] == ["task-2"]
+                # Adding a back edge must prevent submission and topology generation.
+                page.locator(".builder-card").filter(has=page.locator("#task-1-name")).get_by_label("写作", exact=True).check()
+                expect(page.locator("#builder-validation")).to_contain_text("循环")
+                expect(page.locator("#builder-save")).to_be_disabled()
+                page.locator(".builder-card").filter(has=page.locator("#task-1-name")).get_by_label("写作", exact=True).uncheck()
+                expect(page.locator("#builder-save")).to_be_enabled()
+                page.get_by_text("查看生成的 JSON Definition", exact=True).click()
+                assert json.loads(page.locator("#builder-json-preview").input_value()) == json.loads(page.locator("#workflow-tasks").input_value())
+                # A failed server response must keep the form intact.
+                def reject(route):
+                    if route.request.method == "POST":
+                        route.fulfill(status=422, content_type="application/json",
+                                      body=json.dumps({"detail": "validation smoke test"}))
+                    else:
+                        route.continue_()
+                page.route("**/workflows", reject)
+                page.locator("#builder-save").click()
+                expect(page.locator("#builder-error")).to_contain_text("validation smoke test")
+                expect(page.locator("#task-3-prompt")).to_have_value("写作")
+                page.unroute("**/workflows", reject)
+                page.locator("#builder-save").click()
+                row = page.get_by_role("row").filter(has_text="Browser approval workflow")
+                expect(row).to_be_visible()
+                row.get_by_role("textbox", name="工作目录").fill(str(workspace))
+                row.get_by_role("button", name="运行").click()
+                expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
+                assert not errors, errors
+                browser.close()
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+
+
+if __name__ == "__main__":
+    run_test()

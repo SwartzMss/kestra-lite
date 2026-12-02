@@ -67,7 +67,7 @@ Workflow 页面使用可视化定义编辑器，不需要手写 JSON 或 YAML：
 3. 查看实时 Topology 及只读 JSON 预览，确认无误后创建。
 4. 在 Workflow 列表中指定运行工作目录并启动。
 
-Task ID 自动生成；调整卡片顺序不改变依赖。新增节点默认依赖上一节点（审批仅可依赖一个 Skill）；被引用的节点须解除依赖后才能删除。来源目录仅供扫描，不绑定 Workflow；运行目录仍在启动时选择。已有 Workflow 暂不支持编辑。底层仍是同一个 JSON Task Definition，示例如下。
+Task ID 自动生成；调整卡片顺序不改变依赖。新增节点默认依赖上一节点（审批仅可依赖一个 Skill）；被引用的节点须解除依赖后才能删除。来源目录仅供扫描，不绑定 Workflow；运行目录仍在启动时选择。已有 Workflow 暂不支持编辑。底层仍是同一个 JSON Task Definition，示例如下。CI 额外运行 Node 数据模型测试和 Chromium 浏览器交互测试；Playwright 仅为测试依赖，不进入运行时。
 
 ~~~json
 [
