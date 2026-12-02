@@ -164,6 +164,20 @@ python "<event-helper-path>" artifact --path "report.md"
 也支持 step-fail 和 --parent 子步骤关系。未上报的阶段不会被伪造；没有使用上报协议的 Skill 仍可运行，页面会显示 Workflow Task、CLI 原始输出和最终产物。
 
 
+## 冒烟测试
+
+从项目根目录启动 Worker / Web，直接执行 `kestra-smoke` 验证单次 CLI 调用；执行 `kestra-multistage-smoke` 验证可选子步骤上报。独立审批测试在 Workflows 中创建下列定义，工作目录填写项目根目录：
+
+~~~json
+[
+  {"id":"draft","name":"草案","skill":"kestra-approval-smoke","prompt":"生成通知草案"},
+  {"id":"review","name":"确认草案","type":"approval","depends_on":["draft"]},
+  {"id":"final","name":"最终稿","skill":"kestra-approval-smoke","prompt":"根据确认结果输出最终通知","depends_on":["review"]}
+]
+~~~
+
+测试确认通过和退回修改两条路径。退回后应重新执行草案节点并生成新的 Attempt，原始产物保留；通过后才启动最终稿节点。
+
 ## 配置与数据
 
 - 不需要 KESTRA_LITE_REPO 或 KESTRA_LITE_WIKI_API。

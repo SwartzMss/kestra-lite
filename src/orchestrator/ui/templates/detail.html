@@ -35,7 +35,9 @@
     <div class="section-heading"><h2>等待人工确认</h2><span class="state awaiting_input">暂停中</span></div>
     <p>{{ pending_input.message }}</p>
     <p class="muted">{{ "确认节点" if pending_input.kind == "approval" else "阶段" }}：{{ pending_input.phase_name }}（{{ pending_input.phase_id }}）</p>
-    {% if pending_input.output is mapping and pending_input.output.markdown is defined %}
+    {% if pending_input.kind == "approval" %}
+    <details open><summary>上游任务结果</summary><pre>{{ pending_input.output.text }}</pre></details>
+    {% elif pending_input.output is mapping and pending_input.output.markdown is defined %}
     <details open>
       <summary>阶段正文</summary>
       <pre>{{ pending_input.output.markdown }}</pre>

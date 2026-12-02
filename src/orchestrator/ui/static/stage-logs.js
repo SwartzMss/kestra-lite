@@ -52,13 +52,11 @@ function createStageLogs(container) {
           groupFor(task).append(document.createTextNode(line + "\n"));
           continue;
         }
-        {
-          if (!ungroupedLog) {
-            ungroupedLog = element(container, "pre", "");
-            ungroupedLog.className = "event-stream";
-          }
-          ungroupedLog.append(document.createTextNode(line + "\n"));
+        if (!ungroupedLog) {
+          ungroupedLog = element(container, "pre", "");
+          ungroupedLog.className = "event-stream";
         }
+        ungroupedLog.append(document.createTextNode(line + "\n"));
         continue;
       }
       groupFor(phase).append(document.createTextNode(line + "\n"));

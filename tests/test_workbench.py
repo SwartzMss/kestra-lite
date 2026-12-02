@@ -1476,7 +1476,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         artifacts = [row for row in store.get_artifacts(execution_id) if row["task_type"] == "workflow_task"]
         self.assertEqual({row["attempt"] for row in artifacts}, {1, 2})
 
-    def test_approval_requires_explicit_skill_dependency(self):
+    def test_approval_requires_skill_dependency(self):
         with self.assertRaises(ValueError):
             store.validate_workflow_tasks([{"id": "review", "type": "approval", "depends_on": []}])
         tasks = store.validate_workflow_tasks([
