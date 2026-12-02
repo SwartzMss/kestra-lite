@@ -380,6 +380,8 @@ def download_artifact(execution_id: int, artifact_id: int):
         filename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename) + ".md"
     elif filename == "Final output" and re.fullmatch(r"final-output-attempt-\d+\.md", path.name):
         filename = "最终结果.md"
+    else:
+        filename = Path(filename).name
     return FileResponse(path, media_type=artifact["media_type"], filename=filename)
 
 

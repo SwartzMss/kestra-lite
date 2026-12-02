@@ -1,7 +1,6 @@
 import hashlib
 import json
 import logging
-import os
 import re
 import secrets
 import shutil
@@ -9,8 +8,11 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from orchestrator.config import data_root
+from orchestrator.output_files import validate_patterns
 
-DATA = Path(os.environ.get("KESTRA_LITE_DATA", ".kestra-lite")).resolve()
+
+DATA = data_root()
 DB = DATA / "workbench.sqlite3"
 TASK_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 MAX_EVENTS_PER_EXECUTION = 10000
@@ -345,7 +347,7 @@ def validate_workflow_tasks(tasks):
     for index, raw in enumerate(tasks):
         if not isinstance(raw, dict):
             raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
-        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "type", "message"}
+        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "output_files", "type", "message"}
         if unknown_fields:
             raise ValueError(
                 f"Task #{index + 1} 包含不支持的字段：{', '.join(sorted(unknown_fields))}"
@@ -365,7 +367,7 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task '{task_id}' 的 type 必须是 skill 或 approval。")
         raw_name = raw.get("name") or task_id
         if kind == "approval":
-            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds"}:
+            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds", "output_files"}:
                 raise ValueError(f"Approval '{task_id}' 不接受 Agent 执行字段。")
             dependencies = raw.get("depends_on")
             message = raw.get("message", "请确认上游任务结果，是否继续？")
@@ -412,12 +414,14 @@ def validate_workflow_tasks(tasks):
             or not 1 <= timeout_seconds <= 86400
         ):
             raise ValueError(f"Task '{task_id}' 的 timeout_seconds 必须是 1 到 86400 的整数。")
+        output_files = validate_patterns(raw.get("output_files", []))
         normalized.append({
             "id": task_id,
             "name": name,
             "skill": skill,
             "agent": agent,
             "prompt": prompt,
+            **({"output_files": output_files} if output_files else {}),
             "depends_on": depends_on,
             "timeout_seconds": timeout_seconds,
             "type": "skill",
@@ -1079,6 +1083,10 @@ def append_output(execution_id, task_run_id, line):
 
 
 def add_artifact(execution_id, task_run_id, name, path, media_type, size):
+    return add_artifacts(execution_id, task_run_id, [(name, path, media_type, size)])[0]
+
+
+def add_artifacts(execution_id, task_run_id, records):
     with connection(write=True) as db:
         row = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
@@ -1098,7 +1106,7 @@ def add_artifact(execution_id, task_run_id, name, path, media_type, size):
             or task["task_type"] not in {"workflow", "workflow_task"}
         ):
             raise Conflict("Artifacts must belong to a running Workflow or Workflow Task.")
-        return _insert_artifact(db, execution_id, task_run_id, name, path, media_type, size)
+        return [_insert_artifact(db, execution_id, task_run_id, *record) for record in records]
 
 
 def _insert_artifact(db, execution_id, task_run_id, name, path, media_type, size):

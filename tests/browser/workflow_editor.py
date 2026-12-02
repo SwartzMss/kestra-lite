@@ -39,11 +39,14 @@ def run_test():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        env = {**os.environ, "HOME": str(workspace), "USERPROFILE": str(workspace), "KESTRA_LITE_DATA": str(root / "data")}
+        (root / "kestra-lite.toml").write_text(
+            f'[storage]\nroot = "data"\n[web]\nbase_url = "{url}"\n', encoding="utf-8"
+        )
+        env = {**os.environ, "HOME": str(workspace), "USERPROFILE": str(workspace)}
         server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "orchestrator.api.web:app",
              "--host", "127.0.0.1", "--port", str(port)],
-            env=env,
+            env=env, cwd=root,
         )
         try:
             for _ in range(100):
@@ -91,6 +94,7 @@ def run_test():
                 page.locator("#task-1-name").fill("收集资料")
                 page.locator("#task-1-skill").select_option("collect-docs")
                 page.locator("#task-1-prompt").fill("收集")
+                page.locator("#task-1-outputs").fill("*.xlsx\nreports/*.pdf")
                 # Layout regression: full-width builder, aligned single-line inputs,
                 # desktop side-by-side topology and narrow-screen stacking.
                 for width in (1440, 1086, 390):
@@ -220,6 +224,7 @@ def run_test():
                 expect(page.get_by_role("heading", name="编辑 Workflow")).to_be_visible()
                 expect(page.locator("#workflow-name")).to_have_value(workflow_name)
                 expect(page.locator("#task-1-prompt")).to_have_value("收集")
+                expect(page.locator("#task-1-outputs")).to_have_value("*.xlsx\nreports/*.pdf")
                 expect(page.locator("#task-2-dependency")).to_have_value("task-1")
                 page.locator("#workflow-name").fill(edited_name)
                 page.locator("#task-1-prompt").fill("")

@@ -14,6 +14,7 @@ from orchestrator.adapters.agents.base import (
     AgentAdapter,
     AgentExecutionCancelled,
 )
+from orchestrator.config import web_base_url
 
 
 POST_EXIT_DRAIN_SECONDS = 1.0
@@ -61,7 +62,7 @@ class TraeAdapter(AgentAdapter):
                 "-",
             ]
             env = os.environ.copy()
-            base_url = env.get("KESTRA_LITE_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+            base_url = web_base_url()
             env["KESTRA_LITE_EVENT_URL"] = (
                 f"{base_url}/api/executions/{execution['id']}/events"
             )

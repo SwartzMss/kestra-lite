@@ -285,6 +285,8 @@ summary { cursor: pointer; }
 .delete-dialog { margin: auto; }
 .delete-dialog .form, .delete-page-card { display: grid; gap: .85rem; overflow-wrap: anywhere; }
 .delete-page-card { width: min(100%, 25rem); margin-inline: auto; padding: 1.2rem; }
+.workflow-actions-column { width: 1%; padding-inline-end: 2.5rem; }
+.workflow-action-cell { padding-inline-end: 2.5rem; }
 .workflow-row-actions { display: inline-flex; align-items: center; gap: .65rem; }
 .delete-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .delete-dialog-actions { display: flex; justify-content: flex-end; gap: .55rem; margin-block-start: .45rem; }

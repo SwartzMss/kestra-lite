@@ -17,7 +17,7 @@ Kestra Lite 是一个在本机编排和运行 TRAE Skill 的 Web 工作台。你
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\python.exe -m uvicorn orchestrator.api.web:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn orchestrator.api.web:app --host 127.0.0.1 --port 8765
 ```
 
 在第二个终端启动 Worker：
@@ -31,7 +31,7 @@ python -m venv .venv
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
-.venv/bin/python -m uvicorn orchestrator.api.web:app --host 127.0.0.1 --port 8000
+.venv/bin/python -m uvicorn orchestrator.api.web:app --host 127.0.0.1 --port 8765
 ```
 
 第二个终端执行：
@@ -42,7 +42,7 @@ python3 -m venv .venv
 
 ### 3. 创建、运行、查看结果
 
-1. 打开 [Workflows](http://127.0.0.1:8000/workflows)，点击右上角「创建 Workflow」，填写名称。
+1. 打开 [Workflows](http://127.0.0.1:8765/workflows)，点击右上角「创建 Workflow」，填写名称。
 2. 点击「＋ Skill Task」，选择 `kestra-smoke`，Prompt 填「按 Skill 说明读取样例并返回结果」。如果刚安装的 Skill 没出现，刷新页面。
 3. 点击「保存」，回到列表后点击「运行」。系统自动分配工作区并打开执行详情。
 4. 执行成功后，在「产物」中下载 `最终结果.md`。内容应为 `KESTRA_TRAE_SMOKE_OK`。如果执行一直停在「排队中」，先检查第二个终端的 Worker 是否已启动。
@@ -79,20 +79,24 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 | 想得到的结果 | Skill 如何配合 |
 | --- | --- |
 | 自动保存最终文本 | 返回非空的最终消息。Worker 自动归档为 `<任务名> - 输出.md`，整次执行另有 `最终结果.md`。直接下游节点会收到上游文本和归档文件引用。 |
-| 下载 CSV、图片等文件 | 先在工作区生成文件，再用平台注入的事件工具执行 `artifact --path report.csv` 登记。单文件上限为 50 MiB。 |
+| 下载 Excel、图片等文件 | 在 Skill Task 的「输出文件」中每行填一个相对路径或文件名模式，如 `*.xlsx`、`reports/*.pdf`。Worker 在任务成功返回正文后归档本任务新增或内容有变化的匹配文件；同一路径匹配多条规则只收集一次。目录名需明确，文件名支持通配符。没有匹配文件时正常继续，单文件上限为 50 MiB。 |
 | 在「流程」中显示 Skill 内部进度 | 使用同一事件工具调用 `step-start`、`step-complete` 或 `step-fail`。普通 Skill 只返回最终消息也可以运行。 |
+
+归档文件可在「产物」页下载，依赖该任务的节点也会收到归档引用。已有 Skill 直接向工作区写文件即可。需要在任务运行中主动登记时，仍可调用平台注入的事件工具 `artifact --path report.csv`。
 
 要检验进度上报，安装并运行 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke)，Prompt 填「运行样例脚本」。最终消息应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`，同时在「流程」中应看到 `read`、`validate`、`summarize` 三个子步骤均成功。
 
 ## 配置与运行记录
 
-从仓库根目录启动即可使用随附的 [kestra-lite.toml](kestra-lite.toml)。以下设置按需修改：
+从仓库根目录启动即可使用随附的 [kestra-lite.toml](kestra-lite.toml)。以下设置按需修改。两个目录设置的相对路径均以配置文件所在目录为基准。
 
 | 设置 | 默认值 | 用途 |
 | --- | --- | --- |
-| `KESTRA_LITE_DATA` 环境变量 | `.kestra-lite/` | 存放 SQLite 数据库和归档产物。Web 与 Worker 应指向同一个数据目录。 |
-| TOML 的 `[workspace].root` | 数据目录下的 `workspaces/` | 自定义每次执行的工作区根目录。取消配置文件中 `root` 行的注释即可设置，相对路径以配置文件所在目录为基准。 |
-| `KESTRA_LITE_BASE_URL` 环境变量 | `http://127.0.0.1:8000` | Worker 为 Agent 生成事件上报地址时使用。调整 Web 端口时同步设置。 |
+| `[storage].root` | `.kestra-lite/` | 存放 SQLite 数据库和归档产物。Web 与 Worker 应指向同一个数据目录。 |
+| `[workspace].root` | 数据目录下的 `workspaces/` | 自定义每次执行的工作区根目录。取消配置文件中 `root` 行的注释即可设置，相对路径以配置文件所在目录为基准。 |
+| `[web].base_url` | `http://127.0.0.1:8765` | Worker 为 Agent 生成事件上报地址时使用。调整 Web 启动端口时同步设置。未提供配置文件时默认使用端口 8000。 |
+
+升级时，如果之前通过环境变量指定了自定义数据目录或 Web 地址，请将原值填到对应的 TOML 配置项，再重启 Web 和 Worker。
 
 在 Workflows 列表点击「删除」并确认后，该 Workflow 会从列表移除，已有执行仍可继续，历史记录和产物仍可查看。
 

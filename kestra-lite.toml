@@ -1,4 +1,12 @@
+[storage]
+# SQLite 数据库和产物的目录，相对路径以本文件所在目录为基准。
+root = ".kestra-lite"
+
 [workspace]
 # 默认在数据目录下的 workspaces/ 中创建每次执行的工作区。
 # 要单独指定工作区根目录，取消下一行注释并修改路径。相对路径以本文件所在目录为基准。
 # root = "./workspaces"
+
+[web]
+# TRAE 事件上报使用的 Web 地址，端口应与启动 Web 时一致。
+base_url = "http://127.0.0.1:8765"
