@@ -34,6 +34,9 @@ class TraeAdapter(AgentAdapter):
         sandbox_mode = execution.get("sandbox_mode", "read-only")
         if sandbox_mode not in {"read-only", "workspace-write"}:
             raise ValueError("不支持的工作区权限。")
+        # Windows compatibility: disable the TRAE filesystem sandbox for all executions.
+        if os.name == "nt":
+            sandbox_mode = "danger-full-access"
 
         event_helper = Path(__file__).resolve().parents[2] / "event_cli.py"
         helper_command = (

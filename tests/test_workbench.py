@@ -937,59 +937,63 @@ class WorkbenchStoreTests(unittest.TestCase):
             def kill(self):
                 raise AssertionError("A successful process must not be killed.")
 
-        process = FakeProcess()
-        observed = {}
-        output_lines = []
-        prompt = "梳理模块入口、核心流程和关键接口。"
+        for requested_mode in ("read-only", "workspace-write"):
+            with self.subTest(sandbox_mode=requested_mode, platform=os.name):
+                process = FakeProcess()
+                observed = {}
+                output_lines = []
+                prompt = "梳理模块入口、核心流程和关键接口。"
 
-        def fake_popen(command, **kwargs):
-            observed["command"] = command
-            observed["cwd"] = kwargs["cwd"]
-            observed["env"] = kwargs["env"]
-            output_path = Path(
-                command[command.index("--output-last-message") + 1]
-            )
-            output_path.write_text("模块入口是 main。", encoding="utf-8")
-            return process
+                def fake_popen(command, **kwargs):
+                    observed["command"] = command
+                    observed["cwd"] = kwargs["cwd"]
+                    observed["env"] = kwargs["env"]
+                    output_path = Path(
+                        command[command.index("--output-last-message") + 1]
+                    )
+                    output_path.write_text("模块入口是 main。", encoding="utf-8")
+                    return process
 
-        with tempfile.TemporaryDirectory() as workspace:
-            expected_cwd = Path(workspace).resolve()
-            with (
-                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="/usr/bin/traecli"),
-                patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=fake_popen),
-            ):
-                result = TraeAdapter().run({
-                    "id": 42,
-                    "event_token": "event-token",
-                    "task_run_id": 9,
-                    "workspace": workspace,
-                    "skill_name": "module-map",
-                    "prompt": prompt,
-                }, output_lines.append)
+                with tempfile.TemporaryDirectory() as workspace:
+                    expected_cwd = Path(workspace).resolve()
+                    with (
+                        patch("orchestrator.adapters.agents.trae.shutil.which", return_value="/usr/bin/traecli"),
+                        patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=fake_popen),
+                    ):
+                        result = TraeAdapter().run({
+                            "id": 42,
+                            "event_token": "event-token",
+                            "task_run_id": 9,
+                            "workspace": workspace,
+                            "skill_name": "module-map",
+                            "prompt": prompt,
+                            "sandbox_mode": requested_mode,
+                        }, output_lines.append)
 
-        command = observed["command"]
-        self.assertEqual(
-            command[:8],
-            [
-                "/usr/bin/traecli", "--sandbox", "read-only",
-                "--ask-for-approval", "never", "exec", "--json",
-                "--skip-git-repo-check",
-            ],
-        )
-        self.assertIn("--output-last-message", command)
-        self.assertEqual(command[-1], "-")
-        self.assertEqual(observed["cwd"], expected_cwd)
-        self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
-        self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
-        self.assertIn("用户任务：\n" + prompt, process.stdin.content)
-        self.assertIn("step-start --id", process.stdin.content)
-        self.assertIn("event_cli.py", process.stdin.content)
-        self.assertTrue(process.stdin.closed)
-        self.assertEqual(
-            output_lines,
-            ['{"type":"thread.started"}', '{"type":"turn.completed"}'],
-        )
-        self.assertEqual(result, "模块入口是 main。")
+                command = observed["command"]
+                self.assertEqual(
+                    command[:8],
+                    [
+                        "/usr/bin/traecli", "--sandbox",
+                        "danger-full-access" if os.name == "nt" else requested_mode,
+                        "--ask-for-approval", "never", "exec", "--json",
+                        "--skip-git-repo-check",
+                    ],
+                )
+                self.assertIn("--output-last-message", command)
+                self.assertEqual(command[-1], "-")
+                self.assertEqual(observed["cwd"], expected_cwd)
+                self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
+                self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
+                self.assertIn("用户任务：\n" + prompt, process.stdin.content)
+                self.assertIn("step-start --id", process.stdin.content)
+                self.assertIn("event_cli.py", process.stdin.content)
+                self.assertTrue(process.stdin.closed)
+                self.assertEqual(
+                    output_lines,
+                    ['{"type":"thread.started"}', '{"type":"turn.completed"}'],
+                )
+                self.assertEqual(result, "模块入口是 main。")
 
     def test_trae_adapter_reports_missing_cli_before_starting_process(self):
         with tempfile.TemporaryDirectory() as workspace:
