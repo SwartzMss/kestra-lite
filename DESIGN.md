@@ -56,7 +56,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 ]
 ~~~
 
-当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。timeout_seconds 为可选字段，范围 1–86400 秒；未设置时不限制该 Task 的执行时间。Workflow 创建后当前不提供编辑入口，避免修改已被 Execution 引用的定义。
+当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。Skill Task 的 `timeout_seconds` 为可选字段，范围 1–86400 秒；未设置时不限制该 Task 的执行时间。Workflow 创建后当前不提供编辑入口，避免修改已被 Execution 引用的定义。
 
 ## 执行架构
 
@@ -120,7 +120,7 @@ Task Run 状态：queued、blocked、running、waiting、succeeded、failed、ca
 
 人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。确认请求必须绑定具体审批 Task Run ID；旧页面提交被拒绝。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
 
-超时规则：每个 Task 可独立配置 timeout_seconds（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制执行时间。
+超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。Approval Task 没有审批等待时限。
 
 重试支持两种粒度：
 

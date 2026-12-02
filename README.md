@@ -30,7 +30,7 @@
 - Worker 单实例锁、失败状态、Task 级重试和整次 Execution 重试。
 - Task 级重试复用已成功 Task 的输出，只重跑失败节点、其下游节点及 Fail-fast 时尚未执行的 Task。
 - 支持取消排队中的 Execution，或请求 Worker 终止正在运行的 Agent 进程。
-- 支持为每个 Workflow Task 配置超时时间；超时会终止 TRAE CLI 进程树并将 Task 标记为失败。
+- 支持为每个 Skill Task 配置超时时间；超时会终止 TRAE CLI 进程树并将 Task 标记为失败。
 - 执行详情轮询更新执行状态、Task、日志和产物；终态页面也会继续分页读取未展示的事件。
 - 每个 Execution 保留最近 10,000 条 Event，避免长时间运行导致 SQLite 事件表无限增长；Artifact 展示所属 Workflow Attempt。
 
@@ -62,7 +62,7 @@ Linux / macOS 将 Python 路径替换为 .venv/bin/python。
 Workflow 页面使用可视化定义编辑器，不需要手写 JSON 或 YAML：
 
 1. 点击 Workflows 页右上角「创建 Workflow」，输入名称及 Skill 来源目录，扫描可用 Skill。
-2. 添加 Skill Task 或人工确认节点，填写名称、Skill、Prompt、可选超时和依赖。
+2. 添加 Skill Task 时选择 Skill、填写 Prompt，并按需设置超时和依赖。添加人工确认节点时选择一个前置 Skill Task，并填写确认消息。
 3. 查看实时 Topology 及只读 JSON 预览，确认无误后点击右上角「保存」，或点击「取消」返回列表。
 4. 在 Workflow 列表点击「运行」，选择「新建工作区」（默认）或「当前目录」。
 
@@ -98,7 +98,7 @@ Task ID 自动生成；调整卡片顺序不改变依赖，但会影响同时就
 - agent：当前固定为 trae。
 - prompt：本 Task 的具体任务描述。
 - depends_on：前置 Task ID 数组；为空表示没有依赖。
-- timeout_seconds：可选，1–86400 秒；不填写表示不限制 Task 执行时间。
+- `timeout_seconds` 仅适用于 Skill Task，可选范围为 1–86400 秒。留空时不限制 CLI 执行时间。Approval Task 等待人工决定，没有等待时限。
 
 一个 Workflow 最多包含 20 个 Task。依赖必须指向已定义 Task，且不能存在循环。执行时，上游 Task 的最终文本及归档文件引用会作为上下文传给直接依赖的下游 Task。内联文本共享 30000 字符预算；归档文件读取仍受当前沙箱权限限制。
 
@@ -172,7 +172,11 @@ python "<event-helper-path>" artifact --path "report.md"
 
 ## 冒烟测试
 
-从项目根目录启动 Worker / Web，分别创建仅包含 `kestra-smoke` 和 `kestra-multistage-smoke` 的单 Task Workflow，验证单次 CLI 调用和可选子步骤上报。独立审批测试在 Workflows 中创建下列定义，工作目录填写项目根目录：
+从项目根目录启动 Web 和 Worker。创建以下 Workflow 时，将「Skill 来源目录」填为项目根目录，点击「扫描 Skill」。保存后使用默认的「新建工作区」运行。
+
+- **单次调用**：添加一个使用 `kestra-smoke` 的 Skill Task，Prompt 填「按 Skill 说明读取样例」。检查最终输出是否与该 Skill 的 `expected.txt` 内容一致。
+- **子步骤上报**：添加一个使用 `kestra-multistage-smoke` 的 Skill Task，Prompt 填「运行样例脚本」。最终输出应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`。另在执行详情的「流程」中检查 `read`、`validate`、`summarize` 三个子步骤均为成功，才能确认事件上报通过。
+- **人工确认**：在编辑器中依次添加「草案」Skill Task、「确认草案」人工确认节点和「最终稿」Skill Task。两个 Skill Task 均选择 `kestra-approval-smoke`，按下方示例填写 Prompt 并核对依赖关系。
 
 ~~~json
 [

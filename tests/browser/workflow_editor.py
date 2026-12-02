@@ -17,7 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 def run_test():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        workspace = root / "source"
+        workspace = root / "skill source"
         for skill in ("collect-docs", "write-docs"):
             target = workspace / ".trae" / "skills" / skill
             target.mkdir(parents=True)
@@ -67,7 +67,7 @@ def run_test():
                 expect(page.locator("#builder-validation")).to_be_hidden()
                 expect(page.locator("#workflow-builder")).not_to_contain_text("只读预览")
                 expect(page.locator("#workflow-builder")).not_to_contain_text("可视化定义 · 最多 20 个 Task")
-                page.locator("#builder-workspace").fill(str(workspace))
+                page.locator("#builder-workspace").fill(f"  {workspace}  ")
                 page.locator("#builder-scan").click()
                 expect(page.locator("#builder-scan-status")).to_contain_text("已发现")
                 workflow_name = "模块设计文档 · 审批测试 & + 中文"

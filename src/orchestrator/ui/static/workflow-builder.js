@@ -319,6 +319,7 @@
       if (!response.ok) throw new Error(typeof data.detail==="string"?data.detail:"Skill 扫描失败。");
       if (directory.value.trim() !== workspace) return;
       if (!Array.isArray(data.skills) || !data.skills.every(skill => typeof skill === "string")) throw new Error("Skill 扫描返回格式无效。");
+      directory.value = workspace;
       skills=data.skills; scanned=true;
       scanStatus.textContent=skills.length?"已发现 "+skills.length+" 个 Skill。":"未发现 Skill，请检查目录。";
     } catch (err) {
