@@ -94,7 +94,7 @@ Workflow 页面使用一个轻量 JSON Task Definition，不要求编写 YAML，
 - depends_on：前置 Task ID 数组；为空表示没有依赖。
 - timeout_seconds：可选，1–86400 秒；不填写表示不限制 Task 执行时间。
 
-一个 Workflow 最多包含 20 个 Task。依赖必须指向已定义 Task，且不能存在循环。执行时，上游 Task 的最终文本输出会作为上下文传给直接依赖的下游 Task。
+一个 Workflow 最多包含 20 个 Task。依赖必须指向已定义 Task，且不能存在循环。执行时，上游 Task 的最终文本及归档文件引用会作为上下文传给直接依赖的下游 Task。内联文本共享 30000 字符预算；归档文件读取仍受当前沙箱权限限制。
 
 ## 独立 Task 模型
 

@@ -37,6 +37,7 @@
     <p class="muted">{{ "确认节点" if pending_input.kind == "approval" else "阶段" }}：{{ pending_input.phase_name }}（{{ pending_input.phase_id }}）</p>
     {% if pending_input.kind == "approval" %}
     <details open><summary>上游任务结果</summary><pre>{{ pending_input.output.text }}</pre></details>
+    {% for artifact in pending_input.artifacts %}<p><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载 {{ artifact.name }}</a></p>{% endfor %}
     {% elif pending_input.output is mapping and pending_input.output.markdown is defined %}
     <details open>
       <summary>阶段正文</summary>
@@ -48,6 +49,7 @@
     {% endif %}
     <form id="confirmation-form" action="/executions/{{ execution.id }}/confirm" method="post">
       <input type="hidden" name="token" value="{{ csrf }}">
+      <input type="hidden" name="gate_task_run_id" value="{{ pending_input.task_run_id }}">
       <div class="field">
         <label for="confirmation-response">确认意见 / 修改要求</label>
         <textarea id="confirmation-response" name="response" rows="3" maxlength="8000" placeholder="确认可留空；如需修改，请填写具体意见。"></textarea>
@@ -109,7 +111,7 @@
   const executionId = root.dataset.executionId;
   let lastEventId = Number(root.dataset.initialEventId || 0);
   let hasMoreEvents = root.dataset.hasMoreEvents === "true";
-  const terminal = new Set(["succeeded", "failed", "cancelled", "awaiting_input"]);
+  const terminal = new Set(["succeeded", "failed", "cancelled"]);
   const statusLabels = {{ statuses|tojson }};
   const statusNode = document.getElementById("execution-status");
   const flowNode = document.getElementById("execution-flow");
@@ -178,7 +180,9 @@
       if (!response.ok) return;
       const data = await response.json();
       const execution = data.execution;
-      if (execution.status === "awaiting_input" && !document.getElementById("confirmation-form")) {
+      const gate = document.querySelector('#confirmation-form [name="gate_task_run_id"]');
+      const pending = execution.status === "awaiting_input" ? JSON.parse(execution.pending_input_json || "{}") : null;
+      if (String(gate?.value || "") !== String(pending?.task_run_id || "")) {
         window.location.reload();
         return;
       }

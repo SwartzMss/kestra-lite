@@ -1372,7 +1372,8 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_confirm_and_retry_redirect_to_flow(self):
         for decision in ("approve", "revise"):
             with self.subTest(decision=decision), patch.object(store, "resume_execution"):
-                response = web_module.confirm_execution(42, web_module.CSRF, decision, "")
+                response = web_module.confirm_execution(42, web_module.CSRF, decision, "", 9)
+                store.resume_execution.assert_called_once_with(42, decision, "", gate_task_run_id=9)
                 self.assertEqual(response.status_code, 303)
                 self.assertEqual(response.headers["location"], "/executions/42?tab=flow")
         with patch.object(store, "retry_execution"):
@@ -1444,12 +1445,17 @@ class WorkbenchStoreTests(unittest.TestCase):
             self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
             self.assertEqual([call["skill_name"] for call in calls], ["skill-a"])
             self.assertEqual(json.loads(store.get_execution(execution_id)["pending_input_json"])["kind"], "approval")
-            store.resume_execution(execution_id, "approve", "确认意见")
+            gate = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            self.assertTrue(gate["artifacts"])
+            store.recover_worker()
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            store.resume_execution(execution_id, "approve", "确认意见", gate_task_run_id=gate["task_run_id"])
             execute(store.claim())
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
         self.assertEqual([call["skill_name"] for call in calls], ["skill-a", "skill-b"])
         self.assertIn("result-skill-a", calls[-1]["dependency_outputs"][0]["text"])
         self.assertIn("确认意见", calls[-1]["dependency_outputs"][0]["text"])
+        self.assertEqual(calls[-1]["dependency_outputs"][0]["artifacts"][0]["id"], gate["artifacts"][0]["id"])
         self.assertTrue(all("skill_phases" not in call for call in calls))
 
     def test_approval_revision_creates_new_attempt_and_keeps_history(self):
@@ -1465,16 +1471,76 @@ class WorkbenchStoreTests(unittest.TestCase):
                 return "result"
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
-            store.resume_execution(execution_id, "revise", "补充接口")
+            gate = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            store.resume_execution(execution_id, "revise", "补充接口", gate_task_run_id=gate["task_run_id"])
             execute(store.claim())
             self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
             self.assertIn("补充接口", calls[-1]["revision_feedback"])
-            store.resume_execution(execution_id, "approve")
+            new_gate = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            with self.assertRaises(store.Conflict):
+                store.resume_execution(execution_id, "approve", gate_task_run_id=gate["task_run_id"])
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            self.assertTrue(calls[-1]["revision_artifacts"])
+            store.resume_execution(execution_id, "approve", gate_task_run_id=new_gate["task_run_id"])
             execute(store.claim())
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
         self.assertEqual(len(calls), 2)
         artifacts = [row for row in store.get_artifacts(execution_id) if row["task_type"] == "workflow_task"]
         self.assertEqual({row["attempt"] for row in artifacts}, {1, 2})
+
+    def test_revision_feedback_survives_failed_task_retry(self):
+        workflow = store.create_workflow("retry-revision", [
+            {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
+        store.claim()
+        first = store.claim_next_task(execution_id)
+        store.complete_task_run(execution_id, first["id"], "draft")
+        gate = store.claim_next_task(execution_id)
+        with self.assertRaises(store.Conflict):
+            store.complete_task_run(execution_id, gate["id"], "bypass")
+        store.pause_approval(execution_id, gate["id"])
+        store.resume_execution(execution_id, "revise", "fix interface", gate_task_run_id=gate["id"])
+        store.claim()
+        revised = store.claim_next_task(execution_id)
+        store.fail_task_run(execution_id, revised["id"], "temporary error")
+        store.retry_task_run(execution_id, revised["id"])
+        store.claim()
+        retried = store.claim_next_task(execution_id)
+        self.assertIn("fix interface", retried["definition"]["revision_feedback"])
+
+    def test_cancel_waiting_approval_does_not_start_downstream(self):
+        workflow = store.create_workflow("cancel-approval", [
+            {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            {"id": "write", "skill": "skill-b", "prompt": "Write", "depends_on": ["review"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
+        store.claim()
+        first = store.claim_next_task(execution_id)
+        store.complete_task_run(execution_id, first["id"], "draft")
+        gate = store.claim_next_task(execution_id)
+        store.pause_approval(execution_id, gate["id"])
+        self.assertEqual(store.request_cancel_execution(execution_id), "cancelled")
+        with self.assertRaises(store.Conflict):
+            store.resume_execution(execution_id, "approve", gate_task_run_id=gate["id"])
+        self.assertIsNone(store.claim())
+        rows = [row for row in store.get_task_runs(execution_id) if row["task_type"] == "workflow_task"]
+        self.assertEqual([row["status"] for row in rows], ["succeeded", "cancelled", "cancelled"])
+
+    def test_all_dependencies_keep_artifact_references_when_text_is_long(self):
+        prompt = TraeAdapter._build_prompt({
+            "skill_name": "skill-a", "prompt": "Run",
+            "dependency_outputs": [
+                {"name": "Long", "task_id": "a", "text": "x" * 40000},
+                {"name": "Next", "task_id": "b", "text": "important",
+                 "artifacts": [{"name": "report.md", "path": "/archive/report.md"}]},
+            ],
+        }, "helper")
+        self.assertIn("important", prompt)
+        self.assertIn("/archive/report.md", prompt)
+        self.assertIn("上游输出已截断", prompt)
 
     def test_approval_requires_skill_dependency(self):
         with self.assertRaises(ValueError):

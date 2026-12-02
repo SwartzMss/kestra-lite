@@ -211,15 +211,16 @@ class TraeAdapter(AgentAdapter):
         dependency_outputs = execution.get("dependency_outputs", [])
         dependency_sections = []
         remaining_chars = 30000
-        for item in dependency_outputs:
-            if remaining_chars <= 0:
-                break
+        # Give every dependency a share of the inline budget; never omit its artifact references.
+        for index, item in enumerate(dependency_outputs):
+            budget = remaining_chars // (len(dependency_outputs) - index)
             text = str(item.get("text", ""))
-            truncated = len(text) > remaining_chars
-            text = text[:remaining_chars]
+            truncated = len(text) > budget
+            text = text[:budget]
             dependency_sections.append(
                 f"### 上游 Task：{item['name']}（{item['task_id']}）\n{text}"
-                + ("\n[上游输出已截断]" if truncated else "")
+                + ("\n[上游输出已截断，请按权限读取归档文件]" if truncated else "")
+                + "\n" + "\n".join(f"归档文件：{file['name']} -> {file['path']}" for file in item.get("artifacts", []))
             )
             remaining_chars -= len(text)
         dependency_context = "\n\n".join(dependency_sections) or "当前 Task 没有显式上游依赖。"
@@ -232,6 +233,9 @@ class TraeAdapter(AgentAdapter):
             if skill_path else
             "请按 TRAE CLI 当前加载的 Skill 说明执行；如果无法确认 Skill 内容，先明确报告。"
         )
+        revision = str(execution.get("revision_feedback", ""))
+        revision_context = revision[:30000] + ("\n[上一版输出已截断]" if len(revision) > 30000 else "")
+        revision_files = "\n".join(f"归档文件：{file['name']} -> {file['path']}" for file in execution.get("revision_artifacts", []))
         return f"""你正在 Kestra Lite 中执行一个独立 Workflow Task。
 
 Task：{execution.get('task_name', execution['skill_name'])}
@@ -243,8 +247,10 @@ Skill：{execution['skill_name']}
 上游 Task 输出：
 {dependency_context}
 人工退回修改上下文：
-{execution.get('revision_feedback') or '无'}
+{revision_context or '无'}
+{revision_files}
 
+归档文件是已保存的上游结果，仅在现有沙箱权限允许时读取，不修改归档文件。
 只完成当前 Task 的目标并返回非空最终结果。工作流调度和人工确认由平台负责；
 不要自行等待人工输入或执行后续 Task。可以按 Skill 需要使用可用工具。
 可选的进度和产物登记工具前缀：{helper_command}

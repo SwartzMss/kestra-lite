@@ -163,6 +163,7 @@ def execute(execution):
             "dependency_outputs": definition.get("dependency_outputs", []),
             "timeout_seconds": definition.get("timeout_seconds"),
             "revision_feedback": definition.get("revision_feedback", ""),
+            "revision_artifacts": definition.get("revision_artifacts", []),
             "should_cancel": lambda: _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
                 f"check cancellation for Execution #{execution_id}",

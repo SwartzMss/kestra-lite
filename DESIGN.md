@@ -98,7 +98,7 @@ Task Run 状态：
 5. 上游 Task 失败时，当前 Execution 失败，其余 queued / blocked Task 标记为 cancelled；当前版本采用 fail-fast。
 6. 所有 Task succeeded 后，Workflow 根 Task Run 和 Execution 才能进入 succeeded。
 
-上游 Task 的最终文本输出会作为上下文传给直接依赖的下游 Task。当前不提供任意变量表达式、文件映射或复杂数据类型传递。
+上游 Task 的最终文本和已登记归档文件引用会传给直接依赖的下游 Task（含审批及历史复用链）。内联文本共 30000 字符预算，各依赖共享预算；文件实际读取仍受沙箱权限限制。当前不提供任意变量表达式、文件映射或复杂数据类型传递。
 
 ## Agent 可选进度事件
 
@@ -118,7 +118,7 @@ Task Run 状态：queued、blocked、running、waiting、succeeded、failed、ca
 
 取消规则：排队中或等待人工确认的 Execution 可直接进入 cancelled；运行中的 Execution 先进入 cancelling，Worker 检测到请求后终止当前 TRAE CLI 进程树，再将当前 Task、未执行 Task 和 Workflow 根 Task Run 标记为 cancelled。取消请求会立即使 Agent event token 失效。Worker 收到 SIGTERM 时会先执行 Adapter 清理；Worker 在异常退出后重启时，会将遗留的 cancelling Execution 收敛为 cancelled。
 
-人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
+人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。确认请求必须绑定具体审批 Task Run ID；旧页面提交被拒绝。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
 
 超时规则：每个 Task 可独立配置 timeout_seconds（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制执行时间。
 

@@ -412,10 +412,11 @@ def confirm_execution(
     token: str = Form(max_length=128),
     decision: str = Form(max_length=20),
     response: str = Form(default="", max_length=8000),
+    gate_task_run_id: int = Form(gt=0),
 ):
     protect(token)
     try:
-        store.resume_execution(execution_id, decision, response)
+        store.resume_execution(execution_id, decision, response, gate_task_run_id=gate_task_run_id)
     except store.Conflict as error:
         raise HTTPException(409, str(error)) from error
     except ValueError as error:
