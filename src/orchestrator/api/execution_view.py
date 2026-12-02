@@ -34,6 +34,16 @@ def _duration_text(seconds):
     return " ".join(parts) or "0s"
 
 
+def completed_duration(execution):
+    if execution["status"] not in {"succeeded", "failed", "cancelled"}:
+        return ""
+    start = _timestamp(execution["started_at"])
+    end = _timestamp(execution["ended_at"])
+    if start is None or end is None or end < start:
+        return ""
+    return _duration_text(end - start)
+
+
 def flow_view(execution, task_runs, confirmations=None):
     """Build the execution tree and its timeline from persisted Task Runs."""
     tasks = [dict(row) for row in task_runs]
