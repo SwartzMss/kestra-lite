@@ -115,8 +115,8 @@
   {% if tab == 'logs' %}
   const stageLogs = createStageLogs(document.getElementById("stage-logs"));
   stageLogs.update([
-    {% for run in task_runs if run.task_type == 'skill_phase' %}
-    {id: {{ run.id }}, name: {{ run.name|tojson }}, parent_id: {{ run.parent_id|tojson }}, external_id: {{ run.external_id|tojson }}, attempt: {{ run.attempt|tojson }}, task_type: "skill_phase"},
+    {% for run in task_runs if run.task_type in ['workflow_task', 'agent_step', 'skill_phase'] %}
+    {id: {{ run.id }}, name: {{ run.name|tojson }}, parent_id: {{ run.parent_id|tojson }}, external_id: {{ run.external_id|tojson }}, attempt: {{ run.attempt|tojson }}, task_type: {{ run.task_type|tojson }}},
     {% endfor %}
   ], {{ events|tojson }});
   {% else %}

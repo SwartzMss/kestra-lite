@@ -26,10 +26,7 @@ function createStageLogs(container) {
   function update(runs, events) {
     const phases = runs.filter(run => run.task_type === "skill_phase");
     const byId = new Map(phases.map(run => [run.id, run]));
-    if (ungroupedLog && phases.length) {
-      ungroupedLog.remove();
-      ungroupedLog = null;
-    }
+    const runsById = new Map(runs.map(run => [run.id, run]));
     for (const event of events) {
       const type = event.event_type;
       const p = event.payload || {};
@@ -49,7 +46,13 @@ function createStageLogs(container) {
       const line = type === "agent.stream" ? p.line : "[" + type + "] " + JSON.stringify(p);
       if (type.startsWith("task.") && type !== "task.started") active.delete(owner);
       if (!phase) {
-        if (!phases.length) {
+        let task = runsById.get(owner);
+        while (task && task.task_type !== "workflow_task") task = runsById.get(task.parent_id);
+        if (task) {
+          groupFor(task).append(document.createTextNode(line + "\n"));
+          continue;
+        }
+        {
           if (!ungroupedLog) {
             ungroupedLog = element(container, "pre", "");
             ungroupedLog.className = "event-stream";

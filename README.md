@@ -10,7 +10,7 @@
 | --- | --- |
 | Workflow | 可复用的 Task 定义集合，可描述多个 Skill Task 及其依赖关系。 |
 | Execution | 一次 Workflow 运行实例，保存输入、状态、时间和最终输出。 |
-| Task Run | Workflow 中一个 Task 的实际运行实例，或 Agent 在 Task 内上报的阶段 / 子步骤。 |
+| Task Run | Workflow 中一个 Task 的实际运行实例，或 Agent 在 Task 内可选上报的子步骤。 |
 | Event | 状态变化、日志、Agent 原始输出和产物登记等执行事件。 |
 | Artifact | Agent 生成并登记的文件，以及 Task / Workflow 最终输出。 |
 | Worker | 领取 Execution，按依赖关系调度 Task，并调用对应 Agent Adapter。 |
@@ -24,8 +24,8 @@
 - 单 Worker 顺序执行；独立 Task 当前也按顺序运行，不做并行调度。
 - TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json，Windows 使用 `danger-full-access`，其他平台按执行指定沙箱模式；审批策略为 `never`。
 - 捕获 CLI JSONL 输出流，作为原始 Agent 事件保存，不猜测或依赖未公开的事件字段。
-- 自动发现项目级 / 用户级 Skill，并读取 SKILL.md 中声明的执行阶段；阶段会在 Agent 启动前展示，不要求 Skill 自己创建阶段记录。
-- Agent 按 Kestra Lite 注入的协议上报阶段开始 / 完成；遇到声明的人工确认点时自动暂停 Execution，用户确认或退回修改后继续执行。
+- 自动发现项目级 / 用户级 Skill；每个 Skill Task 独立调用一次 TRAE CLI，不解析 Skill 内部阶段。
+- 独立 Approval Task 由 Worker 暂停调度，不依赖 Agent 上报；通过或退回后继续。
 - Artifact 关联到具体 Task Run，并在 Web 中查看和下载。
 - SQLite 持久化 Workflow、Execution、Task Run、Event 和 Artifact。
 - Worker 单实例锁、失败状态、Task 级重试和整次 Execution 重试。
@@ -96,9 +96,9 @@ Workflow 页面使用一个轻量 JSON Task Definition，不要求编写 YAML，
 
 一个 Workflow 最多包含 20 个 Task。依赖必须指向已定义 Task，且不能存在循环。执行时，上游 Task 的最终文本输出会作为上下文传给直接依赖的下游 Task。
 
-## 独立 Task 模型（重构分支第一阶段）
+## 独立 Task 模型
 
-显式声明 `type: skill` 的 Task 是一次独立 CLI 调用，不解析 SKILL.md 的阶段用于调度，不要求 Agent 上报 phase 事件，不强制 Markdown 产物。Skill 保持自身的业务职责。独立 `type: approval` Task 不启动 Agent；当前必须直接依赖一个显式 skill Task。上游成功后由 Worker 事务性地进入 awaiting_input；通过后将上游结果和意见作为该节点输出传递给下游。退回创建新的 Workflow Attempt，重跑上游及受影响的下游节点、保留历史产物并复用其他已成功任务。
+`type: skill`（默认）的 Task 是一次独立 CLI 调用，不解析 SKILL.md 的阶段用于调度，不要求 Agent 上报 phase 事件，不强制 Markdown 产物。Skill 保持自身的业务职责。独立 `type: approval` Task 不启动 Agent；当前必须直接依赖一个 skill Task。上游成功后由 Worker 事务性地进入 awaiting_input；通过后将上游结果和意见作为该节点输出传递给下游。退回创建新的 Workflow Attempt，重跑上游及受影响的下游节点、保留历史产物并复用其他已成功任务。
 
 ```json
 [
@@ -108,11 +108,11 @@ Workflow 页面使用一个轻量 JSON Task Definition，不要求编写 YAML，
 ]
 ```
 
-本阶段在 Workflows 页面创建显式类型流程。尚未迁移无 type 的历史 Workflow 和单 Skill 快捷执行，旧阶段机制暂保留，后续迁移时再清理。确认不依赖 Agent 事件；Task 仍须正常退出并返回非空文本。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
+单 Skill 快捷执行与多 Task Workflow 使用同一模型。旧版 Skill 内部审批不再支持；切换版本前停止 Worker，保留历史记录，未完成的旧审批会在 Worker 恢复时标记失败。确认不依赖 Agent 事件；Task 仍须正常退出并返回非空文本。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
 
 ## Skill 接入要求
 
-普通 Skill 不必添加 Kestra Lite 专属阶段声明或上报代码即可尝试运行；阶段展示、人工确认和文件产物登记属于可选增强能力。接入前需要满足以下条件：
+Skill 无需添加 Kestra Lite 专属阶段声明或上报代码。确认点必须定义在 Workflow 中；文件产物登记可选。接入前需要满足以下条件：
 
 - Skill 目录内有可读取的 UTF-8 `SKILL.md`。
 - Skill 名称以字母或数字开头，只包含字母、数字、点、下划线和连字符，总长度为 1–80 个字符。
@@ -141,14 +141,14 @@ Task 必须让 CLI 生成非空的最终消息，Worker 会将其保存为 Markd
 | 需要的能力 | Skill / Agent 需要配合的内容 |
 | --- | --- |
 | 基本执行与最终回答 | TRAE 能加载 Skill，并生成非空最终消息；无需声明阶段。 |
-| 预先展示阶段 | 在 `SKILL.md` 中声明阶段，或使用下文支持的阶段标题。 |
-| 实时步骤与阶段进度 | Agent 实际调用平台注入的事件工具上报进度。 |
-| 阶段人工确认 | 声明确认点，并由 Agent 上报对应阶段完成事件。 |
+| 预先展示任务 | Workflow Task 定义。 |
+| 实时子步骤 | Agent 可选调用事件工具；原始 CLI 日志自动保存。 |
+| 人工确认 | Workflow 独立 approval Task，不依赖 Agent。 |
 | 文件产物下载 | 文件已存在于工作目录内，再调用 `artifact` 登记；单文件不超过 50 MiB。 |
 
 事件工具的命令前缀和调用说明由平台注入提示词，不要求每个 Skill 重复编写；但 Agent 必须实际调用工具，上报进度才会生效。事件工具通过 HTTP 访问 Web 服务，需要保证 Agent 执行环境可访问配置的事件端点。
 
-## Skill 阶段上报
+## 可选 Agent 进度上报
 
 Skill 内部步骤仍由 Agent 自主执行，平台不会根据自然语言臆测步骤。每次 Task 调用都会获得独立的 Task Run 上下文，事件和 Artifact 会关联到当前 Task。
 
@@ -163,37 +163,6 @@ python "<event-helper-path>" artifact --path "report.md"
 
 也支持 step-fail 和 --parent 子步骤关系。未上报的阶段不会被伪造；没有使用上报协议的 Skill 仍可运行，页面会显示 Workflow Task、CLI 原始输出和最终产物。
 
-
-### Kestra Lite 阶段声明
-
-Skill 可以在正文中增加可选的阶段声明，不改变 TRAE 的标准 Skill 格式：
-
-~~~~markdown
-## Kestra Lite Workflow
-
-~~~json
-{
-  "phases": [
-    {
-      "id": "collect",
-      "name": "收集",
-      "confirm_after": true,
-      "confirmation_message": "请确认收集结果，确认后进入写作。"
-    },
-    { "id": "write", "name": "写作" },
-    { "id": "output", "name": "输出" }
-  ]
-}
-~~~
-~~~~
-
-也可使用 `## Phase 1: 分析输入` 或 `## 阶段一：分析输入` 这类二至四级标题自动识别阶段；对应阶段正文包含“等待用户确认”或“用户确认后继续”等明确表达时，会识别为确认点。显式 JSON 声明优先。阶段最多 20 个，ID 必须唯一；声明格式错误会阻止创建或执行，而不是忽略声明。
-
-阶段列表会在 Agent 启动前生成到执行详情中。Kestra Lite 会要求 Agent 在阶段开始 / 完成时调用 phase-start / phase-complete。收到 confirm_after 为 true 的阶段完成事件后，Worker 会停止当前 CLI 进程并进入“等待人工确认”。用户确认或退回修改后，平台重新启动 CLI，并将阶段摘要和人工意见传入提示词，要求继续下一阶段或重新执行当前阶段；这不是恢复原来的 Agent 会话。
-
-需要强制上报的阶段可以设置 `"require_report": true`。如果 Agent 结束时这类阶段没有上报完成，Task 会失败。普通阶段未上报时仍会显示为 `not_reported`。
-
-需要生成文本产物时，可以为每个阶段声明不同的 `output_file`，例如 `"draft.md"`。这类 Skill 需要在新工作区运行。每次调用 TRAE 只生成一个阶段的 Markdown 正文并返回 `{"markdown":"正文"}`；Worker 保存文件、登记产物并推进阶段。声明了 `confirm_after` 的阶段会在文件可下载后暂停，确认后才进入下一阶段。
 
 ## 配置与数据
 
@@ -221,6 +190,6 @@ kestra-lite/
 
 ## 当前边界
 
-当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 支持静态依赖 DAG 和顺序调度，但不支持并行 Task、条件分支、循环、子 Workflow、多 Worker、定时触发或其他 Agent CLI Adapter。人工确认暂停 / 恢复仅作用于声明了确认点的 Skill 阶段。
+当前版本是单机 MVP：一个本地 Worker、SQLite、TRAE CLI Adapter。Workflow 支持静态依赖 DAG 和顺序调度，但不支持并行 Task、条件分支、循环、子 Workflow、多 Worker、定时触发或其他 Agent CLI Adapter。人工确认由独立 Approval Task 控制。
 
 当前已支持任务级重试；后续可扩展更多 Agent Adapter，只有真实场景需要时，再考虑并行调度与条件分支。

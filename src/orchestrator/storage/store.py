@@ -219,6 +219,7 @@ def _migrate_legacy_executions():
                 task = {
                     "id": "run",
                     "name": "执行 Skill",
+                    "type": "skill",
                     "skill": execution["skill_name"],
                     "agent": execution["agent"],
                     "prompt": execution["prompt"],
@@ -355,8 +356,8 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task id 重复：{task_id}")
         ids.add(task_id)
 
-        kind = raw.get("type")
-        if kind is not None and kind not in ("skill", "approval"):
+        kind = raw.get("type", "skill")
+        if kind not in ("skill", "approval"):
             raise ValueError(f"Task '{task_id}' 的 type 必须是 skill 或 approval。")
         raw_name = raw.get("name") or task_id
         if kind == "approval":
@@ -415,7 +416,7 @@ def validate_workflow_tasks(tasks):
             "prompt": prompt,
             "depends_on": depends_on,
             "timeout_seconds": timeout_seconds,
-            **({"type": "skill"} if kind == "skill" else {}),
+            "type": "skill",
         })
 
     by_id = {task["id"]: task for task in normalized}
@@ -428,7 +429,7 @@ def validate_workflow_tasks(tasks):
 
     for task in normalized:
         if task.get("type") == "approval" and by_id[task["depends_on"][0]].get("type") != "skill":
-            raise ValueError("Approval 必须直接依赖显式 type=skill 的 Task。")
+            raise ValueError("Approval 必须直接依赖一个 Skill Task。")
 
     completed = set()
     pending = set(by_id)
@@ -522,6 +523,7 @@ def create_execution(skill_name, prompt, workspace, agent="trae", *, sandbox_mod
     task = {
         "id": "run",
         "name": "执行 Skill",
+        "type": "skill",
         "skill": skill_name,
         "agent": agent,
         "prompt": prompt,
@@ -725,124 +727,9 @@ def claim_next_task(execution_id):
             })
         definition["dependency_outputs"] = dependency_outputs
         resume_state = json.loads(ready["output_json"] or "{}")
-        definition["resume_context"] = resume_state.get("resume_context", "")
-        definition["resume_from_phase"] = resume_state.get("resume_from_phase", "")
-        definition["resume_action"] = resume_state.get("resume_action", "")
         definition["revision_feedback"] = resume_state.get("revision_feedback", "")
         result["definition"] = definition
         return result
-
-
-def initialize_skill_phases(execution_id, task_run_id, phases):
-    """Create visible phase rows before the Agent starts reporting progress."""
-    if not phases:
-        return
-    with connection(write=True) as db:
-        task = db.execute(
-            """SELECT id, status, attempt FROM task_runs WHERE id = ?
-               AND execution_id = ? AND task_type = 'workflow_task'""",
-            (task_run_id, execution_id),
-        ).fetchone()
-        if task is None or task["status"] != "running":
-            raise Conflict("Skill phases can only be initialized for a running Workflow Task.")
-        for phase in phases:
-            external_id = f"phase:{task_run_id}:{phase['id']}"
-            db.execute(
-                """INSERT INTO task_runs
-                   (execution_id, external_id, name, parent_id, task_type, attempt,
-                    status, input_json)
-                   VALUES (?, ?, ?, ?, 'skill_phase', ?, 'queued', ?)
-                   ON CONFLICT(execution_id, external_id, attempt) DO NOTHING""",
-                (
-                    execution_id,
-                    external_id,
-                    phase["name"],
-                    task_run_id,
-                    task["attempt"],
-                    json.dumps(phase, ensure_ascii=False),
-                ),
-            )
-
-
-def get_skill_phases(execution_id, task_run_id):
-    with connection() as db:
-        return db.execute(
-            """SELECT * FROM task_runs WHERE execution_id = ? AND parent_id = ?
-               AND task_type = 'skill_phase' ORDER BY id""",
-            (execution_id, task_run_id),
-        ).fetchall()
-
-
-def has_pending_confirmation(execution_id, task_run_id):
-    with connection() as db:
-        row = db.execute(
-            "SELECT pending_input_json FROM executions WHERE id = ?",
-            (execution_id,),
-        ).fetchone()
-    if row is None or not row["pending_input_json"]:
-        return False
-    try:
-        pending = json.loads(row["pending_input_json"])
-    except (TypeError, ValueError):
-        return False
-    return pending.get("task_run_id") == task_run_id
-
-
-def await_confirmation(execution_id, task_run_id):
-    """Pause an Execution after its Agent reaches a declared confirmation gate."""
-    with connection(write=True) as db:
-        execution = db.execute(
-            "SELECT status, pending_input_json FROM executions WHERE id = ?",
-            (execution_id,),
-        ).fetchone()
-        if execution is None or execution["status"] != "running":
-            raise Conflict("Execution is no longer running.")
-        if not execution["pending_input_json"]:
-            raise Conflict("No pending human confirmation was requested.")
-        pending = json.loads(execution["pending_input_json"])
-        if pending.get("task_run_id") != task_run_id:
-            raise Conflict("The pending confirmation belongs to another Task Run.")
-        task = db.execute(
-            """SELECT parent_id, status FROM task_runs WHERE id = ?
-               AND execution_id = ? AND task_type = 'workflow_task'""",
-            (task_run_id, execution_id),
-        ).fetchone()
-        if task is None or task["status"] != "running":
-            raise Conflict("The Workflow Task is no longer running.")
-        root_id = task["parent_id"]
-        root = db.execute(
-            "SELECT status FROM task_runs WHERE id = ? AND execution_id = ?",
-            (root_id, execution_id),
-        ).fetchone()
-        if root is None or root["status"] != "running":
-            raise Conflict("Workflow root Task Run is no longer running.")
-
-        resume_state = {
-            "resume_context": json.dumps(pending.get("output", {}), ensure_ascii=False)[:12000],
-            "resume_from_phase": pending["phase_id"],
-            "resume_action": "approve",
-        }
-        db.execute(
-            """UPDATE task_runs SET status = 'waiting', output_json = ?
-               WHERE id = ? AND status = 'running'""",
-            (json.dumps(resume_state, ensure_ascii=False), task_run_id),
-        )
-        db.execute(
-            "UPDATE task_runs SET status = 'waiting' WHERE id = ? AND status = 'running'",
-            (root_id,),
-        )
-        db.execute(
-            """UPDATE executions SET status = 'awaiting_input', event_token_hash = ''
-               WHERE id = ? AND status = 'running'""",
-            (execution_id,),
-        )
-        _event(db, execution_id, "execution.awaiting_input", {
-            "task_run_id": task_run_id,
-            "phase_id": pending["phase_id"],
-            "phase_name": pending["phase_name"],
-            "message": pending["message"],
-        }, task_run_id)
-        return True
 
 
 def pause_approval(execution_id, task_run_id):
@@ -892,7 +779,7 @@ def _resume_approval(db, execution_id, pending, decision, response):
     human_text = response or "已确认，无补充意见。"
     if decision == "approve":
         text = json.loads(upstream["output_json"]).get("text", "")
-        result = {"text": text + "\n\n人工确认意见：" + human_text,
+        result = {"text": "人工确认意见：" + human_text + "\n\n已确认的上游结果：\n" + text,
                   "decision": "approve", "response": human_text}
         db.execute("""UPDATE task_runs SET status = 'succeeded', output_json = ?,
                    ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
@@ -925,8 +812,8 @@ def _resume_approval(db, execution_id, pending, decision, response):
             output = row["output_json"] if reusable else "{}"
             if key == target:
                 old_text = json.loads(upstream["output_json"]).get("text", "")
-                output = json.dumps({"revision_feedback": "上一版输出：\n" + old_text +
-                                     "\n\n人工修改意见：\n" + human_text}, ensure_ascii=False)
+                output = json.dumps({"revision_feedback": "人工修改意见：\n" + human_text +
+                                     "\n\n上一版输出：\n" + old_text}, ensure_ascii=False)
             db.execute("""INSERT INTO task_runs
                 (execution_id, external_id, name, parent_id, task_type, attempt, status,
                  input_json, output_json, started_at, ended_at, reused_from_task_run_id)
@@ -954,7 +841,7 @@ def resume_execution(execution_id, decision, response=""):
     if len(response) > 8000:
         raise ValueError("Human response must not exceed 8000 characters.")
     if decision == "revise" and not response:
-        raise ValueError("Please provide revision feedback before returning the phase.")
+        raise ValueError("Please provide revision feedback before returning the Task.")
 
     with connection(write=True) as db:
         execution = db.execute(
@@ -966,67 +853,9 @@ def resume_execution(execution_id, decision, response=""):
         if not execution["pending_input_json"]:
             raise Conflict("The pending confirmation request is missing.")
         pending = json.loads(execution["pending_input_json"])
-        if pending.get("kind") == "approval":
-            return _resume_approval(db, execution_id, pending, decision, response)
-        task_run_id = pending.get("task_run_id")
-        task = db.execute(
-            """SELECT * FROM task_runs WHERE id = ? AND execution_id = ?
-               AND task_type = 'workflow_task' AND status = 'waiting'""",
-            (task_run_id, execution_id),
-        ).fetchone()
-        if task is None:
-            raise Conflict("The paused Workflow Task no longer exists.")
-        root = db.execute(
-            """SELECT id FROM task_runs WHERE execution_id = ?
-               AND external_id = '__workflow__' AND attempt = ? AND status = 'waiting'""",
-            (execution_id, task["attempt"]),
-        ).fetchone()
-        if root is None:
-            raise Conflict("The paused Workflow root Task Run no longer exists.")
-
-        state = json.loads(task["output_json"] or "{}")
-        previous_context = str(state.get("resume_context", ""))
-        human_text = response or "已确认阶段结果，无补充意见。"
-        resume_context = (
-            f"{previous_context}\n\n人工确认决定："
-            f"{'通过，继续下一阶段' if decision == 'approve' else '退回当前阶段修改'}"
-            f"\n人工意见：{human_text}"
-        ).strip()
-        resume_state = {
-            "resume_context": resume_context[-12000:],
-            "resume_from_phase": pending["phase_id"],
-            "resume_action": decision,
-        }
-        if decision == "revise":
-            phase_external_id = f"phase:{task_run_id}:{pending['phase_id']}"
-            db.execute(
-                """UPDATE task_runs SET status = 'queued', output_json = '{}',
-                   error = '', started_at = NULL, ended_at = NULL
-                   WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
-                   AND external_id = ?""",
-                (execution_id, task_run_id, phase_external_id),
-            )
-        db.execute(
-            """UPDATE task_runs SET status = 'queued', output_json = ?
-               WHERE id = ? AND status = 'waiting'""",
-            (json.dumps(resume_state, ensure_ascii=False), task_run_id),
-        )
-        db.execute(
-            "UPDATE task_runs SET status = 'queued' WHERE id = ? AND status = 'waiting'",
-            (root["id"],),
-        )
-        db.execute(
-            """UPDATE executions SET status = 'queued', pending_input_json = '',
-               error = '', event_token_hash = '' WHERE id = ? AND status = 'awaiting_input'""",
-            (execution_id,),
-        )
-        _event(db, execution_id, "execution.resumed", {
-            "task_run_id": task_run_id,
-            "phase_id": pending["phase_id"],
-            "decision": decision,
-            "response": human_text,
-        }, task_run_id)
-        return True
+        if pending.get("kind") != "approval":
+            raise Conflict("旧版阶段确认不支持继续，请使用新 Workflow。")
+        return _resume_approval(db, execution_id, pending, decision, response)
 
 
 def _finish_agent_steps(db, task_run_id, status, error):
@@ -1064,27 +893,6 @@ def complete_task_run(execution_id, task_run_id, output_text):
         ).fetchone()["pending_input_json"]
         if pending:
             raise Conflict("Workflow Task cannot complete while human confirmation is pending.")
-        phases = db.execute(
-            """SELECT name, status, input_json FROM task_runs
-               WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
-               ORDER BY id""",
-            (execution_id, task_run_id),
-        ).fetchall()
-        incomplete_gates = []
-        unreported = []
-        for phase in phases:
-            definition = json.loads(phase["input_json"] or "{}")
-            if definition.get("confirm_after") and phase["status"] != "succeeded":
-                incomplete_gates.append(phase["name"])
-            if definition.get("require_report") and phase["status"] != "succeeded":
-                unreported.append(phase["name"])
-        if incomplete_gates:
-            raise Conflict(
-                "Required human-confirmation phase(s) were not completed: "
-                + ", ".join(incomplete_gates)
-            )
-        if unreported:
-            raise Conflict("必需阶段未上报完成：" + "、".join(unreported))
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
@@ -1092,14 +900,6 @@ def complete_task_run(execution_id, task_run_id, output_text):
         )
         _finish_agent_steps(
             db, task_run_id, "cancelled", "Agent finished before reporting this step as complete."
-        )
-        db.execute(
-            """UPDATE task_runs SET status = 'not_reported',
-               error = 'The Agent completed without reporting this Skill phase.',
-               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
-               WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
-               AND status IN ('queued', 'running')""",
-            (execution_id, task_run_id),
         )
         _event(db, execution_id, "task.succeeded", {
             "task_run_id": task_run_id,
@@ -1130,11 +930,11 @@ def authenticate_event(execution_id, token):
     )
 
 
-def record_agent_event(execution_id, event, *, worker_phase=False, artifact=None):
+def record_agent_event(execution_id, event):
     event_type = event.get("event")
     supported = {
         "step_started", "step_completed", "step_failed",
-        "phase_started", "phase_completed", "log", "message",
+        "log", "message",
     }
     if event_type not in supported:
         raise ValueError("Unsupported Agent event.")
@@ -1220,85 +1020,6 @@ def record_agent_event(execution_id, event, *, worker_phase=False, artifact=None
                        ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                     (error, task_run_id),
                 )
-
-        elif event_type in {"phase_started", "phase_completed"}:
-            phase_id = (event.get("phase_id") or "").strip()
-            if not phase_id or len(phase_id) > 80:
-                raise ValueError("phase_id must contain 1 to 80 characters.")
-            phase_external_id = f"phase:{parent_task_id}:{phase_id}"
-            phase = db.execute(
-                """SELECT * FROM task_runs WHERE execution_id = ? AND parent_id = ?
-                   AND external_id = ? AND task_type = 'skill_phase'""",
-                (execution_id, parent_task_id, phase_external_id),
-            ).fetchone()
-            if phase is None:
-                raise Conflict(f"Declared Skill phase '{phase_id}' was not found.")
-            if phase["status"] not in {"queued", "running"}:
-                raise Conflict(f"Skill phase '{phase_id}' is not available.")
-            phase_definition = json.loads(phase["input_json"] or "{}")
-            output_file = phase_definition.get("output_file")
-            if output_file and not worker_phase:
-                raise Conflict("This Skill phase is completed by the Worker after saving its output.")
-            ordered_phases = db.execute(
-                """SELECT id, name, status FROM task_runs
-                   WHERE execution_id = ? AND parent_id = ? AND task_type = 'skill_phase'
-                   ORDER BY id""",
-                (execution_id, parent_task_id),
-            ).fetchall()
-            phase_position = next(
-                (index for index, item in enumerate(ordered_phases) if item["id"] == phase["id"]),
-                None,
-            )
-            if phase_position is None:
-                raise Conflict(f"Skill phase '{phase_id}' is not part of the current Task.")
-            incomplete_predecessors = [
-                item["name"] for item in ordered_phases[:phase_position]
-                if item["status"] != "succeeded"
-            ]
-            if incomplete_predecessors:
-                raise Conflict(
-                    "Skill phases must complete in declared order; finish first: "
-                    + ", ".join(incomplete_predecessors)
-                )
-            if event_type == "phase_started":
-                db.execute(
-                    """UPDATE task_runs SET status = 'running',
-                       started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))
-                       WHERE id = ?""",
-                    (phase["id"],),
-                )
-            else:
-                if output_file:
-                    if artifact is None or artifact[0] != output_file:
-                        raise Conflict("The declared phase output file must be saved before completion.")
-                    artifact_id = _insert_artifact(db, execution_id, parent_task_id, *artifact)
-                else:
-                    artifact_id = None
-                output = event.get("output", {})
-                if artifact_id is not None:
-                    output = {**output, "artifact_id": artifact_id}
-                db.execute(
-                    """UPDATE task_runs SET status = 'succeeded', output_json = ?,
-                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-                    (json.dumps(output, ensure_ascii=False), phase["id"]),
-                )
-                if phase_definition.get("confirm_after"):
-                    pending = {
-                        "task_run_id": parent_task_id,
-                        "phase_id": phase_id,
-                        "phase_name": phase["name"],
-                        "message": (
-                            event.get("message")
-                            or phase_definition.get("confirmation_message")
-                            or f"请确认“{phase['name']}”阶段结果，是否继续？"
-                        ),
-                        "output": output,
-                    }
-                    db.execute(
-                        "UPDATE executions SET pending_input_json = ? WHERE id = ?",
-                        (json.dumps(pending, ensure_ascii=False), execution_id),
-                    )
-            task_run_id = phase["id"]
 
         elif event_type == "log":
             if external_id:
@@ -1623,8 +1344,32 @@ def fail_execution(execution_id, root_task_run_id, error):
 
 def recover_worker():
     with connection(write=True) as db:
+        # Legacy phase gates cannot be resumed safely under the atomic Task model.
+        candidates = db.execute("""SELECT id, status, pending_input_json FROM executions
+                                   WHERE status IN ('queued', 'awaiting_input')""").fetchall()
+        for execution in candidates:
+            try:
+                pending = json.loads(execution["pending_input_json"] or "{}")
+            except (TypeError, ValueError):
+                pending = {}
+            legacy = db.execute("""SELECT 1 FROM task_runs p JOIN task_runs t ON p.parent_id = t.id
+                                   JOIN task_runs root ON t.parent_id = root.id
+                                   WHERE p.execution_id = ? AND p.task_type = 'skill_phase'
+                                   AND root.status IN ('queued', 'waiting') LIMIT 1""",
+                                (execution["id"],)).fetchone()
+            if (execution["status"] == "awaiting_input" and pending.get("kind") != "approval") or legacy:
+                error = "旧版 Skill 阶段执行已停止；请创建独立 Task Workflow 后重新执行。"
+                db.execute("""UPDATE task_runs SET status = CASE WHEN status IN ('running', 'waiting') OR task_type = 'workflow'
+                           THEN 'failed' ELSE 'cancelled' END, error = ?,
+                           ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                           WHERE execution_id = ? AND status IN ('queued', 'blocked', 'running', 'waiting')""",
+                           (error, execution["id"]))
+                db.execute("""UPDATE executions SET status = 'failed', error = ?, pending_input_json = '',
+                           event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
+                           (error, execution["id"]))
+                _event(db, execution["id"], "execution.failed", {"error": error})
         interrupted = db.execute(
-            "SELECT id, status, pending_input_json FROM executions WHERE status IN ('running', 'cancelling')"
+            "SELECT id, status FROM executions WHERE status IN ('running', 'cancelling')"
         ).fetchall()
         for execution in interrupted:
             roots = db.execute(
@@ -1649,52 +1394,6 @@ def recover_worker():
                     "reason": "worker_recovered_cancellation",
                 })
                 continue
-
-            if execution["pending_input_json"]:
-                try:
-                    pending = json.loads(execution["pending_input_json"])
-                except (TypeError, ValueError):
-                    pending = None
-                if pending:
-                    task = db.execute(
-                        """SELECT parent_id, status FROM task_runs WHERE id = ?
-                           AND execution_id = ? AND task_type = 'workflow_task'""",
-                        (pending.get("task_run_id"), execution["id"]),
-                    ).fetchone()
-                    root = next(
-                        (item for item in roots if task and item["id"] == task["parent_id"]),
-                        None,
-                    )
-                    if task and task["status"] == "running" and root:
-                        resume_state = {
-                            "resume_context": json.dumps(
-                                pending.get("output", {}), ensure_ascii=False
-                            )[:12000],
-                            "resume_from_phase": pending.get("phase_id", ""),
-                            "resume_action": "approve",
-                        }
-                        db.execute(
-                            """UPDATE task_runs SET status = 'waiting', output_json = ?
-                               WHERE id = ? AND status = 'running'""",
-                            (json.dumps(resume_state, ensure_ascii=False), pending["task_run_id"]),
-                        )
-                        db.execute(
-                            "UPDATE task_runs SET status = 'waiting' WHERE id = ? AND status = 'running'",
-                            (root["id"],),
-                        )
-                        db.execute(
-                            """UPDATE executions SET status = 'awaiting_input',
-                               event_token_hash = '' WHERE id = ? AND status = 'running'""",
-                            (execution["id"],),
-                        )
-                        _event(db, execution["id"], "execution.awaiting_input", {
-                            "task_run_id": pending["task_run_id"],
-                            "phase_id": pending.get("phase_id", ""),
-                            "phase_name": pending.get("phase_name", ""),
-                            "message": pending.get("message", "请确认阶段结果。"),
-                            "recovered": True,
-                        }, pending["task_run_id"])
-                        continue
 
             for root in roots:
                 db.execute(
@@ -1736,7 +1435,7 @@ def recover_worker():
                 )
             db.execute(
                 """UPDATE executions SET status = 'failed',
-                   error = 'Worker stopped during this execution.',
+                   error = 'Worker stopped during this execution.', pending_input_json = '',
                    event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                 (execution["id"],),
             )

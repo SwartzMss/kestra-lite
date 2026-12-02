@@ -52,7 +52,6 @@ class AgentEvent(BaseModel):
     event: str = Field(min_length=1, max_length=40)
     task_run_id: int = Field(gt=0)
     step_id: str | None = Field(default=None, max_length=120)
-    phase_id: str | None = Field(default=None, max_length=80)
     name: str | None = Field(default=None, max_length=160)
     parent_step_id: str | None = Field(default=None, max_length=120)
     input_data: object | None = Field(default=None, alias="input")
@@ -216,10 +215,7 @@ def create_workflow_execution(
         definition = json.loads(workflow["definition_json"])
         for task in definition.get("tasks", []):
             if task.get("type") != "approval":
-                if task.get("type") == "skill":
-                    resolve_skill(working_dir, task["skill"], parse_phases=False)
-                else:
-                    resolve_skill(working_dir, task["skill"])
+                resolve_skill(working_dir, task["skill"])
         execution_id = store.create_workflow_execution(workflow_id, working_dir)
     except store.Conflict as error:
         raise HTTPException(404, str(error)) from error
@@ -250,8 +246,6 @@ def create_execution(
     execution_id = None
     try:
         skill = resolve_skill(working_dir, skill_name)
-        if workspace_mode != "new" and any(phase.get("output_file") for phase in skill["phases"]):
-            raise HTTPException(422, "这个 Skill 需要选择「新建工作区」，由 Worker 保存阶段文件。")
         if workspace_mode == "new":
             managed = _create_managed_workspace(skill)
             working_dir = str(managed)
@@ -386,7 +380,7 @@ def receive_agent_event(
             return {"accepted": True, "artifact_id": artifact_id}
         if event.event not in {
             "step_started", "step_completed", "step_failed",
-            "phase_started", "phase_completed", "log", "message",
+            "log", "message",
         }:
             raise HTTPException(422, "不支持的 Agent event 类型。")
         task_run_id = store.record_agent_event(execution_id, payload)
