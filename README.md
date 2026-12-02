@@ -22,7 +22,7 @@
 - 校验重复 ID、缺失依赖、自依赖和循环依赖。
 - 按拓扑依赖顺序调度 Task；上游 Task 输出会传递给直接依赖的下游 Task。
 - 单 Worker 顺序执行；独立 Task 当前也按顺序运行，不做并行调度。
-- TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json，按执行指定工作区权限，并使用 never 审批策略。
+- TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json，Windows 使用 `danger-full-access`，其他平台按执行指定沙箱模式；审批策略为 `never`。
 - 捕获 CLI JSONL 输出流，作为原始 Agent 事件保存，不猜测或依赖未公开的事件字段。
 - 自动发现项目级 / 用户级 Skill，并读取 SKILL.md 中声明的执行阶段；阶段会在 Agent 启动前展示，不要求 Skill 自己创建阶段记录。
 - Agent 按 Kestra Lite 注入的协议上报阶段开始 / 完成；遇到声明的人工确认点时自动暂停 Execution，用户确认或退回修改后继续执行。
@@ -118,7 +118,9 @@ Skill 按以下顺序查找，使用第一个找到的文件：
 
 ### 执行权限与输出
 
-从网页运行单个 Skill 时，默认复制所选 Skill 到新工作区，再以 `--sandbox workspace-write` 执行。新目录不复制原项目的其他文件。如果要使用来源目录，可选择 `read-only` 或明确允许 `workspace-write`。DAG Workflow 在指定的已有目录以 `read-only` 执行。审批策略始终为 `never`。删除执行会清理本次自动新建的工作区；用户选择的已有目录会保留。
+从网页运行单个 Skill 时，默认复制所选 Skill 到新工作区；新目录不复制原项目的其他文件。也可直接使用来源目录。单 Skill 的默认沙箱模式为 `workspace-write`，DAG Workflow 在指定的已有目录默认使用 `read-only`。审批策略始终为 `never`。删除执行会清理本次自动新建的工作区；用户选择的已有目录会保留。
+
+**Windows 兼容策略：** 为规避 TRAE CLI 文件系统沙箱在 Windows 下的兼容问题，Adapter 对所有执行显式使用 `--sandbox danger-full-access --ask-for-approval never`，包括原本为 `read-only` 的 Workflow。新建工作区与使用来源目录仅决定启动工作目录，不构成文件系统安全边界；Agent 可读写 Worker 用户有权限访问的其他文件。此模式不会提升操作系统权限，也不修改用户的 `traecli.toml`。仅应在可信的本地环境执行可信 Skill。Linux / macOS 等非 Windows 平台仍使用原本的沙箱模式。
 
 Task 必须让 CLI 生成非空的最终消息，Worker 会将其保存为 Markdown 产物，并作为直接下游 Task 的文本上下文。这个文件由 Worker 保存，不代表 Agent 获得了工作目录写入权限。当前尚无结构化输出 Schema 校验。
 
@@ -184,7 +186,7 @@ Skill 可以在正文中增加可选的阶段声明，不改变 TRAE 的标准 S
 - 不需要 KESTRA_LITE_REPO 或 KESTRA_LITE_WIKI_API。
 - KESTRA_LITE_DATA 可选，用于指定 SQLite 和产物存储目录；默认是当前目录下的 .kestra-lite/。
 - KESTRA_LITE_BASE_URL 可选，只有 Web 与 Worker 之间不能通过默认的 http://127.0.0.1:8000 通信时才需要设置。
-- TRAE CLI 的模型和登录配置遵循 CLI 自身配置；Kestra Lite 显式传入该次执行的沙箱模式和 `--ask-for-approval never`。
+- TRAE CLI 的模型和登录配置遵循 CLI 自身配置；Kestra Lite 显式传入对应平台的沙箱模式和 `--ask-for-approval never`。
 
 ## 项目结构
 
