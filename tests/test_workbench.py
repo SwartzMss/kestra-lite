@@ -1,5 +1,5 @@
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import json
 import io
 import os
@@ -556,6 +556,23 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(calls[1]["dependency_outputs"][0]["text"], "output:skill-a")
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
         self.assertTrue(any(a["name"] == "Final output" for a in store.get_artifacts(execution_id)))
+
+    def test_artifact_download_names(self):
+        execution, task = self.create_and_claim()
+        for archive, label, expected in (
+            (f"task-run-{task['id']}.md", "草案/初稿 - 输出", "草案_初稿 - 输出.md"),
+            ("final-output-attempt-2.md", "Final output", "最终结果.md"),
+            ("ab01234567-report.csv", "report.csv", "report.csv"),
+            ("ab01234567-notes.md", "notes.md", "notes.md"),
+        ):
+            with self.subTest(archive=archive):
+                path = self.data_dir / archive
+                path.write_text("sample", encoding="utf-8")
+                artifact_id = store.add_artifact(execution["id"], task["id"], label, path,
+                                                 "text/csv" if archive.endswith(".csv") else "text/markdown", 6)
+                response = web_module.download_artifact(execution["id"], artifact_id)
+                self.assertEqual(response.filename, expected)
+                self.assertIn(expected, unquote(response.headers["content-disposition"]))
 
     def test_legacy_queued_execution_is_migrated(self):
         with store.connection(write=True) as db:

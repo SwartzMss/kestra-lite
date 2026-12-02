@@ -137,7 +137,7 @@ Skill 无需添加 Kestra Lite 专属阶段声明或上报代码。确认点必�
 
 **Windows 兼容策略：** 为规避 TRAE CLI 文件系统沙箱在 Windows 下的兼容问题，Adapter 对所有执行显式使用 `--sandbox danger-full-access --ask-for-approval never`，包括原本为 `read-only` 的 Workflow。独立工作区仅决定启动工作目录，不构成文件系统安全边界；Agent 可读写 Worker 用户有权限访问的其他文件。此模式不会提升操作系统权限，也不修改用户的 `traecli.toml`。仅应在可信的本地环境执行可信 Skill。Linux / macOS 等非 Windows 平台仍使用原本的沙箱模式。
 
-Task 必须让 CLI 生成非空的最终消息，Worker 会将其保存为 Markdown 产物，并作为直接下游 Task 的文本上下文。这个文件由 Worker 保存，不代表 Agent 获得了工作目录写入权限。当前尚无结构化输出 Schema 校验。
+Task 必须让 CLI 生成非空的最终消息，Worker 会将其保存为 Markdown 产物，并作为直接下游 Task 的文本上下文。下载时，Task 输出命名为 `<任务名> - 输出.md`，Workflow 最终输出命名为 `最终结果.md`。这个文件由 Worker 保存，不代表 Agent 获得了工作目录写入权限。当前尚无结构化输出 Schema 校验。
 
 | 需要的能力 | Skill / Agent 需要配合的内容 |
 | --- | --- |

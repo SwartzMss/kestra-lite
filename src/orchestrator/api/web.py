@@ -1,6 +1,7 @@
 import hmac
 import json
 import mimetypes
+import re
 import secrets
 import shutil
 import tempfile
@@ -320,11 +321,13 @@ def download_artifact(execution_id: int, artifact_id: int):
     path = Path(artifact["path"])
     if not path.is_file():
         raise HTTPException(404, "Artifact 文件已不存在。")
-    return FileResponse(
-        path,
-        media_type=artifact["media_type"],
-        filename=artifact["name"],
-    )
+    filename = artifact["name"]
+    # Worker outputs have stable archive names; Agent uploads have a UUID prefix.
+    if path.name == f"task-run-{artifact['task_run_id']}.md":
+        filename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename) + ".md"
+    elif filename == "Final output" and re.fullmatch(r"final-output-attempt-\d+\.md", path.name):
+        filename = "最终结果.md"
+    return FileResponse(path, media_type=artifact["media_type"], filename=filename)
 
 
 @app.post("/executions/{execution_id}/confirm")
