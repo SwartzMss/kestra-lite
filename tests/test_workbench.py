@@ -1665,6 +1665,12 @@ class WorkbenchStoreTests(unittest.TestCase):
             response = web_module.retry_task_run(42, 9, web_module.CSRF)
             self.assertEqual(response.headers["location"], "/executions/42?tab=flow")
 
+    def test_cancel_redirects_to_flow(self):
+        with patch.object(store, "request_cancel_execution"):
+            response = web_module.cancel_execution(42, web_module.CSRF)
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers["location"], "/executions/42?tab=flow")
+
     def test_ui_formats_durations_as_hours_minutes_and_whole_seconds(self):
         for seconds, expected in [
             (0, "0s"), (0.325, "< 1s"), (5.381, "5s"),

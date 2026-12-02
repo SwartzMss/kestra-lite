@@ -435,7 +435,7 @@ def cancel_execution(
         store.request_cancel_execution(execution_id)
     except store.Conflict as error:
         raise HTTPException(409, str(error)) from error
-    return redirect_execution(execution_id, tab="overview")
+    return redirect_execution(execution_id)
 
 
 @app.get("/executions/{execution_id}/delete")
