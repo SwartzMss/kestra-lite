@@ -385,7 +385,6 @@ summary { cursor: pointer; }
 .builder-graph .graph-kind { fill: var(--muted); font-size: 11px; }
 .builder-graph .graph-kind.approval { fill: var(--waiting); }
 .builder-graph > p { padding: .8rem; }
-.builder-topology #builder-validation { overflow-wrap: anywhere; }
 .builder-grid button:disabled, #builder-save:disabled { opacity: .5; cursor: not-allowed; }
 #builder-json-preview { margin-top: .5rem; }
 /* Base the breakpoint on available editor width, not the browser viewport. */
@@ -395,7 +394,6 @@ summary { cursor: pointer; }
   .builder-graph { min-height: 12rem; }
 }
 
-.builder-valid { color: var(--success); }
 
 .builder-controls { border: 0; padding: 0; min-inline-size: 0; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
 .builder-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

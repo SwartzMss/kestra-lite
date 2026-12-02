@@ -126,7 +126,7 @@
   const directory = get("builder-workspace"), scanStatus = get("builder-scan-status");
   const save = get("builder-save"), errorNode = get("builder-error"), controls = get("builder-controls");
   const tasks = [];
-  let serial = 0, skills = [], scanned = false, request, saving = false;
+  let serial = 0, skills = [], scanned = false, request, saving = false, validationRequested = false;
   const element = (tag, text, cls) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -287,13 +287,14 @@
     const json = serialize(tasks);
     get("workflow-tasks").value = json;
     get("builder-json-preview").value = serialize(tasks, true);
-    get("builder-count").textContent = tasks.length + " / " + MAX_TASKS;
     const issue = validate(tasks, name.value, skills, scanned);
     const status = get("builder-validation");
-    status.textContent = saving ? "正在保存 Workflow…" : (issue || "定义有效，可以创建 Workflow。");
-    status.className = issue || saving ? "muted" : "builder-valid";
-    save.disabled = Boolean(issue) || saving;
+    status.textContent = validationRequested && !saving ? issue : "";
+    status.hidden = !status.textContent;
+    save.textContent = saving ? "保存中…" : "创建 Workflow";
+    save.disabled = saving;
     get("builder-add-skill").disabled = tasks.length >= MAX_TASKS;
+    get("builder-add-skill").title = tasks.length >= MAX_TASKS ? "最多 20 个 Task" : "";
     get("builder-add-approval").disabled = tasks.length >= MAX_TASKS || !tasks.some(t=>t.type==="skill");
     renderTopology();
   }
@@ -309,7 +310,7 @@
     const current = new AbortController();
     request = current;
     const workspace = directory.value.trim();
-    scanned = false; skills = []; scanStatus.textContent = "正在扫描 Skill…"; refresh();
+    scanned = false; skills = []; scanStatus.hidden = false; scanStatus.textContent = "正在扫描 Skill…"; refresh();
     try {
       if (!workspace) throw new Error("请输入 Skill 来源目录。");
       const response = await fetch("/skills?"+new URLSearchParams({workspace}),{signal:current.signal,cache:"no-store"});
@@ -327,7 +328,7 @@
     refresh();
   }
   directory.addEventListener("input", () => {
-    request?.abort(); scanned=false; skills=[]; scanStatus.textContent="目录已变更，请重新扫描。"; refresh();
+    request?.abort(); scanned=false; skills=[]; scanStatus.textContent=""; scanStatus.hidden=true; refresh();
   });
   get("builder-scan").addEventListener("click",scan);
   get("workflow-builder").addEventListener("toggle",()=>{if(get("workflow-builder").open&&!scanned) scan();});
@@ -341,8 +342,12 @@
   });
   form.addEventListener("submit",async event=>{
     event.preventDefault();
-    if(saving || validate(tasks,name.value,skills,scanned)) return;
-    saving=true; errorNode.hidden=true; updateViews();
+    if (saving) return;
+    validationRequested = true;
+    errorNode.hidden = true;
+    if (validate(tasks,name.value,skills,scanned)) {updateViews(); return;}
+    validationRequested = false;
+    saving=true; updateViews();
     const payload=new FormData(form);
     controls.disabled=true;
     form.setAttribute("aria-busy","true");

@@ -3,11 +3,11 @@
 {% block content %}
 <div class="content">
   <section class="page-heading">
-    <div><h1>Workflows</h1><p class="muted">定义 Skill Task 和独立人工确认节点，并声明依赖关系</p></div>
+    <h1>Workflows</h1>
   </section>
 
   <details class="surface workflow-builder" id="workflow-builder">
-    <summary class="builder-summary"><strong>创建 Workflow</strong><span class="muted">可视化定义 · 最多 20 个 Task</span></summary>
+    <summary class="builder-summary"><strong>创建 Workflow</strong></summary>
     <form action="/workflows" method="post" id="workflow-form">
       <input type="hidden" name="token" value="{{ csrf }}">
       <input type="hidden" name="tasks_json" id="workflow-tasks" value="[]">
@@ -19,29 +19,26 @@
           <input id="workflow-name" name="name" maxlength="120" placeholder="例如：模块设计文档" required>
         </div>
         <div class="field">
-          <label for="builder-workspace">Skill 来源目录</label>
+          <label for="builder-workspace" title="仅用于发现 Skill，运行时仍需指定工作目录。">Skill 来源目录</label>
           <div class="builder-scan">
             <input id="builder-workspace" value="{{ workspace_default }}" maxlength="2000">
             <button type="button" id="builder-scan">扫描 Skill</button>
           </div>
-          <small id="builder-scan-status" role="status" class="muted">展开后自动扫描当前目录和用户级 Skill。</small>
-          <small class="muted">仅用于发现 Skill；运行时仍需指定能访问这些 Skill 的工作目录。</small>
+          <small id="builder-scan-status" role="status" class="muted" hidden></small>
         </div>
       </div>
       <div class="builder-grid">
         <section class="builder-editor" aria-labelledby="builder-task-title">
-          <div class="section-heading"><h2 id="builder-task-title">Task 配置</h2><span id="builder-count" class="muted"></span></div>
+          <div class="section-heading"><h2 id="builder-task-title">Task 配置</h2></div>
           <div id="builder-cards" class="builder-cards"></div>
           <div class="builder-actions">
             <button type="button" id="builder-add-skill">＋ Skill Task</button>
             <button type="button" id="builder-add-approval">＋ 人工确认</button>
           </div>
-          <small class="muted">新增节点默认依赖上一节点；上下移动不改变依赖，但会影响同时就绪节点的执行先后。被引用的节点须先解除依赖才能删除。</small>
         </section>
         <section class="builder-topology" aria-labelledby="builder-topology-title">
-          <div class="section-heading"><h2 id="builder-topology-title">Topology</h2><span class="muted">只读预览</span></div>
+          <div class="section-heading"><h2 id="builder-topology-title">Topology</h2></div>
           <div class="builder-graph" id="builder-graph" tabindex="0" role="region" aria-label="工作流依赖拓扑"></div>
-          <p id="builder-validation" role="status" class="muted"></p>
         </section>
       </div>
       <details class="definition-help">
@@ -49,6 +46,7 @@
         <div class="builder-actions"><button type="button" id="builder-copy">复制 JSON</button><small id="builder-copy-status" role="status"></small></div>
         <textarea id="builder-json-preview" rows="10" readonly spellcheck="false" aria-label="生成的 JSON Definition"></textarea>
       </details>
+      <p id="builder-validation" role="status" class="error-text" hidden></p>
       <p id="builder-error" class="error-text" role="alert" hidden></p>
       <div class="builder-actions"><button class="primary" id="builder-save" type="submit" disabled>创建 Workflow</button></div>
       </fieldset>
