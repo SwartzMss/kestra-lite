@@ -25,7 +25,7 @@
       <span id="execution-status" class="state {{ 'not_reported' if reporting_incomplete else execution.status }}">{{ '阶段未验证' if reporting_incomplete else statuses[execution.status] }}</span>
       <div>
         <h1 id="execution-title">{{ execution.skill_name }} <span class="run-id mono">#{{ execution.id }}</span></h1>
-        <div class="metadata"><span>TRAE CLI</span><span>{{ execution.created_at|beijing_time }}</span><span>{{ execution.workspace }}</span></div>
+        <div class="metadata"><span>TRAE CLI</span><span>{{ execution.created_at|beijing_time }}</span></div>
       </div>
     </div>
   </section>

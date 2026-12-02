@@ -228,7 +228,7 @@ class TraeAdapter(AgentAdapter):
         skill_source = (
             f"平台已解析到本次执行使用的 Skill 文件：{skill_path}\n"
             "开始工作前必须先读取这个 SKILL.md，并严格遵循其中的流程、约束和输出要求。"
-            "如果它引用 scripts/、references/ 或其他相对路径资源，必须以该 SKILL.md 所在目录为基准解析。"
+            "如果它引用 scripts/、references/ 或其他相对路径资源，必须以该 SKILL.md 所在目录为基准解析。运行脚本时保持本次 Execution 的工作目录，将任务输出写入工作区。"
             "不要只根据 Skill 名称推测其内容，也不要改用其他目录中的同名 Skill。"
             if skill_path else
             "请按 TRAE CLI 当前加载的 Skill 说明执行；如果无法确认 Skill 内容，先明确报告。"

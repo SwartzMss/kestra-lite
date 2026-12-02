@@ -3,20 +3,19 @@ import json
 import mimetypes
 import secrets
 import shutil
-import stat
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
 
-from fastapi import FastAPI, Form, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from orchestrator.config import workspace_root
 from orchestrator.skills import SkillNotFound, list_skill_names, resolve_skill
 from orchestrator.api.execution_view import beijing_time, execution_overview, flow_view, phase_reporting_incomplete
 from orchestrator.storage import store
@@ -83,47 +82,6 @@ def redirect_execution(execution_id, tab="flow"):
     return RedirectResponse(f"/executions/{execution_id}?tab={tab}", status_code=303)
 
 
-def _resolve_workspace(workspace):
-    try:
-        working_dir = Path(workspace).expanduser().resolve(strict=True)
-    except (OSError, RuntimeError) as error:
-        raise HTTPException(422, "工作目录不存在或无法访问。") from error
-    if not working_dir.is_dir():
-        raise HTTPException(422, "工作目录必须是一个已存在的目录。")
-    return str(working_dir)
-
-
-def _skip_linked_skill_entries(directory, names):
-    skipped = []
-    for name in names:
-        entry = (Path(directory) / name).lstat()
-        if (
-            name in {".git", "__pycache__"} or stat.S_ISLNK(entry.st_mode)
-            or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        ):
-            skipped.append(name)
-    return skipped
-
-
-def _create_managed_workspace(skills):
-    root = store.DATA / "workspaces"
-    root.mkdir(parents=True, exist_ok=True)
-    if root.resolve() != store.DATA.resolve() / "workspaces":
-        raise OSError("工作区存储目录无法使用。")
-    workspace = Path(tempfile.mkdtemp(prefix="run-", dir=root))
-    try:
-        for skill in skills:
-            shutil.copytree(
-                Path(skill["path"]).parent,
-                workspace / ".trae" / "skills" / skill["name"],
-                ignore=_skip_linked_skill_entries,
-            )
-    except BaseException:
-        shutil.rmtree(workspace, ignore_errors=True)
-        raise
-    return workspace
-
-
 def _event_rows(rows):
     result = []
     for row in rows:
@@ -152,9 +110,8 @@ def index(request: Request, q: str = "", status: str = ""):
 
 
 @app.get("/skills")
-def skills_for_workspace(workspace: Annotated[str, Query(min_length=1, max_length=2000)]):
-    workspace = _resolve_workspace(workspace)
-    return {"workspace": workspace, "skills": list_skill_names(workspace)}
+def skills_for_workspace():
+    return {"skills": list_skill_names()}
 
 
 @app.get("/workflows")
@@ -164,7 +121,6 @@ def workflows(request: Request, create: bool = False):
         name="workflows.html",
         context={
             "workflows": [] if create else store.list_workflows(),
-            "workspace_default": str(Path.cwd()),
             "create": create,
         },
     )
@@ -175,19 +131,17 @@ def create_workflow(
     token: str = Form(max_length=128),
     name: str = Form(max_length=120),
     tasks_json: str = Form(max_length=30000),
-    source_workspace: str = Form(min_length=1, max_length=2000),
 ):
     protect(token)
     try:
         tasks = store.validate_workflow_tasks(json.loads(tasks_json))
-        source = _resolve_workspace(source_workspace)
         for skill_name in {task["skill"] for task in tasks if task["type"] == "skill"}:
-            resolve_skill(source, skill_name)
-        store.create_workflow(name, tasks, source_workspace=source)
+            resolve_skill(skill_name)
+        store.create_workflow(name, tasks)
     except json.JSONDecodeError as error:
         raise HTTPException(422, f"Task JSON 格式错误：{error.msg}") from error
     except SkillNotFound as error:
-        raise HTTPException(422, str(error)) from error
+        raise HTTPException(422, "所选 Skill 已不可用，请联系部署者检查配置。") from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return RedirectResponse("/workflows", status_code=303)
@@ -197,12 +151,8 @@ def create_workflow(
 def create_workflow_execution(
     workflow_id: int,
     token: str = Form(max_length=128),
-    workspace: Annotated[str, Form(max_length=2000)] = "",
-    workspace_mode: Annotated[str, Form()] = "new",
 ):
     protect(token)
-    if workspace_mode not in {"new", "current"}:
-        raise HTTPException(422, "请选择新建工作区或当前目录。")
     workflow = store.get_workflow(workflow_id)
     if workflow is None or workflow["agent"] != "workflow":
         raise HTTPException(404, "Workflow 不存在。")
@@ -210,30 +160,21 @@ def create_workflow_execution(
     execution_id = None
     try:
         definition = json.loads(workflow["definition_json"])
-        saved_source = definition.get("source_workspace")
-        if not saved_source and not workspace.strip():
-            raise HTTPException(422, "此 Workflow 尚未设置 Skill 来源目录。")
-        source = _resolve_workspace(saved_source or workspace)
-        working_dir = source
         tasks = store.validate_workflow_tasks(definition.get("tasks"))
-        # Resolve every distinct Skill before preparing a workspace or creating an Execution.
-        skills = {}
-        for task in tasks:
-            if task["type"] == "skill" and task["skill"] not in skills:
-                skills[task["skill"]] = resolve_skill(working_dir, task["skill"])
-        if workspace_mode == "new":
-            managed = _create_managed_workspace(skills.values())
-            working_dir = str(managed)
+        for skill_name in {task["skill"] for task in tasks if task["type"] == "skill"}:
+            resolve_skill(skill_name)
+        root = workspace_root(store.DATA)
+        root.mkdir(parents=True, exist_ok=True)
+        if root.is_symlink():
+            raise OSError("Invalid workspace root")
+        managed = Path(tempfile.mkdtemp(prefix="run-", dir=root.resolve(strict=True)))
         execution_id = store.create_workflow_execution(
-            workflow_id, working_dir,
-            sandbox_mode="workspace-write",
-            managed_workspace=managed is not None,
-            source_workspace=source,
+            workflow_id, str(managed), sandbox_mode="workspace-write", managed_workspace=True,
         )
     except store.Conflict as error:
         raise HTTPException(404, str(error)) from error
     except SkillNotFound as error:
-        raise HTTPException(422, str(error)) from error
+        raise HTTPException(422, "所选 Skill 已不可用，请联系部署者检查配置。") from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     except OSError as error:
@@ -303,6 +244,7 @@ def execution_snapshot(execution_id: int, after: int = 0, view: str = ""):
     snapshot["events"] = _event_rows(snapshot["events"])
     snapshot["reporting_incomplete"] = phase_reporting_incomplete(snapshot["execution"], snapshot["task_runs"])
     snapshot["execution"]["status_label"] = STATUS[snapshot["execution"]["status"]]
+    snapshot["execution"].pop("workspace", None)
     return JSONResponse(snapshot)
 
 

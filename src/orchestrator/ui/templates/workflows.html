@@ -28,12 +28,8 @@
           <label for="workflow-name">Workflow 名称</label>
           <input id="workflow-name" name="name" maxlength="120" placeholder="例如：模块设计文档" required>
         </div>
-        <div class="field">
-          <label for="builder-workspace">Skill 来源目录</label>
-          <div class="builder-scan">
-            <input id="builder-workspace" name="source_workspace" value="{{ workspace_default }}" maxlength="2000" required>
-            <button type="button" id="builder-scan">扫描 Skill</button>
-          </div>
+        <div class="builder-actions">
+          <button type="button" id="builder-scan">刷新 Skill 列表</button>
           <small id="builder-scan-status" role="status" class="muted" hidden></small>
         </div>
       </div>
@@ -75,7 +71,10 @@
           <td>{{ item.execution_count }}</td>
           <td>{{ item.last_execution_at|beijing_time }}</td>
           <td>
-            <button type="button" class="workflow-run-button" data-workflow-id="{{ item.id }}" data-needs-source="{{ 'false' if item.source_workspace else 'true' }}">{{ icon('play') }} 运行</button>
+            <form method="post" action="/workflows/{{ item.id }}/executions">
+              <input type="hidden" name="token" value="{{ csrf }}">
+              <button type="submit">{{ icon('play') }} 运行</button>
+            </form>
           </td>
         </tr>
         {% else %}
@@ -85,27 +84,6 @@
       </table>
     </div>
   </section>
-  <dialog class="surface delete-dialog workflow-run-dialog" id="workflow-run-dialog" aria-labelledby="workflow-run-title">
-    <form class="form" id="workflow-run-form" method="post" accept-charset="UTF-8">
-      <h2 id="workflow-run-title">运行 Workflow</h2>
-      <input type="hidden" name="token" value="{{ csrf }}">
-      <div class="field" id="run-source-field" hidden>
-        <label for="run-source-workspace">Skill 来源目录（首次设置）</label>
-        <input id="run-source-workspace" name="workspace" maxlength="2000" disabled>
-      </div>
-      <fieldset class="run-workspace-options">
-        <legend>执行工作区</legend>
-        <label><input type="radio" name="workspace_mode" value="new" checked> 新建工作区</label>
-        <label><input type="radio" name="workspace_mode" value="current"> 当前目录</label>
-      </fieldset>
-      <p class="error-text" id="workflow-run-error" role="alert" hidden></p>
-      <div class="delete-dialog-actions">
-        <button type="button" class="ghost" id="workflow-run-cancel">取消</button>
-        <button type="submit" class="primary" id="workflow-run-submit">{{ icon('play') }} 运行</button>
-      </div>
-    </form>
-  </dialog>
-  <script src="/static/workflow-run.js" defer></script>
   {% endif %}
 </div>
 {% endblock %}

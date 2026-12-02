@@ -5,6 +5,8 @@ import io
 import os
 import signal
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from contextlib import nullcontext
 import threading
@@ -26,6 +28,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temp_dir.name)
         self.patches = [
+            patch.object(Path, "home", return_value=self.data_dir),
             patch.object(store, "DATA", self.data_dir),
             patch.object(store, "DB", self.data_dir / "workbench.sqlite3"),
         ]
@@ -123,7 +126,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                     {"id": "run", "skill": "missing-skill", "prompt": "Run the missing skill."},
                 ])
                 web_module.create_workflow_execution(
-                    workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode="new",
+                    workflow_id, web_module.CSRF,
                 )
 
         self.assertEqual(error.exception.status_code, 422)
@@ -1226,7 +1229,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         new_id = self.create_single_task_execution("code-review", "Run again.", str(self.data_dir), "trae")
         self.assertGreater(new_id, execution_id)
 
-    def test_new_workspace_copies_skill_and_leaves_source_files_untouched(self):
+    def test_managed_workspace_runs_installed_script_and_cleans_up(self):
         source_skill = self.data_dir / ".trae" / "skills" / "code-review"
         (source_skill / "sample.txt").write_text("fixture", encoding="utf-8")
         source_file = self.data_dir / "project.txt"
@@ -1238,7 +1241,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             {"id": "third", "skill": "code-review", "prompt": "Review again"},
         ])
         response = web_module.create_workflow_execution(
-            workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode="new",
+            workflow_id, web_module.CSRF,
         )
         execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
         self.assertEqual(response.headers["location"], f"/executions/{execution_id}?tab=flow")
@@ -1246,16 +1249,28 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(execution["id"], execution_id)
         self.assertEqual(execution["sandbox_mode"], "workspace-write")
         new_workspace = Path(execution["workspace"])
-        self.assertEqual(new_workspace.parent, self.data_dir / "workspaces")
-        sample = new_workspace / ".trae" / "skills" / "code-review" / "sample.txt"
-        self.assertEqual(sample.read_text(encoding="utf-8"), "fixture")
-        self.assertFalse((new_workspace / "project.txt").exists())
-        self.assertTrue((new_workspace / ".trae" / "skills" / "skill-a" / "SKILL.md").is_file())
-        sample.write_text("changed", encoding="utf-8")
-        self.assertEqual((source_skill / "sample.txt").read_text(encoding="utf-8"), "fixture")
+        self.assertTrue(new_workspace.parent.samefile(self.data_dir / "workspaces"))
+        self.assertEqual(list(new_workspace.iterdir()), [])
+        script = source_skill / "collect.py"
+        script.write_text(
+            "from pathlib import Path\n"
+            "Path('report.txt').write_bytes(Path(__file__).with_name('sample.txt').read_bytes())",
+            encoding="utf-8",
+        )
+        def run_script(context, record_output):
+            installed = Path(context["skill_path"])
+            self.assertEqual(Path(context["workspace"]), new_workspace)
+            if context["skill_name"] == "code-review":
+                self.assertTrue(installed.samefile(source_skill / "SKILL.md"))
+                subprocess.run([sys.executable, str(installed.with_name("collect.py"))],
+                               cwd=context["workspace"], check=True)
+            self.assertEqual((new_workspace / "report.txt").read_text(), "fixture")
+            return "ok"
 
-        store.request_cancel_execution(execution_id)
-        store.finish_cancel_execution(execution_id, execution["root_task_run_id"])
+        with patch("orchestrator.worker.get_agent_adapter") as adapter:
+            adapter.return_value.run.side_effect = run_script
+            execute(execution)
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
         store.delete_execution(execution_id)
         self.assertFalse(new_workspace.exists())
         self.assertEqual(source_file.read_text(encoding="utf-8"), "original")
@@ -1368,7 +1383,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             {"id": "first", "skill": "skill-a", "prompt": "A", "depends_on": []},
         ])
         response = web_module.create_workflow_execution(
-            workflow_id, web_module.CSRF, str(self.data_dir)
+            workflow_id, web_module.CSRF
         )
         execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
         self.assertEqual(response.status_code, 303)
@@ -1587,7 +1602,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(store.get_execution(execution["id"])["status"], "running")
 
     def test_visual_builder_definition_uses_existing_create_and_run_contract(self):
-        skills = web_module.skills_for_workspace(str(self.data_dir))
+        skills = web_module.skills_for_workspace()
         self.assertIn("skill-a", skills["skills"])
         tasks = [
             {"id": "task-1", "type": "skill", "name": "Collect", "skill": "skill-a",
@@ -1597,13 +1612,13 @@ class WorkbenchStoreTests(unittest.TestCase):
             {"id": "task-3", "type": "skill", "name": "Write", "skill": "skill-b",
              "prompt": "Write", "depends_on": ["task-2"], "timeout_seconds": 60},
         ]
-        response = web_module.create_workflow(web_module.CSRF, "Visual workflow", json.dumps(tasks), str(self.data_dir))
+        response = web_module.create_workflow(web_module.CSRF, "Visual workflow", json.dumps(tasks))
         self.assertEqual(response.status_code, 303)
         workflow = next(row for row in store.list_workflows() if row["name"] == "Visual workflow")
         saved = json.loads(store.get_workflow(workflow["id"])["definition_json"])["tasks"]
         self.assertEqual(saved, store.validate_workflow_tasks(tasks))
-        self.assertEqual(workflow["source_workspace"], str(self.data_dir.resolve()))
-        launch = web_module.create_workflow_execution(workflow["id"], web_module.CSRF, workspace_mode="current")
+        self.assertNotIn("source_workspace", json.loads(workflow["definition_json"]))
+        launch = web_module.create_workflow_execution(workflow["id"], web_module.CSRF)
         self.assertEqual(launch.status_code, 303)
         self.assertTrue(launch.headers["location"].endswith("?tab=flow"))
 
@@ -1620,36 +1635,33 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(store.get_execution(execution_id)["status"], "queued")
         self.assertEqual(len(store.list_executions()), 1)
         with self.assertRaises(HTTPException) as error:
-            web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir))
+            web_module.create_workflow_execution(workflow_id, web_module.CSRF)
         self.assertEqual(error.exception.status_code, 404)
         self.assertEqual(len(store.get_task_runs(execution_id)), 2)
 
-    def test_workflow_workspace_mode_is_explicit(self):
-        from fastapi import HTTPException
-        workflow_id = store.create_workflow("Modes", [
+    def test_launches_get_independent_directories_under_configured_root(self):
+        workflow_id = store.create_workflow("Runs", [
             {"id": "run", "skill": "code-review", "prompt": "Run"},
         ])
-        with self.assertRaises(HTTPException):
-            web_module.create_workflow_execution(workflow_id, web_module.CSRF, workspace_mode="current")
-        for mode in ("current", "new"):
-            result = web_module.create_workflow_execution(workflow_id, web_module.CSRF,
-                str(self.data_dir) if mode == "current" else "", workspace_mode=mode)
-            execution_id = int(urlsplit(result.headers["location"]).path.rsplit("/", 1)[-1])
-            execution = store.get_execution(execution_id)
-            self.assertEqual(execution["sandbox_mode"], "workspace-write")
-            self.assertEqual(bool(execution["managed_workspace"]), mode == "new")
-            if mode == "current":
-                self.assertEqual(execution["workspace"], str(self.data_dir.resolve()))
-            else:
-                self.assertTrue((Path(execution["workspace"]) / ".trae" / "skills" / "code-review" / "SKILL.md").is_file())
-        saved = json.loads(store.get_workflow(workflow_id)["definition_json"])
-        self.assertEqual(saved["source_workspace"], str(self.data_dir.resolve()))
-        # A caller cannot silently replace an already configured source.
-        response = web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir / "missing"), workspace_mode="current")
-        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
-        self.assertEqual(store.get_execution(execution_id)["workspace"], str(self.data_dir.resolve()))
-        with self.assertRaises(HTTPException):
-            web_module.create_workflow_execution(workflow_id, web_module.CSRF, workspace_mode="unknown")
+        config = self.data_dir / "kestra-lite.toml"
+        config.write_text('[workspace]\nroot = "custom root"\n', encoding="utf-8")
+        directories = []
+        with patch.object(Path, "cwd", return_value=self.data_dir):
+            for _ in range(2):
+                result = web_module.create_workflow_execution(workflow_id, web_module.CSRF)
+                execution_id = int(urlsplit(result.headers["location"]).path.rsplit("/", 1)[-1])
+                run = store.get_execution(execution_id)
+                path = Path(run["workspace"])
+                self.assertEqual(path.parent, self.data_dir.resolve() / "custom root")
+                self.assertTrue(run["managed_workspace"])
+                self.assertEqual(list(path.iterdir()), [])
+                directories.append(path)
+            self.assertNotEqual(*directories)
+            config.unlink()
+            store.request_cancel_execution(execution_id)
+            store.delete_execution(execution_id)
+            self.assertTrue(directories[0].is_dir())
+            self.assertFalse(directories[1].exists())
 
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())

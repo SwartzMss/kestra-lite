@@ -177,7 +177,7 @@ def execute(execution):
             )
 
         try:
-            skill = resolve_skill(execution["workspace"], definition["skill"])
+            skill = resolve_skill(definition["skill"])
             task_execution["skill_path"] = skill["path"]
             adapter = get_agent_adapter(definition["agent"])
             output = adapter.run(task_execution, record_output)

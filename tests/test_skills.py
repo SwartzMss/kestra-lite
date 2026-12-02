@@ -1,50 +1,22 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from orchestrator.skills import SkillNotFound, resolve_skill
+from orchestrator.skills import SkillNotFound, list_skill_names, resolve_skill
 
 
 class SkillDiscoveryTests(unittest.TestCase):
-    def test_resolves_project_skill_without_parsing_phases(self):
+    def test_project_only_skill_is_excluded(self):
         with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory) / "workspace"
-            home = Path(directory) / "home"
-            skill_dir = workspace / ".trae" / "skills" / "lp-component-docs"
-            skill_dir.mkdir(parents=True)
-            home.mkdir()
-            (skill_dir / "SKILL.md").write_text(
-                """---
-name: lp-component-docs
-description: Component documentation workflow
----
-
-# Component Docs
-
-## Kestra Lite Workflow
-
-~~~json
-{
-  "phases": [
-    {
-      "id": "collect",
-      "name": "收集",
-      "confirm_after": true,
-      "confirmation_message": "请确认收集结果。"
-    },
-    {"id": "write", "name": "写作"},
-    {"id": "output", "name": "输出"}
-  ]
-}
-~~~
-""",
-                encoding="utf-8",
-            )
-
-            skill = resolve_skill(workspace, "lp-component-docs", home=home)
-
-        self.assertEqual(Path(skill["path"]).name, "SKILL.md")
-        self.assertNotIn("phases", skill)
+            project = Path(directory) / ".trae" / "skills" / "project-only"
+            project.mkdir(parents=True)
+            (project / "SKILL.md").write_text("# Project", encoding="utf-8")
+            home = Path(directory) / "user"
+            with patch.object(Path, "cwd", return_value=Path(directory)):
+                self.assertEqual(list_skill_names(home=home), [])
+                with self.assertRaises(SkillNotFound):
+                    resolve_skill("project-only", home=home)
 
     def test_resolves_global_trae_cn_skill(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -55,7 +27,7 @@ description: Component documentation workflow
             skill_dir.mkdir(parents=True)
             (skill_dir / "SKILL.md").write_text("# Module Doc\n", encoding="utf-8")
 
-            skill = resolve_skill(workspace, "module-doc", home=home)
+            skill = resolve_skill("module-doc", home=home)
 
         self.assertEqual(skill["name"], "module-doc")
         self.assertNotIn("phases", skill)
@@ -67,7 +39,7 @@ description: Component documentation workflow
             workspace.mkdir()
             home.mkdir()
             with self.assertRaises(SkillNotFound) as error:
-                resolve_skill(workspace, "missing-skill", home=home)
+                resolve_skill("missing-skill", home=home)
 
         self.assertIn(str(Path(".trae", "skills", "missing-skill", "SKILL.md")), str(error.exception))
 

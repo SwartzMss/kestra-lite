@@ -39,7 +39,7 @@
     if (!tasks.length || tasks.length > MAX_TASKS) return "请配置 1 到 20 个 Task。";
     const graph = topology(tasks);
     if (graph.error) return graph.error;
-    if (!scanned) return "请先成功扫描 Skill 来源目录。";
+    if (!scanned) return "请先刷新 Skill 列表。";
     for (const task of tasks) {
       const label = task.name.trim() || task.id;
       if (task.name.trim().length > 120) return label + "：名称过长。";
@@ -48,7 +48,7 @@
           return label + "：请选择一个前置 Skill Task。";
         if (task.message.length > 1000) return label + "：确认消息过长。";
       } else {
-        if (!skills.includes(task.skill)) return label + "：请选择当前目录中可用的 Skill。";
+        if (!skills.includes(task.skill)) return label + "：请选择列表中可用的 Skill。";
         if (!task.prompt.trim() || task.prompt.trim().length > 20000) return label + "：请输入有效的 Prompt。";
         if (task.timeout_seconds !== null && (!Number.isInteger(task.timeout_seconds) || task.timeout_seconds < 1 || task.timeout_seconds > 86400))
           return label + "：超时须为 1–86400 秒的整数。";
@@ -123,7 +123,7 @@
   const form = get("workflow-form");
   if (!form) return;
   const cards = get("builder-cards"), graph = get("builder-graph"), name = get("workflow-name");
-  const directory = get("builder-workspace"), scanStatus = get("builder-scan-status");
+  const scanStatus = get("builder-scan-status");
   const save = get("builder-save"), errorNode = get("builder-error"), controls = get("builder-controls");
   const tasks = [];
   let serial = 0, skills = [], scanned = false, request, saving = false, validationRequested = false;
@@ -195,7 +195,7 @@
         const select = element("select");
         select.append(new Option("选择 Skill", ""));
         skills.forEach(skill => select.append(new Option(skill, skill)));
-        if (task.skill && !skills.includes(task.skill)) select.append(new Option(task.skill + "（当前目录不可用）", task.skill));
+        if (task.skill && !skills.includes(task.skill)) select.append(new Option(task.skill + "（不可用）", task.skill));
         select.value = task.skill;
         select.addEventListener("change", () => edit(task, "skill", select.value));
         field(card, "Skill", select, task.id + "-skill");
@@ -309,28 +309,21 @@
     request?.abort();
     const current = new AbortController();
     request = current;
-    const workspace = directory.value.trim();
     scanned = false; skills = []; scanStatus.hidden = false; scanStatus.textContent = "正在扫描 Skill…"; refresh();
     try {
-      if (!workspace) throw new Error("请输入 Skill 来源目录。");
-      const response = await fetch("/skills?"+new URLSearchParams({workspace}),{signal:current.signal,cache:"no-store"});
+      const response = await fetch("/skills",{signal:current.signal,cache:"no-store"});
       const data=await response.json();
       if (current.signal.aborted) return;
       if (!response.ok) throw new Error(typeof data.detail==="string"?data.detail:"Skill 扫描失败。");
-      if (directory.value.trim() !== workspace) return;
       if (!Array.isArray(data.skills) || !data.skills.every(skill => typeof skill === "string")) throw new Error("Skill 扫描返回格式无效。");
-      directory.value = workspace;
       skills=data.skills; scanned=true;
-      scanStatus.textContent=skills.length?"已发现 "+skills.length+" 个 Skill。":"未发现 Skill，请检查目录。";
+      scanStatus.textContent=skills.length?"已发现 "+skills.length+" 个 Skill。":"暂无可用 Skill，请联系部署者。";
     } catch (err) {
       if (current.signal.aborted) return;
       scanStatus.textContent=err instanceof TypeError?"扫描失败，请重试。":err.message;
     }
     refresh();
   }
-  directory.addEventListener("input", () => {
-    request?.abort(); scanned=false; skills=[]; scanStatus.textContent=""; scanStatus.hidden=true; refresh();
-  });
   get("builder-scan").addEventListener("click",scan);
   name.addEventListener("input",updateViews);
   get("builder-add-skill").addEventListener("click",()=>add("skill"));
