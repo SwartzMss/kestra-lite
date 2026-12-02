@@ -82,8 +82,8 @@ def protect(token):
         raise HTTPException(403, "表单已过期，请刷新页面。")
 
 
-def redirect_execution(execution_id):
-    return RedirectResponse(f"/executions/{execution_id}", status_code=303)
+def redirect_execution(execution_id, tab="flow"):
+    return RedirectResponse(f"/executions/{execution_id}?tab={tab}", status_code=303)
 
 
 def _resolve_workspace(workspace):
@@ -435,7 +435,7 @@ def cancel_execution(
         store.request_cancel_execution(execution_id)
     except store.Conflict as error:
         raise HTTPException(409, str(error)) from error
-    return redirect_execution(execution_id)
+    return redirect_execution(execution_id, tab="overview")
 
 
 @app.get("/executions/{execution_id}/delete")

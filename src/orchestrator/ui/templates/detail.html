@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ execution.skill_name }} · Execution #{{ execution.id }} · Kestra Lite{% endblock %}
 {% block actions %}
-<a class="button ghost" href="/executions/{{ execution.id }}">{{ icon('refresh') }} 刷新</a>
+<a class="button ghost" href="/executions/{{ execution.id }}?tab={{ tab }}">{{ icon('refresh') }} 刷新</a>
 {% if execution.status in ['queued', 'running', 'awaiting_input'] %}
 <form action="/executions/{{ execution.id }}/cancel" method="post" class="inline-form" onsubmit="return confirm('确定取消这次 Execution 吗？')">
   <input type="hidden" name="token" value="{{ csrf }}"><button class="danger" type="submit">取消执行</button>
@@ -76,7 +76,7 @@
   <section class="surface panel overview-panel" id="overview-summary" aria-labelledby="overview-title"{% if execution.status == 'failed' %} hidden{% endif %}>
     <h2 id="overview-title">执行摘要</h2>
     <dl class="overview-facts" id="execution-overview">
-      <div><dt>已用时间</dt><dd id="overview-elapsed">{{ (overview.elapsed_seconds ~ ' 秒') if overview.elapsed_seconds is not none else '尚未开始' }}</dd></div>
+      <div><dt>已用时间</dt><dd id="overview-elapsed">{{ overview.elapsed_label }}</dd></div>
       <div><dt id="overview-kind">{{ overview.kind }}进度</dt><dd><span id="overview-completed">{{ ('已完成 ' ~ overview.completed ~ ' / ' ~ overview.total) if overview.total else '等待步骤' }}</span><small id="overview-unreported"{% if not overview.unreported %} hidden{% endif %}>{{ overview.unreported }} 个未上报</small></dd></div>
     </dl>
     {% if task_input %}
@@ -190,7 +190,7 @@
       if (overviewNode && data.overview) {
         document.getElementById("overview-summary").hidden = execution.status === "failed";
         const summary = data.overview;
-        document.getElementById("overview-elapsed").textContent = summary.elapsed_seconds === null ? "尚未开始" : summary.elapsed_seconds + " 秒";
+        document.getElementById("overview-elapsed").textContent = summary.elapsed_label;
         document.getElementById("overview-kind").textContent = summary.kind + "进度";
         document.getElementById("overview-completed").textContent = summary.total ? "已完成 " + summary.completed + " / " + summary.total : "等待步骤";
         const unreported = document.getElementById("overview-unreported");

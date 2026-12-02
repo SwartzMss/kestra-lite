@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import urlsplit
 import json
 import io
 import os
@@ -15,6 +16,7 @@ from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.api import web as web_module
+from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
 from orchestrator.storage import store
 from orchestrator.worker import execute, main as worker_main
 
@@ -1460,7 +1462,8 @@ class WorkbenchStoreTests(unittest.TestCase):
             token=web_module.CSRF, skill_name="code-review",
             prompt="", workspace=str(self.data_dir),
         )
-        execution_id = int(response.headers["location"].rsplit("/", 1)[-1])
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        self.assertEqual(response.headers["location"], f"/executions/{execution_id}?tab=flow")
         execution = store.claim()
         self.assertEqual(execution["id"], execution_id)
         self.assertEqual(execution["sandbox_mode"], "workspace-write")
@@ -1490,7 +1493,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             token=web_module.CSRF, skill_name="code-review", prompt="Test notification",
             workspace=str(self.data_dir), workspace_mode="new",
         )
-        run = int(response.headers["location"].rsplit("/", 1)[-1])
+        run = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
         test = self
 
         class TextAgent:
@@ -1627,6 +1630,79 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertTrue(
             all(row["status"] == "cancelled" for row in store.get_task_runs(execution["id"]))
         )
+
+
+    def test_workflow_launch_redirects_to_flow_but_history_defaults_to_overview(self):
+        from starlette.requests import Request
+
+        workflow_id = store.create_workflow("ui-flow", [
+            {"id": "first", "skill": "skill-a", "prompt": "A", "depends_on": []},
+        ])
+        response = web_module.create_workflow_execution(
+            workflow_id, web_module.CSRF, str(self.data_dir)
+        )
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], f"/executions/{execution_id}?tab=flow")
+        request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
+        history = web_module.execution_detail(request, execution_id)
+        self.assertEqual(history.context["tab"], "overview")
+        self.assertIn("尚未开始", history.body.decode("utf-8"))
+        flow = web_module.execution_detail(request, execution_id, tab="flow")
+        self.assertEqual(flow.context["tab"], "flow")
+        self.assertIn(f'/executions/{execution_id}?tab=flow', flow.body.decode("utf-8"))
+
+    def test_confirm_and_retry_redirect_to_flow(self):
+        for decision in ("approve", "revise"):
+            with self.subTest(decision=decision), patch.object(store, "resume_execution"):
+                response = web_module.confirm_execution(42, web_module.CSRF, decision, "")
+                self.assertEqual(response.status_code, 303)
+                self.assertEqual(response.headers["location"], "/executions/42?tab=flow")
+        with patch.object(store, "retry_execution"):
+            response = web_module.retry_execution(42, web_module.CSRF)
+            self.assertEqual(response.headers["location"], "/executions/42?tab=flow")
+        with patch.object(store, "retry_task_run"):
+            response = web_module.retry_task_run(42, 9, web_module.CSRF)
+            self.assertEqual(response.headers["location"], "/executions/42?tab=flow")
+
+    def test_ui_formats_durations_as_hours_minutes_and_whole_seconds(self):
+        for seconds, expected in [
+            (0, "0s"), (0.325, "< 1s"), (5.381, "5s"),
+            (59.999, "59s"), (60, "1m"), (84.227, "1m 24s"),
+            (120, "2m"), (185.721, "3m 5s"), (3600, "1h"),
+            (3725.123, "1h 2m 5s"), (86400, "24h"),
+        ]:
+            with self.subTest(seconds=seconds):
+                self.assertEqual(_duration_text(seconds), expected)
+        self.assertEqual(beijing_time("2026-12-02T01:39:59.735Z"), "2026-12-02 09:39:59")
+        self.assertEqual(beijing_time("2026-12-02 01:39:59.735"), "2026-12-02 09:39:59")
+
+    def test_flow_and_overview_share_second_precision_labels(self):
+        execution, task = self.create_and_claim()
+        execution_id = execution["id"]
+        started_at = "2026-12-02 01:39:59.735"
+        ended_at = "2026-12-02 01:41:23.962"
+        with store.connection(write=True) as db:
+            db.execute("UPDATE executions SET started_at = ?, ended_at = ?, status = 'succeeded' WHERE id = ?",
+                       (started_at, ended_at, execution_id))
+            db.execute("UPDATE task_runs SET started_at = ?, ended_at = ?, status = 'succeeded' WHERE execution_id = ?",
+                       (started_at, ended_at, execution_id))
+        execution = store.get_execution(execution_id)
+        task_runs = store.get_task_runs(execution_id)
+        summary = execution_overview(execution, task_runs)
+        self.assertEqual(summary["elapsed_label"], "1m 24s")
+        flow = flow_view(execution, task_runs)
+        self.assertEqual(flow["rows"][0]["duration_label"], "1m 24s")
+        self.assertAlmostEqual(flow["rows"][0]["duration"], 84.227, places=3)
+        self.assertEqual(flow["ticks"][-1][1], "1m 24s")
+        html = web_module.templates.get_template("execution_flow.html").render(execution=execution, flow=flow)
+        self.assertIn("开始于 2026-12-02 09:39:59", html)
+        self.assertIn("结束于 2026-12-02 09:41:23", html)
+        self.assertNotIn("北京时间", html)
+        self.assertNotIn("09:39:59.735", html)
+        self.assertNotIn("09:41:23.962", html)
+        snapshot = json.loads(web_module.execution_snapshot(execution_id, view="overview").body)
+        self.assertEqual(snapshot["overview"]["elapsed_label"], "1m 24s")
 
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
