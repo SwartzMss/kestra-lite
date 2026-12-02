@@ -268,7 +268,6 @@ summary { cursor: pointer; }
 .delete-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .delete-dialog-actions { display: flex; justify-content: flex-end; gap: .55rem; margin-block-start: .45rem; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: 1rem 1.15rem; }
-.task-summary { max-width: 34rem; overflow: hidden; text-overflow: ellipsis; }
 .inline-form { display: inline-flex; }
 .inline-form button { margin: 0; }
 .execution-header { overflow: hidden; }
@@ -297,7 +296,6 @@ summary { cursor: pointer; }
 .state.cancelled .state-dot { background: #a2a6b6; }
 .state-dot { width: .48rem; height: .48rem; border-radius: 50%; display: inline-block; }
 @media (max-width: 43rem) {
-  .task-summary { max-width: 12rem; }
   .section-heading { padding-inline: .75rem; }
   .artifact-list li small { margin-inline-start: 0; }
 }

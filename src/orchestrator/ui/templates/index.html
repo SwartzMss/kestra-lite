@@ -17,14 +17,14 @@
     <div class="section-heading"><h2>执行历史</h2><span class="muted">{{ executions|length }} 条记录</span></div>
     <div class="table-scroll" role="region" aria-label="Execution 列表" tabindex="0">
       <table>
-        <thead><tr><th scope="col">ID</th><th scope="col">Workflow</th><th scope="col">任务</th><th scope="col">创建时间</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">ID</th><th scope="col">Workflow</th><th scope="col">创建时间</th><th scope="col" title="从开始执行到结束，包含人工确认等待时间">耗时</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
         <tbody>
         {% for item in executions %}
         <tr>
           <th scope="row"><a class="mono" href="/executions/{{ item.id }}">#{{ item.id }}</a></th>
           <td><a href="/executions/{{ item.id }}">{{ item.skill_name }}</a></td>
-          <td class="task-summary">{{ item.prompt }}</td>
           <td>{{ item.created_at|beijing_time }}</td>
+          <td>{{ item|completed_duration }}</td>
           <td>{{ state_badge(item.status) }}</td>
           <td>{% if item.status in deletable_states %}<a href="/executions/{{ item.id }}/delete" data-delete-execution="{{ item.id }}" aria-label="删除执行 #{{ item.id }}">删除</a>{% endif %}</td>
         </tr>

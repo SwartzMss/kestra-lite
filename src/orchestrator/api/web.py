@@ -17,7 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from orchestrator.config import workspace_root
 from orchestrator.skills import SkillNotFound, list_skill_names, resolve_skill
-from orchestrator.api.execution_view import beijing_time, execution_overview, flow_view, phase_reporting_incomplete
+from orchestrator.api.execution_view import beijing_time, completed_duration, execution_overview, flow_view, phase_reporting_incomplete
 from orchestrator.storage import store
 
 
@@ -71,6 +71,7 @@ app.mount("/static", StaticFiles(directory=UI_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=UI_DIR / "templates")
 templates.env.globals.update(csrf=CSRF, statuses=STATUS)
 templates.env.filters["beijing_time"] = beijing_time
+templates.env.filters["completed_duration"] = completed_duration
 
 
 def protect(token):
