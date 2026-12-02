@@ -8,7 +8,7 @@
 
   <details class="surface workflow-builder" id="workflow-builder">
     <summary class="builder-summary"><strong>创建 Workflow</strong></summary>
-    <form action="/workflows" method="post" id="workflow-form">
+    <form action="/workflows" method="post" accept-charset="UTF-8" id="workflow-form">
       <input type="hidden" name="token" value="{{ csrf }}">
       <input type="hidden" name="tasks_json" id="workflow-tasks" value="[]">
       <fieldset id="builder-controls" class="builder-controls">

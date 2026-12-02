@@ -348,11 +348,13 @@
     if (validate(tasks,name.value,skills,scanned)) {updateViews(); return;}
     validationRequested = false;
     saving=true; updateViews();
-    const payload=new FormData(form);
+    // This form contains only text fields. Percent-encode UTF-8 explicitly instead
+    // of relying on multipart field charset handling in the installed HTTP stack.
+    const payload=new URLSearchParams(new FormData(form));
     controls.disabled=true;
     form.setAttribute("aria-busy","true");
     try {
-      const response=await fetch(form.action,{method:"POST",body:payload});
+      const response=await fetch(form.action,{method:"POST",body:payload,headers:{"Content-Type":"application/x-www-form-urlencoded;charset=UTF-8"}});
       if (!response.ok) {
         const data=await response.json().catch(()=>({}));
         throw new Error(typeof data.detail==="string"?data.detail:"创建失败，请检查输入后重试（HTTP "+response.status+"）。");

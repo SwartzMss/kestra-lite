@@ -2,11 +2,13 @@
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import parse_qs
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
@@ -54,7 +56,8 @@ def run_test():
                 page.locator("#builder-workspace").fill(str(workspace))
                 page.locator("#builder-scan").click()
                 expect(page.locator("#builder-scan-status")).to_contain_text("已发现")
-                page.locator("#workflow-name").fill("Browser approval workflow")
+                workflow_name = "模块设计文档 · 审批测试 & + 中文"
+                page.locator("#workflow-name").fill(workflow_name)
                 expect(page.locator("#builder-validation")).to_be_hidden()
                 page.locator("#builder-save").click()
                 expect(page.locator("#builder-validation")).to_contain_text("1 到 20 个 Task")
@@ -146,9 +149,28 @@ def run_test():
                 expect(page.locator("#task-3-prompt")).to_be_enabled()
                 expect(page.locator("#task-3-prompt")).to_have_value("写作")
                 page.unroute("**/workflows", reject)
-                page.locator("#builder-save").click()
-                row = page.get_by_role("row").filter(has_text="Browser approval workflow")
+                with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/workflows")) as submitted:
+                    page.locator("#builder-save").click()
+                request = submitted.value
+                assert request.headers["content-type"].lower() == "application/x-www-form-urlencoded;charset=utf-8"
+                fields = parse_qs(request.post_data or "", encoding="utf-8", errors="strict")
+                assert fields["name"] == [workflow_name], fields
+                definition = json.loads(fields["tasks_json"][0])
+                assert definition[0]["name"] == "收集资料"
+                assert definition[0]["prompt"] == "收集"
+                row = page.get_by_role("row").filter(has_text=workflow_name)
                 expect(row).to_be_visible()
+                # A page reload proves the displayed name is read from persistence,
+                # not a temporary client-side value.
+                page.reload()
+                expect(row).to_be_visible()
+                with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
+                    saved_name, saved_json = db.execute("SELECT name, definition_json FROM workflows WHERE name = ?", (workflow_name,)).fetchone()
+                    assert saved_name == workflow_name
+                    saved_tasks = json.loads(saved_json)["tasks"]
+                    assert saved_tasks[0]["name"] == "收集资料"
+                    assert saved_tasks[0]["prompt"] == "收集"
+                    assert saved_tasks[1]["prompt"] == "写作"
                 row.get_by_role("textbox", name="工作目录").fill(str(workspace))
                 row.get_by_role("button", name="运行").click()
                 expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
