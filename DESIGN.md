@@ -32,7 +32,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 
 ### Workflow Task Definition
 
-当前使用最小 JSON 结构，不引入 YAML DSL 或可视化 DAG 编辑器：
+当前使用最小 JSON 结构作为唯一事实来源，不引入 YAML DSL。创建页面使用原生 JavaScript Task 卡片编辑同一个内存定义；只读 SVG Topology 和 JSON 均由该定义派生。使用现有 /skills 扫描接口与 POST /workflows 提交契约，后端 validate_workflow_tasks 保持最终校验边界。定义态拓扑不复用执行态 flow_view；不引入拖拽画布或前端框架。
 
 ~~~json
 [

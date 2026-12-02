@@ -1,0 +1,319 @@
+/* One definition model; form, topology and JSON are derived views. */
+(function () {
+  "use strict";
+  const MAX_TASKS = 20;
+  const MAX_JSON = 30000;
+  function newTask(tasks, type, id) {
+    const prior = tasks.at(-1);
+    const upstream = type === "approval" ? [...tasks].reverse().find(t => t.type === "skill") : prior;
+    const common = {id, type, name: type === "approval" ? "人工确认" : "", depends_on: upstream ? [upstream.id] : []};
+    return type === "approval" ? {...common, message: "请确认上游任务结果，是否继续？"} :
+      {...common, skill: "", prompt: "", timeout_seconds: null};
+  }
+  function moveTask(tasks, index, offset) {
+    const next = index + offset;
+    if (next < 0 || next >= tasks.length) return false;
+    [tasks[index], tasks[next]] = [tasks[next], tasks[index]];
+    return true;
+  }
+  function dependents(tasks, id) {
+    return tasks.filter(t => t.depends_on.includes(id));
+  }
+  function topology(tasks) {
+    const byId = new Map(tasks.map(t => [t.id, t]));
+    if (byId.size !== tasks.length) return {error: "Task ID 重复"};
+    for (const task of tasks) {
+      if (task.depends_on.some(id => !byId.has(id))) return {error: "存在未定义的依赖"};
+    }
+    const done = new Set(), layers = [];
+    while (done.size < tasks.length) {
+      const layer = tasks.filter(t => !done.has(t.id) && t.depends_on.every(id => done.has(id)));
+      if (!layer.length) return {error: "依赖存在循环，无法生成 DAG"};
+      layers.push(layer);
+      layer.forEach(t => done.add(t.id));
+    }
+    return {layers};
+  }
+  function validate(tasks, name, skills, scanned) {
+    if (!name.trim() || name.trim().length > 120) return "请输入有效的 Workflow 名称。";
+    if (!tasks.length || tasks.length > MAX_TASKS) return "请配置 1 到 20 个 Task。";
+    const graph = topology(tasks);
+    if (graph.error) return graph.error;
+    if (!scanned) return "请先成功扫描 Skill 来源目录。";
+    for (const task of tasks) {
+      const label = task.name.trim() || task.id;
+      if (task.name.trim().length > 120) return label + "：名称过长。";
+      if (task.type === "approval") {
+        if (task.depends_on.length !== 1 || !tasks.some(t => t.id === task.depends_on[0] && t.type === "skill"))
+          return label + "：请选择一个前置 Skill Task。";
+        if (task.message.length > 1000) return label + "：确认消息过长。";
+      } else {
+        if (!skills.includes(task.skill)) return label + "：请选择当前目录中可用的 Skill。";
+        if (!task.prompt.trim() || task.prompt.trim().length > 20000) return label + "：请输入有效的 Prompt。";
+        if (task.timeout_seconds !== null && (!Number.isInteger(task.timeout_seconds) || task.timeout_seconds < 1 || task.timeout_seconds > 86400))
+          return label + "：超时须为 1–86400 秒的整数。";
+      }
+    }
+    if (serialize(tasks).length > MAX_JSON) return "Task Definition 超过 30000 字符，请缩短输入。";
+    return "";
+  }
+  function serialize(tasks) {
+    return JSON.stringify(tasks);
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = {newTask, moveTask, dependents, topology, validate, serialize};
+  }
+  if (typeof document === "undefined") return;
+  const get = id => document.getElementById(id);
+  const form = get("workflow-form");
+  if (!form) return;
+  const cards = get("builder-cards"), graph = get("builder-graph"), name = get("workflow-name");
+  const directory = get("builder-workspace"), scanStatus = get("builder-scan-status");
+  const save = get("builder-save"), errorNode = get("builder-error");
+  const tasks = [];
+  let serial = 0, skills = [], scanned = false, request, saving = false;
+  const element = (tag, text, cls) => {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  };
+  function button(text, title, callback, disabled = false) {
+    const node = element("button", text);
+    node.type = "button";
+    node.title = title;
+    node.setAttribute("aria-label", title);
+    node.disabled = disabled;
+    node.addEventListener("click", callback);
+    return node;
+  }
+  function field(parent, label, control, id) {
+    const wrapper = element("div", undefined, "field");
+    control.id = id;
+    const caption = element("label", label);
+    caption.htmlFor = id;
+    wrapper.append(caption, control);
+    parent.append(wrapper);
+  }
+  function edit(task, prop, value) {
+    task[prop] = value;
+    errorNode.hidden = true;
+    updateViews();
+    // Keep input focus/caret; update labels without rebuilding the form.
+    const title = get("title-" + task.id);
+    if (title) title.textContent = (tasks.indexOf(task)+1) + ". " + (task.name.trim() || task.skill || (task.type === "approval" ? "人工确认" : "Skill Task"));
+    for (const node of cards.querySelectorAll("[data-dependency-label]")) {
+      if (node.dataset.dependencyLabel === task.id) node.textContent = task.name.trim() || task.skill || task.id;
+    }
+    for (const option of cards.querySelectorAll("option[data-dependency-option]")) {
+      if (option.dataset.dependencyOption === task.id) option.textContent = task.name.trim() || task.skill || task.id;
+    }
+  }
+  function input(task, prop, type, max) {
+    const node = document.createElement(type === "textarea" ? "textarea" : "input");
+    if (type !== "textarea") node.type = type;
+    else node.rows = 3;
+    if (max) node.maxLength = max;
+    node.value = task[prop] ?? "";
+    node.addEventListener("input", () => edit(task, prop, type === "number" ? (node.value === "" ? (node.validity.badInput ? NaN : null) : node.valueAsNumber) : node.value));
+    return node;
+  }
+  function renderCards() {
+    cards.replaceChildren();
+    if (!tasks.length) cards.append(element("p", "添加第一个 Skill Task 开始定义工作流。", "muted"));
+    tasks.forEach((task, index) => {
+      const card = element("article", undefined, "builder-card");
+      card.dataset.type = task.type;
+      const header = element("div", undefined, "builder-card-header");
+      const title = element("strong", (index+1) + ". " + (task.name.trim() || task.skill || (task.type === "approval" ? "人工确认" : "Skill Task")));
+      title.id = "title-" + task.id;
+      header.append(title, element("span", task.type === "approval" ? "Approval" : "Skill", "tag"));
+      header.append(button("↑", "上移 " + task.id, () => {moveTask(tasks, index, -1); refresh();}, index === 0),
+        button("↓", "下移 " + task.id, () => {moveTask(tasks, index, 1); refresh();}, index === tasks.length - 1),
+        button("删除", "删除 " + task.id, () => {
+          if (dependents(tasks, task.id).length) return;
+          tasks.splice(index, 1); refresh();
+        }, dependents(tasks, task.id).length > 0));
+      card.append(header, element("small", task.id, "mono muted"));
+      field(card, "展示名称（选填）", input(task, "name", "text", 120), task.id + "-name");
+      if (task.type === "skill") {
+        const select = element("select");
+        select.append(new Option("选择 Skill", ""));
+        skills.forEach(skill => select.append(new Option(skill, skill)));
+        if (task.skill && !skills.includes(task.skill)) select.append(new Option(task.skill + "（当前目录不可用）", task.skill));
+        select.value = task.skill;
+        select.addEventListener("change", () => edit(task, "skill", select.value));
+        field(card, "Skill", select, task.id + "-skill");
+        field(card, "Prompt", input(task, "prompt", "textarea", 20000), task.id + "-prompt");
+        const timeout = input(task, "timeout_seconds", "number");
+        timeout.min = "1"; timeout.max = "86400"; timeout.step = "1"; timeout.placeholder = "不限制";
+        field(card, "超时（秒，选填）", timeout, task.id + "-timeout");
+      } else {
+        field(card, "确认消息", input(task, "message", "textarea", 1000), task.id + "-message");
+      }
+      const candidates = tasks.filter(other => other.id !== task.id && (task.type !== "approval" || other.type === "skill"));
+      if (task.type === "approval") {
+        const select = element("select");
+        select.append(new Option("选择前置 Skill Task", ""));
+        candidates.forEach(other => {
+          const option = new Option(other.name.trim() || other.skill || other.id, other.id);
+          option.dataset.dependencyOption = other.id;
+          select.append(option);
+        });
+        select.value = task.depends_on[0] || "";
+        select.addEventListener("change", () => {task.depends_on = select.value ? [select.value] : []; updateViews(); updateDeletes();});
+        field(card, "前置 Skill Task", select, task.id + "-dependency");
+      } else {
+        const group = element("fieldset", undefined, "builder-dependencies");
+        group.append(element("legend", "前置依赖（可多选）"));
+        if (!candidates.length) group.append(element("small", "无其他节点", "muted"));
+        candidates.forEach(other => {
+          const checkbox = element("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = task.depends_on.includes(other.id);
+          const label = element("label");
+          const text = element("span", other.name.trim() || other.skill || other.id);
+          text.dataset.dependencyLabel = other.id;
+          checkbox.addEventListener("change", () => {
+            task.depends_on = checkbox.checked ? [...task.depends_on, other.id] : task.depends_on.filter(id => id !== other.id);
+            updateViews(); updateDeletes();
+          });
+          label.append(checkbox, text); group.append(label);
+        });
+        card.append(group);
+      }
+      cards.append(card);
+    });
+  }
+  function updateDeletes() {
+    tasks.forEach(task => {
+      const btn = cards.querySelector('button[aria-label="删除 ' + task.id + '"]');
+      if (btn) {
+        btn.disabled = dependents(tasks, task.id).length > 0;
+        btn.title = btn.disabled ? "请先解除其他节点对该 Task 的依赖" : "删除 " + task.id;
+      }
+    });
+  }
+  const NS = "http://www.w3.org/2000/svg";
+  function svgNode(tag, attributes, text) {
+    const node = document.createElementNS(NS, tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function renderTopology() {
+    graph.replaceChildren();
+    const model = topology(tasks);
+    if (model.error || !tasks.length) {
+      graph.append(element("p", model.error || "添加 Task 后显示依赖拓扑。", model.error ? "error-text" : "muted"));
+      return;
+    }
+    const W = 176, H = 62, DX = 26, DY = 58, PAD = 18;
+    const width = Math.max(250, ...model.layers.map(layer => layer.length * (W+DX) - DX + PAD*2));
+    const height = model.layers.length * (H+DY) - DY + PAD*2;
+    const svg = svgNode("svg", {width, height, viewBox: "0 0 "+width+" "+height, role:"img", "aria-label":"Task 依赖拓扑"});
+    const defs = svgNode("defs", {});
+    const marker = svgNode("marker", {id:"builder-arrow",markerWidth:8,markerHeight:8,refX:7,refY:4,orient:"auto"});
+    marker.append(svgNode("path",{d:"M0 0 L8 4 L0 8 Z",class:"graph-arrow"})); defs.append(marker); svg.append(defs);
+    const pos = new Map();
+    model.layers.forEach((layer, row) => layer.forEach((task, col) => pos.set(task.id, {x:(width-(layer.length*(W+DX)-DX))/2+col*(W+DX),y:PAD+row*(H+DY)})));
+    // Route non-adjacent edges through a side lane to avoid drawing through nodes.
+    tasks.forEach(task => task.depends_on.forEach(id => {
+      const from=pos.get(id), to=pos.get(task.id), x1=from.x+W/2, x2=to.x+W/2, y1=from.y+H, y2=to.y;
+      let path;
+      if (y2-y1 === DY) path="M"+x1+" "+y1+" V"+(y1+DY/2)+" H"+x2+" V"+y2;
+      else {
+        const lane=8;
+        path="M"+x1+" "+y1+" V"+(y1+DY/4)+" H"+lane+" V"+(y2-DY/4)+" H"+x2+" V"+y2;
+      }
+      svg.append(svgNode("path",{d:path,class:"graph-edge","marker-end":"url(#builder-arrow)"}));
+    }));
+    function short(text, length) {const chars=Array.from(text);return chars.length>length?chars.slice(0,length-1).join("")+"…":text;}
+    tasks.forEach(task => {
+      const {x,y}=pos.get(task.id);
+      const g=svgNode("g", {});
+      const title=task.name.trim() || task.skill || task.id;
+      g.append(svgNode("title",{},title+" ("+task.id+")"));
+      g.append(svgNode("rect",{x,y,width:W,height:H,rx:6,class:"graph-node "+task.type}));
+      g.append(svgNode("text",{x:x+W/2,y:y+25,"text-anchor":"middle",class:"graph-name"},short(title,12)));
+      g.append(svgNode("text",{x:x+W/2,y:y+45,"text-anchor":"middle",class:"graph-kind "+task.type},short(task.type==="approval"?"Approval":task.skill||"Skill Task",22)));
+      svg.append(g);
+    });
+    graph.append(svg);
+  }
+  function updateViews() {
+    const json = serialize(tasks);
+    get("workflow-tasks").value = json;
+    get("builder-json-preview").value = JSON.stringify(tasks, null, 2);
+    get("builder-count").textContent = tasks.length + " / " + MAX_TASKS;
+    const issue = validate(tasks, name.value, skills, scanned);
+    const status = get("builder-validation");
+    status.textContent = issue || "定义有效，可以创建 Workflow。";
+    status.className = issue ? "muted" : "builder-valid";
+    save.disabled = Boolean(issue) || saving;
+    get("builder-add-skill").disabled = tasks.length >= MAX_TASKS;
+    get("builder-add-approval").disabled = tasks.length >= MAX_TASKS || !tasks.some(t=>t.type==="skill");
+    renderTopology();
+  }
+  function refresh() {renderCards(); updateDeletes(); updateViews();}
+  function add(type) {
+    if (tasks.length >= MAX_TASKS || (type === "approval" && !tasks.some(t=>t.type==="skill"))) return;
+    tasks.push(newTask(tasks, type, "task-"+(++serial)));
+    refresh();
+  }
+  async function scan() {
+    request?.abort();
+    const current = new AbortController();
+    request = current;
+    const workspace = directory.value.trim();
+    scanned = false; skills = []; scanStatus.textContent = "正在扫描 Skill…"; refresh();
+    try {
+      if (!workspace) throw new Error("请输入 Skill 来源目录。");
+      const response = await fetch("/skills?"+new URLSearchParams({workspace}),{signal:current.signal,cache:"no-store"});
+      const data=await response.json();
+      if (current.signal.aborted) return;
+      if (!response.ok) throw new Error(typeof data.detail==="string"?data.detail:"Skill 扫描失败。");
+      if (directory.value.trim() !== workspace) return;
+      skills=data.skills; scanned=true;
+      scanStatus.textContent=skills.length?"已发现 "+skills.length+" 个 Skill。":"未发现 Skill，请检查目录。";
+    } catch (err) {
+      if (current.signal.aborted) return;
+      scanStatus.textContent=err instanceof TypeError?"扫描失败，请重试。":err.message;
+    }
+    refresh();
+  }
+  directory.addEventListener("input", () => {
+    request?.abort(); scanned=false; skills=[]; scanStatus.textContent="目录已变更，请重新扫描。"; refresh();
+  });
+  get("builder-scan").addEventListener("click",scan);
+  get("workflow-builder").addEventListener("toggle",()=>{if(get("workflow-builder").open&&!scanned) scan();});
+  name.addEventListener("input",updateViews);
+  get("builder-add-skill").addEventListener("click",()=>add("skill"));
+  get("builder-add-approval").addEventListener("click",()=>add("approval"));
+  get("builder-copy").addEventListener("click",async()=>{
+    const preview=get("builder-json-preview");
+    try {await navigator.clipboard.writeText(preview.value);get("builder-copy-status").textContent="已复制。";}
+    catch {preview.focus();preview.select();get("builder-copy-status").textContent="请按 Ctrl+C 或 Cmd+C 复制选中内容。";}
+  });
+  form.addEventListener("submit",async event=>{
+    event.preventDefault();
+    if(saving || validate(tasks,name.value,skills,scanned)) return;
+    saving=true; errorNode.hidden=true; updateViews();
+    const payload=new FormData(form);
+    try {
+      const response=await fetch(form.action,{method:"POST",body:payload});
+      if (!response.ok) {
+        const data=await response.json().catch(()=>({}));
+        throw new Error(typeof data.detail==="string"?data.detail:"创建失败，请检查输入后重试（HTTP "+response.status+"）。");
+      }
+      if (!response.redirected) throw new Error("未收到预期的创建结果，请先检查 Workflow 列表。");
+      window.location.assign(response.url);
+    } catch(err) {
+      errorNode.textContent=err instanceof TypeError?"请求失败，请先检查 Workflow 列表，再决定是否重试。":err.message;
+      errorNode.hidden=false;
+      saving=false;updateViews();
+    }
+  });
+  refresh();
+  if(get("workflow-builder").open) scan();
+})();

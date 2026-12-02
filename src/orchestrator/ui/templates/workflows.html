@@ -6,61 +6,53 @@
     <div><h1>Workflows</h1><p class="muted">定义 Skill Task 和独立人工确认节点，并声明依赖关系</p></div>
   </section>
 
-  <details class="surface launch-form workflow-builder">
-    <summary class="builder-summary"><strong>创建 Workflow</strong><span class="muted">JSON Task Definition · 最多 20 个 Task</span></summary>
-    <form action="/workflows" method="post">
+  <details class="surface launch-form workflow-builder" id="workflow-builder">
+    <summary class="builder-summary"><strong>创建 Workflow</strong><span class="muted">可视化定义 · 最多 20 个 Task</span></summary>
+    <form action="/workflows" method="post" id="workflow-form">
       <input type="hidden" name="token" value="{{ csrf }}">
-      <div class="field">
-        <label for="workflow-name">Workflow 名称</label>
-        <input id="workflow-name" name="name" maxlength="120" placeholder="例如：代码模块分析" required>
+      <input type="hidden" name="tasks_json" id="workflow-tasks" value="[]">
+      <div class="builder-fields">
+        <div class="field">
+          <label for="workflow-name">Workflow 名称</label>
+          <input id="workflow-name" name="name" maxlength="120" placeholder="例如：模块设计文档" required>
+        </div>
+        <div class="field">
+          <label for="builder-workspace">Skill 来源目录</label>
+          <div class="builder-scan">
+            <input id="builder-workspace" value="{{ workspace_default }}" maxlength="2000">
+            <button type="button" id="builder-scan">扫描 Skill</button>
+          </div>
+          <small id="builder-scan-status" role="status" class="muted">展开后自动扫描当前目录和用户级 Skill。</small>
+          <small class="muted">仅用于发现 Skill；运行时仍需指定能访问这些 Skill 的工作目录。</small>
+        </div>
       </div>
-      <div class="field">
-        <label for="workflow-tasks">Task Definition</label>
-        <textarea id="workflow-tasks" name="tasks_json" rows="10" maxlength="30000" spellcheck="false" placeholder='[
-  {
-    "id": "map-module",
-    "type": "skill",
-    "name": "梳理模块主线",
-    "skill": "module-map",
-    "agent": "trae",
-    "prompt": "梳理模块入口、核心流程和关键接口。",
-    "depends_on": [],
-    "timeout_seconds": 1800
-  },
-  {
-    "id": "review",
-    "type": "approval",
-    "name": "确认收集结果",
-    "depends_on": ["map-module"]
-  },
-  {
-    "id": "write-doc",
-    "type": "skill",
-    "name": "生成模块文档",
-    "skill": "module-doc",
-    "agent": "trae",
-    "prompt": "根据上一步的结果生成模块文档。",
-    "depends_on": ["review"]
-  }
-]' required></textarea>
-        <small class="muted">Skill Task 必须能在工作目录的 .trae/skills、.agents/skills，或 Worker 用户目录的 .trae-cn/skills、.trae/skills、.agents/skills 中找到 SKILL.md。depends_on 声明前置 Task ID；timeout_seconds 可选。</small>
+      <div class="builder-grid">
+        <section class="builder-editor" aria-labelledby="builder-task-title">
+          <div class="section-heading"><h2 id="builder-task-title">Task 配置</h2><span id="builder-count" class="muted"></span></div>
+          <div id="builder-cards" class="builder-cards"></div>
+          <div class="builder-actions">
+            <button type="button" id="builder-add-skill">＋ Skill Task</button>
+            <button type="button" id="builder-add-approval">＋ 人工确认</button>
+          </div>
+          <small class="muted">新增节点默认依赖上一节点；上下移动只调整定义顺序，不改变依赖。被引用的节点须先解除依赖才能删除。</small>
+        </section>
+        <section class="builder-topology" aria-labelledby="builder-topology-title">
+          <div class="section-heading"><h2 id="builder-topology-title">Topology</h2><span class="muted">只读预览</span></div>
+          <div class="builder-graph" id="builder-graph" tabindex="0" role="region" aria-label="工作流依赖拓扑"></div>
+          <p id="builder-validation" role="status" class="muted"></p>
+        </section>
       </div>
       <details class="definition-help">
-        <summary>查看字段说明</summary>
-        <ul>
-          <li><code>id</code>：Workflow 内唯一标识，只允许字母、数字、点、下划线和连字符</li>
-          <li><code>name</code>：Task 展示名称</li>
-          <li><code>type</code>：skill（单次执行）或 approval（独立确认，直接依赖一个 skill）</li>
-          <li><code>skill</code>：TRAE CLI 可访问的 Skill 名称</li>
-          <li><code>agent</code>：当前固定为 <code>trae</code></li>
-          <li><code>prompt</code>：本 Task 的具体任务描述</li>
-          <li><code>depends_on</code>：依赖的 Task ID 数组，可为空</li>
-          <li><code>timeout_seconds</code>：可选超时时间，1–86400 秒；不填写则不限制</li>
-        </ul>
+        <summary>查看生成的 JSON Definition</summary>
+        <div class="builder-actions"><button type="button" id="builder-copy">复制 JSON</button><small id="builder-copy-status" role="status"></small></div>
+        <textarea id="builder-json-preview" rows="10" readonly spellcheck="false" aria-label="生成的 JSON Definition"></textarea>
       </details>
-      <button class="primary" type="submit">创建 Workflow</button>
+      <p id="builder-error" class="error-text" role="alert" hidden></p>
+      <div class="builder-actions"><button class="primary" id="builder-save" type="submit" disabled>创建 Workflow</button></div>
+      <noscript><p class="error-text">工作流定义编辑器需要启用 JavaScript。</p></noscript>
     </form>
   </details>
+  <script src="/static/workflow-builder.js" defer></script>
 
   <section class="surface execution-list">
     <div class="section-heading"><h2>Workflow 列表</h2><span class="muted">{{ workflows|length }} 个</span></div>

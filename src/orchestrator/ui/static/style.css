@@ -352,3 +352,35 @@ summary { cursor: pointer; }
 .stage-log { min-width: 0; }
 .stage-log h3 { margin: 0 0 .5rem; }
 #stage-logs .event-stream { min-height: 0; max-height: min(32rem, 48vh); }
+
+/* Workflow definition editor (not execution timeline). */
+.builder-fields, .builder-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.builder-scan, .builder-actions, .builder-card-header { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.builder-scan input { flex: 1 1 12rem; min-width: 0; }
+.builder-editor, .builder-topology { min-width: 0; }
+.builder-cards { display: grid; gap: .65rem; margin-block: .6rem; }
+.builder-card { padding: .7rem; display: grid; gap: .65rem; background: var(--canvas); border: 1px solid var(--input-line); border-radius: var(--radius); }
+.builder-card[data-type="approval"] { border-inline-start: 3px solid var(--waiting); }
+.builder-card-header strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.builder-card-header button { min-height: 2rem; padding: .2rem .45rem; font-size: .84rem; }
+.builder-card input, .builder-card select, .builder-card textarea { width: 100%; min-width: 0; }
+.builder-card textarea { font: inherit; resize: vertical; }
+.builder-dependencies { display: grid; gap: .35rem; padding: .45rem .65rem; min-width: 0; }
+.builder-dependencies label { display: flex; gap: .4rem; align-items: center; overflow-wrap: anywhere; font-weight: normal; }
+.builder-dependencies input { width: auto; min-height: 0; accent-color: var(--accent); }
+.builder-graph { margin-block: .6rem; min-height: 12rem; max-height: 38rem; overflow: auto; border: 1px solid var(--input-line); border-radius: var(--radius); background: var(--canvas); }
+.builder-graph svg { display: block; margin-inline: auto; }
+.builder-graph .graph-edge { stroke: var(--dim); stroke-width: 1.5; fill: none; }
+.builder-graph .graph-arrow { fill: var(--dim); }
+.builder-graph .graph-node { fill: var(--surface); stroke: var(--input-line); }
+.builder-graph .graph-node.approval { stroke: var(--waiting); }
+.builder-graph .graph-name { fill: var(--text); font-size: 13px; font-weight: 600; }
+.builder-graph .graph-kind { fill: var(--muted); font-size: 11px; }
+.builder-graph .graph-kind.approval { fill: var(--waiting); }
+.builder-graph > p { padding: .8rem; }
+.builder-topology #builder-validation { overflow-wrap: anywhere; }
+.builder-grid button:disabled, #builder-save:disabled { opacity: .5; cursor: not-allowed; }
+#builder-json-preview { margin-top: .5rem; }
+@media (max-width: 75rem) { .builder-grid, .builder-fields { grid-template-columns: minmax(0, 1fr); } }
+
+.builder-valid { color: var(--success); }

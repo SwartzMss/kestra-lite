@@ -1572,6 +1572,26 @@ class WorkbenchStoreTests(unittest.TestCase):
             store.record_agent_event(execution["id"], {"event": "phase_completed", "task_run_id": task["id"], "phase_id": "gate"})
         self.assertEqual(store.get_execution(execution["id"])["status"], "running")
 
+    def test_visual_builder_definition_uses_existing_create_and_run_contract(self):
+        skills = web_module.skills_for_workspace(str(self.data_dir))
+        self.assertIn("skill-a", skills["skills"])
+        tasks = [
+            {"id": "task-1", "type": "skill", "name": "Collect", "skill": "skill-a",
+             "prompt": "Collect", "depends_on": []},
+            {"id": "task-2", "type": "approval", "name": "Review",
+             "depends_on": ["task-1"], "message": "Review result"},
+            {"id": "task-3", "type": "skill", "name": "Write", "skill": "skill-b",
+             "prompt": "Write", "depends_on": ["task-2"], "timeout_seconds": 60},
+        ]
+        response = web_module.create_workflow(web_module.CSRF, "Visual workflow", json.dumps(tasks))
+        self.assertEqual(response.status_code, 303)
+        workflow = next(row for row in store.list_workflows() if row["name"] == "Visual workflow")
+        saved = json.loads(store.get_workflow(workflow["id"])["definition_json"])["tasks"]
+        self.assertEqual(saved, store.validate_workflow_tasks(tasks))
+        launch = web_module.create_workflow_execution(workflow["id"], web_module.CSRF, str(self.data_dir))
+        self.assertEqual(launch.status_code, 303)
+        self.assertTrue(launch.headers["location"].endswith("?tab=flow"))
+
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())
