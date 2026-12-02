@@ -26,7 +26,7 @@ def run_test():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        env = {**os.environ, "KESTRA_LITE_DATA": str(root / "data")}
+        env = {**os.environ, "HOME": str(workspace), "USERPROFILE": str(workspace), "KESTRA_LITE_DATA": str(root / "data")}
         server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "orchestrator.api.web:app",
              "--host", "127.0.0.1", "--port", str(port)],
@@ -67,8 +67,7 @@ def run_test():
                 expect(page.locator("#builder-validation")).to_be_hidden()
                 expect(page.locator("#workflow-builder")).not_to_contain_text("只读预览")
                 expect(page.locator("#workflow-builder")).not_to_contain_text("可视化定义 · 最多 20 个 Task")
-                page.locator("#builder-workspace").fill(f"  {workspace}  ")
-                page.locator("#builder-scan").click()
+                expect(page.get_by_label("Skill 来源目录")).to_have_count(0)
                 expect(page.locator("#builder-scan-status")).to_contain_text("已发现")
                 workflow_name = "模块设计文档 · 审批测试 & + 中文"
                 page.locator("#workflow-name").fill(workflow_name)
@@ -87,23 +86,21 @@ def run_test():
                         const rect = id => document.querySelector(id).getBoundingClientRect();
                         const builder = rect("#workflow-builder"), heading = rect(".page-heading");
                         const editor = rect(".builder-editor"), topology = rect(".builder-topology");
-                        const name = rect("#workflow-name"), directory = rect("#builder-workspace");
+                        const name = rect("#workflow-name");
                         const graph = document.querySelector("#builder-graph");
                         return {builder: builder.width, list: heading.width,
                                 editorRight: editor.right, editorTop: editor.top, editorBottom: editor.bottom,
                                 topologyLeft: topology.left, topologyTop: topology.top,
-                                nameHeight: name.height, directoryHeight: directory.height,
-                                nameTop: name.top, directoryTop: directory.top,
+                                nameHeight: name.height,
+
                                 graphWidth: graph.clientWidth, graphScroll: graph.scrollWidth,
                                 documentWidth: document.documentElement.scrollWidth};
                     }""")
                     assert abs(boxes["builder"] - boxes["list"]) <= 2, (width, boxes)
-                    assert abs(boxes["nameHeight"] - boxes["directoryHeight"]) <= 2, (width, boxes)
                     assert boxes["nameHeight"] < 48, (width, boxes)
                     assert boxes["documentWidth"] <= width + 1, (width, boxes)
                     if width >= 1086:
                         assert boxes["topologyLeft"] >= boxes["editorRight"], (width, boxes)
-                        assert abs(boxes["nameTop"] - boxes["directoryTop"]) <= 2, (width, boxes)
                         assert boxes["graphScroll"] <= boxes["graphWidth"] + 1, (width, boxes)
                     else:
                         # Topology sits below the form instead of squeezing both columns.
@@ -169,7 +166,7 @@ def run_test():
                 assert request.headers["content-type"].lower() == "application/x-www-form-urlencoded;charset=utf-8"
                 fields = parse_qs(request.post_data or "", encoding="utf-8", errors="strict")
                 assert fields["name"] == [workflow_name], fields
-                assert fields["source_workspace"] == [str(workspace)]
+                assert "source_workspace" not in fields
                 definition = json.loads(fields["tasks_json"][0])
                 assert definition[0]["name"] == "收集资料"
                 assert definition[0]["prompt"] == "收集"
@@ -183,31 +180,23 @@ def run_test():
                 with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
                     saved_name, saved_json = db.execute("SELECT name, definition_json FROM workflows WHERE name = ?", (workflow_name,)).fetchone()
                     assert saved_name == workflow_name
-                    assert json.loads(saved_json)["source_workspace"] == str(workspace.resolve())
+                    assert "source_workspace" not in json.loads(saved_json)
                     saved_tasks = json.loads(saved_json)["tasks"]
                     assert saved_tasks[0]["name"] == "收集资料"
                     assert saved_tasks[0]["prompt"] == "收集"
                     assert saved_tasks[1]["prompt"] == "写作"
                 expect(row.get_by_role("textbox")).to_have_count(0)
                 expect(row.get_by_role("combobox")).to_have_count(0)
-                row.get_by_role("button", name="运行").click()
-                dialog = page.locator("#workflow-run-dialog")
-                expect(dialog).to_be_visible()
-                expect(dialog.get_by_role("radio")).to_have_count(2)
-                expect(dialog.get_by_role("radio", name="新建工作区")).to_be_checked()
-                expect(page.locator("#run-source-field")).to_be_hidden()
-                dialog.get_by_role("button", name="取消").click()
-                expect(dialog).to_be_hidden()
-                row.get_by_role("button", name="运行").click()
-                dialog.get_by_role("radio", name="当前目录").check()
                 with page.expect_response(lambda response: "/executions/" in response.url and response.request.method == "GET" and response.request.is_navigation_request()) as navigation:
-                    dialog.get_by_role("button", name="运行").click()
+                    row.get_by_role("button", name="运行").click()
                 assert navigation.value.status == 200
                 expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
                 expect(page.locator("#execution-title")).to_contain_text(workflow_name)
                 with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
                     actual_workspace, managed = db.execute("SELECT workspace, managed_workspace FROM executions ORDER BY id DESC LIMIT 1").fetchone()
-                    assert actual_workspace == str(workspace.resolve()) and not managed
+                    assert Path(actual_workspace).parent == root / "data" / "workspaces" and managed
+                expect(page.locator("body")).not_to_contain_text(actual_workspace)
+                expect(page.locator("body")).not_to_contain_text(str(workspace))
                 assert not errors, errors
                 browser.close()
         finally:

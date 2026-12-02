@@ -343,9 +343,7 @@ summary { cursor: pointer; }
 .builder-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .builder-grid .section-heading { padding: .5rem 0; }
 .builder-topology { position: sticky; top: 5rem; }
-.builder-scan, .builder-actions, .builder-card-header { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
-.builder-scan input { flex: 1 1 10rem; min-width: 0; width: auto; }
-.builder-scan button { flex: 0 0 auto; }
+.builder-actions, .builder-card-header { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
 .builder-editor, .builder-topology { min-width: 0; }
 .builder-cards { display: grid; gap: .65rem; margin-block: .6rem; }
 .builder-card { padding: .7rem; display: grid; gap: .65rem; background: var(--canvas); border: 1px solid var(--input-line); border-radius: var(--radius); }
@@ -382,11 +380,3 @@ summary { cursor: pointer; }
 .builder-controls:disabled { opacity: .8; }
 
 #builder-validation, #builder-error { scroll-margin-top: 5rem; }
-
-.workflow-run-dialog .form { gap: .9rem; }
-.run-workspace-options { display: grid; gap: .65rem; margin: 0; padding: .7rem; min-inline-size: 0; border: 1px solid var(--input-line); border-radius: var(--radius); }
-.run-workspace-options label { display: flex; align-items: center; gap: .55rem; }
-.run-workspace-options input { accent-color: var(--accent); }
-.workflow-run-button { white-space: nowrap; }
-#workflow-run-error { overflow-wrap: anywhere; white-space: pre-wrap; }
-#run-source-field[hidden] { display: none; }

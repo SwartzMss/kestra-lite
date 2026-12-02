@@ -8,3 +8,5 @@ dist/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+/kestra-lite.toml
+/workspaces/

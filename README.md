@@ -23,7 +23,7 @@
 - 单 Worker 顺序执行；独立 Task 当前也按顺序运行，不做并行调度。
 - TRAE CLI 2.0 Adapter：使用非交互式 traecli exec --json，Windows 使用 `danger-full-access`，其他平台按执行指定沙箱模式；审批策略为 `never`。
 - 捕获 CLI JSONL 输出流，作为原始 Agent 事件保存，不猜测或依赖未公开的事件字段。
-- 自动发现项目级 / 用户级 Skill；每个 Skill Task 独立调用一次 TRAE CLI，不解析 Skill 内部阶段。
+- 自动发现运行账号的用户级 Skill；每个 Skill Task 独立调用一次 TRAE CLI，不解析 Skill 内部阶段。
 - 独立 Approval Task 由 Worker 暂停调度，不依赖 Agent 上报；通过或退回后继续。
 - Artifact 关联到具体 Task Run，并在 Web 中查看和下载。
 - SQLite 持久化 Workflow、Execution、Task Run、Event 和 Artifact。
@@ -54,19 +54,19 @@ Linux / macOS 将 Python 路径替换为 .venv/bin/python。
 
 打开 http://127.0.0.1:8000：
 
-- Workflows：创建一个或多个 Skill Task，配置依赖关系，创建时记录 Skill 来源目录，运行时仅选择工作区模式。
+- Workflows：创建一个或多个 Skill Task，配置依赖关系，从可用列表选择 Skill，点击运行即可创建 Execution。
 - 执行记录：查看、取消、重试或删除已有 Execution。
 
 ## Workflow 定义
 
 Workflow 页面使用可视化定义编辑器，不需要手写 JSON 或 YAML：
 
-1. 点击 Workflows 页右上角「创建 Workflow」，输入名称及 Skill 来源目录，扫描可用 Skill。
+1. 点击 Workflows 页右上角「创建 Workflow」，输入名称，页面会自动加载可用 Skill。
 2. 添加 Skill Task 时选择 Skill、填写 Prompt，并按需设置超时和依赖。添加人工确认节点时选择一个前置 Skill Task，并填写确认消息。
 3. 查看实时 Topology 及只读 JSON 预览，确认无误后点击右上角「保存」，或点击「取消」返回列表。
-4. 在 Workflow 列表点击「运行」，选择「新建工作区」（默认）或「当前目录」。
+4. 在 Workflow 列表点击「运行」，系统自动新建独立工作区并打开执行详情。
 
-Task ID 自动生成；调整卡片顺序不改变依赖，但会影响同时就绪节点的执行先后；未填写展示名称时默认使用 Skill 名或 Task ID。新增节点默认依赖上一节点（审批仅可依赖一个 Skill）；被引用的节点须解除依赖后才能删除。来源目录随 Workflow 定义保存；当前目录指该来源目录，不是 Web 服务启动目录。旧 Workflow 未记录来源目录时，首次成功运行前需补填一次。已有 Workflow 暂不支持编辑。底层仍是同一个 JSON Task Definition，示例如下。CI 额外运行 Node 数据模型测试和 Chromium 浏览器交互测试；Playwright 仅为测试依赖，不进入运行时。
+Task ID 自动生成；调整卡片顺序不改变依赖，但会影响同时就绪节点的执行先后；未填写展示名称时默认使用 Skill 名或 Task ID。新增节点默认依赖上一节点（审批仅可依赖一个 Skill）；被引用的节点须解除依赖后才能删除。已有 Workflow 暂不支持编辑。底层仍是同一个 JSON Task Definition，示例如下。CI 额外运行 Node 数据模型测试和 Chromium 浏览器交互测试；Playwright 仅为测试依赖，不进入运行时。
 
 ~~~json
 [
@@ -123,24 +123,19 @@ Skill 无需添加 Kestra Lite 专属阶段声明或上报代码。确认点必�
 - Skill 目录内有可读取的 UTF-8 `SKILL.md`。
 - Skill 名称以字母或数字开头，只包含字母、数字、点、下划线和连字符，总长度为 1–80 个字符。
 - 当前只支持 TRAE CLI Adapter。Skill 依赖的工具、登录状态和运行环境需要在 Worker 所在环境准备好，平台不会自动安装依赖或转换其他 Agent 专用指令。
-- Web 创建 Execution 时和 Worker 执行 Task 时都会查找 Skill。两者需要能访问同一工作目录和所需 Skill；若使用用户级 Skill，应注意两者的运行用户是否一致。
+- Web 和 Worker 以同一个操作系统账号运行，并能访问相同的用户级 Skill 安装目录。发现和解析均按以下顺序进行，同名 Skill 优先使用靠前的位置。
 
-Skill 按以下顺序查找，使用第一个找到的文件：
-
-1. 工作目录下的 `.trae/skills/<name>/SKILL.md`。
-2. 工作目录下的 `.agents/skills/<name>/SKILL.md`。
-3. 工作目录下的 `.trae-cn/skills/<name>/SKILL.md`。
-4. 当前进程用户目录下的 `~/.trae-cn/skills/<name>/SKILL.md`。
-5. 当前进程用户目录下的 `~/.trae/skills/<name>/SKILL.md`。
-6. 当前进程用户目录下的 `~/.agents/skills/<name>/SKILL.md`。
+1. `~/.trae-cn/skills/<name>/SKILL.md`
+2. `~/.trae/skills/<name>/SKILL.md`
+3. `~/.agents/skills/<name>/SKILL.md`
 
 **平台解析与 Agent 加载是两个动作。** Worker 会把最终解析出的 `SKILL.md` 绝对路径显式传给 Agent，并要求 Agent 开始工作前读取该文件，避免仅凭名称猜测 Skill 内容或误用其他目录中的同名 Skill。Worker 用户必须能够访问这个路径。
 
 ### 执行权限与输出
 
-Workflow 运行时默认新建工作区，也可选择当前目录（创建时保存的 Skill 来源目录）。两种模式均请求 workspace-write。新建工作区复制本 Workflow 所需的所有不同 Skill，不复制原项目其他文件，使用 workspace-write 模式。审批策略始终为 never。删除执行会清理本次自动新建的工作区；用户选择的已有目录会保留。
+每次点击「运行」都会创建一个空工作区。同一次 Execution 的所有节点、审批恢复和重试共用该目录。Worker 将已安装 Skill 的绝对路径传给 TRAE CLI，配套脚本和资源按 Skill 文件所在目录定位，任务文件写入工作区。删除执行时会清理该工作区。
 
-**Windows 兼容策略：** 为规避 TRAE CLI 文件系统沙箱在 Windows 下的兼容问题，Adapter 对所有执行显式使用 `--sandbox danger-full-access --ask-for-approval never`，包括原本为 `read-only` 的 Workflow。新建工作区与使用来源目录仅决定启动工作目录，不构成文件系统安全边界；Agent 可读写 Worker 用户有权限访问的其他文件。此模式不会提升操作系统权限，也不修改用户的 `traecli.toml`。仅应在可信的本地环境执行可信 Skill。Linux / macOS 等非 Windows 平台仍使用原本的沙箱模式。
+**Windows 兼容策略：** 为规避 TRAE CLI 文件系统沙箱在 Windows 下的兼容问题，Adapter 对所有执行显式使用 `--sandbox danger-full-access --ask-for-approval never`，包括原本为 `read-only` 的 Workflow。独立工作区仅决定启动工作目录，不构成文件系统安全边界；Agent 可读写 Worker 用户有权限访问的其他文件。此模式不会提升操作系统权限，也不修改用户的 `traecli.toml`。仅应在可信的本地环境执行可信 Skill。Linux / macOS 等非 Windows 平台仍使用原本的沙箱模式。
 
 Task 必须让 CLI 生成非空的最终消息，Worker 会将其保存为 Markdown 产物，并作为直接下游 Task 的文本上下文。这个文件由 Worker 保存，不代表 Agent 获得了工作目录写入权限。当前尚无结构化输出 Schema 校验。
 
@@ -172,7 +167,7 @@ python "<event-helper-path>" artifact --path "report.md"
 
 ## 冒烟测试
 
-从项目根目录启动 Web 和 Worker。创建以下 Workflow 时，将「Skill 来源目录」填为项目根目录，点击「扫描 Skill」。保存后使用默认的「新建工作区」运行。
+先把仓库 `.trae/skills/` 下的三个冒烟 Skill 目录完整复制到运行账号的 `~/.trae/skills/` 下，包括脚本和样例文件。启动 Web 和 Worker，在编辑器中选择对应 Skill，保存后点击「运行」。
 
 - **单次调用**：添加一个使用 `kestra-smoke` 的 Skill Task，Prompt 填「按 Skill 说明读取样例」。检查最终输出是否与该 Skill 的 `expected.txt` 内容一致。
 - **子步骤上报**：添加一个使用 `kestra-multistage-smoke` 的 Skill Task，Prompt 填「运行样例脚本」。最终输出应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`。另在执行详情的「流程」中检查 `read`、`validate`、`summarize` 三个子步骤均为成功，才能确认事件上报通过。
@@ -191,6 +186,15 @@ python "<event-helper-path>" artifact --path "report.md"
 ## 配置与数据
 
 - 不需要 KESTRA_LITE_REPO 或 KESTRA_LITE_WIKI_API。
+部署者可将仓库的 `kestra-lite.example.toml` 复制为 Web 启动目录下的 `kestra-lite.toml`，设置运行工作区的根目录。例如：
+
+```toml
+[workspace]
+root = "./workspaces"
+```
+
+相对路径以配置文件所在目录为基准。省略配置时使用数据目录下的 `workspaces/`。Web 在根目录下为每次执行创建子目录，Worker 以该子目录启动 CLI。
+
 - KESTRA_LITE_DATA 可选，用于指定 SQLite 和产物存储目录；默认是当前目录下的 .kestra-lite/。
 - KESTRA_LITE_BASE_URL 可选，只有 Web 与 Worker 之间不能通过默认的 http://127.0.0.1:8000 通信时才需要设置。
 - TRAE CLI 的模型和登录配置遵循 CLI 自身配置；Kestra Lite 显式传入对应平台的沙箱模式和 `--ask-for-approval never`。

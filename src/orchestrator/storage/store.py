@@ -445,7 +445,7 @@ def validate_workflow_tasks(tasks):
     return normalized
 
 
-def create_workflow(name, tasks, *, source_workspace=None):
+def create_workflow(name, tasks):
     name = str(name).strip()
     if not name or len(name) > 120:
         raise ValueError("Workflow 名称长度必须为 1 到 120。")
@@ -456,8 +456,6 @@ def create_workflow(name, tasks, *, source_workspace=None):
         "version": 1,
         "tasks": tasks,
     }
-    if source_workspace:
-        definition["source_workspace"] = str(source_workspace)
     with connection(write=True) as db:
         workflow_id = db.execute(
             """INSERT INTO workflows (name, skill_name, agent, definition_json)
@@ -519,7 +517,7 @@ def get_workflow(workflow_id):
         ).fetchone()
 
 
-def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only", managed_workspace=False, source_workspace=None):
+def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only", managed_workspace=False):
     if sandbox_mode not in SANDBOX_MODES:
         raise ValueError("不支持的工作区权限。")
     if managed_workspace and sandbox_mode != "workspace-write":
@@ -533,14 +531,6 @@ def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only
             raise Conflict("Workflow 不存在。")
         definition = json.loads(workflow["definition_json"])
         tasks = validate_workflow_tasks(definition.get("tasks"))
-        if source_workspace:
-            saved = definition.get("source_workspace")
-            if saved and Path(saved).resolve() != Path(source_workspace).resolve():
-                raise Conflict("Skill 来源目录已变更，请刷新后重新运行。")
-            if not saved:
-                definition["source_workspace"] = str(source_workspace)
-                db.execute("UPDATE workflows SET definition_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                           (json.dumps(definition, ensure_ascii=False), workflow_id))
         prompt = f"执行 Workflow：{workflow['name']}"
         return _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode, managed_workspace)
 
@@ -1678,10 +1668,8 @@ def list_workflows():
         try:
             definition = json.loads(item["definition_json"])
             item["task_count"] = len(definition.get("tasks", [])) or 1
-            item["source_workspace"] = definition.get("source_workspace", "")
         except (TypeError, ValueError, AttributeError):
             item["task_count"] = 1
-            item["source_workspace"] = ""
         result.append(item)
     return result
 
@@ -1728,7 +1716,11 @@ def _purge_execution_files(execution_id, workspace_path=""):
             workspace = Path(workspace_path)
             if not workspace.name.startswith("run-"):
                 raise OSError("Unexpected managed workspace name.")
-            _remove_execution_directory(workspace, DATA.resolve() / "workspaces")
+            # The absolute managed path was allocated by the server at launch.
+            # Its original parent stays valid if the deployment changes roots.
+            if not workspace.is_absolute():
+                raise OSError("Expected absolute managed workspace path.")
+            _remove_execution_directory(workspace, workspace.parent)
     except (OSError, RuntimeError):
         logging.getLogger(__name__).warning(
             "Could not remove files for deleted Execution #%s; will retry at startup.",
