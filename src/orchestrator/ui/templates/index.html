@@ -1,11 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Executions · Kestra Lite{% endblock %}
-{% block actions %}<a class="button primary" href="/?launch=true#launch">{{ icon('play') }} 运行 Skill</a>{% endblock %}
 {% block content %}
 <div class="content">
   <h1 class="visually-hidden">执行记录</h1>
   <form method="get" action="/" class="filters" aria-label="筛选 Execution">
-    <div class="search-field">{{ icon('search') }}<input aria-label="搜索 Execution" name="q" type="search" value="{{ q }}" placeholder="搜索 Skill、任务或 Execution ID" maxlength="160"></div>
+    <div class="search-field">{{ icon('search') }}<input aria-label="搜索 Execution" name="q" type="search" value="{{ q }}" placeholder="搜索 Workflow、任务或 Execution ID" maxlength="160"></div>
     <select name="status" aria-label="Execution 状态">
       <option value="">所有状态</option>
       {% for item in run_states %}<option value="{{ item }}" {% if item == status %}selected{% endif %}>{{ statuses[item] }}</option>{% endfor %}
@@ -14,61 +13,23 @@
     {% if q or status %}<a class="plain" href="/">清除</a>{% endif %}
     <a class="button ghost refresh" href="/?{{ {'q': q, 'status': status}|urlencode }}">{{ icon('refresh') }} 刷新</a>
   </form>
-  {% if launch %}
-  <section id="launch" class="surface launch-form" aria-labelledby="new-execution">
-    <header><h2 id="new-execution">运行 Skill</h2><a class="plain" href="/">取消</a></header>
-    <form class="form" action="/#launch" method="get" aria-labelledby="workspace-label">
-      <input type="hidden" name="launch" value="true">
-      <div class="field">
-        <label id="workspace-label" for="workspace">Skill 来源目录</label>
-        <input id="workspace" name="workspace" value="{{ workspace_default }}" maxlength="2000" required{% if workspace_error %} aria-invalid="true" aria-describedby="workspace-error"{% endif %}>
-        <small id="workspace-error" role="status">{{ workspace_error or ('当前目录和用户目录里没有找到 Skill。' if not skills else '') }}</small>
-      </div>
-    </form>
-    <div id="skill-runner"{% if not skills %} hidden{% endif %}>
-    <form class="form" action="/executions" method="post" aria-labelledby="skill-label">
-      <input type="hidden" name="token" value="{{ csrf }}">
-      <input type="hidden" name="workspace" value="{{ workspace_default }}">
-      <div class="field">
-        <label id="skill-label" for="skill-name">Skill</label>
-        <select id="skill-name" name="skill_name" required>
-          <option value="">选择 Skill</option>
-          {% for skill in skills %}<option value="{{ skill }}">{{ skill }}</option>{% endfor %}
-        </select>
-      </div>
-      <fieldset class="workspace-modes">
-        <legend>执行工作区</legend>
-        <div><input type="radio" id="workspace-new" name="workspace_mode" value="new" checked><label for="workspace-new">新建工作区</label></div>
-        <div><input type="radio" id="workspace-write" name="workspace_mode" value="workspace-write"><label for="workspace-write">使用来源目录</label></div>
-      </fieldset>
-      <div class="field">
-        <label for="prompt">任务输入（选填）</label>
-        <textarea id="prompt" name="prompt" rows="2" maxlength="20000" aria-describedby="prompt-help"></textarea>
-        <small id="prompt-help" class="muted">填写本次要处理的内容，例如文件路径、分析范围或问题。无需输入时可留空。</small>
-      </div>
-      <div><button class="primary" type="submit">{{ icon('play') }} 运行所选 Skill</button></div>
-    </form>
-    </div>
-  </section>
-  {% endif %}
   <section class="surface execution-list">
     <div class="section-heading"><h2>执行历史</h2><span class="muted">{{ executions|length }} 条记录</span></div>
     <div class="table-scroll" role="region" aria-label="Execution 列表" tabindex="0">
       <table>
-        <thead><tr><th scope="col">ID</th><th scope="col">Skill / Workflow</th><th scope="col">任务</th><th scope="col">Agent</th><th scope="col">创建时间</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">ID</th><th scope="col">Workflow</th><th scope="col">任务</th><th scope="col">创建时间</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
         <tbody>
         {% for item in executions %}
         <tr>
           <th scope="row"><a class="mono" href="/executions/{{ item.id }}">#{{ item.id }}</a></th>
           <td><a href="/executions/{{ item.id }}">{{ item.skill_name }}</a></td>
           <td class="task-summary">{{ item.prompt }}</td>
-          <td><span class="tag">{% if item.agent == 'workflow' %}Workflow{% else %}{{ item.agent|upper }} CLI{% endif %}</span></td>
           <td>{{ item.created_at|beijing_time }}</td>
           <td>{{ state_badge(item.status) }}</td>
           <td>{% if item.status in deletable_states %}<a href="/executions/{{ item.id }}/delete" data-delete-execution="{{ item.id }}" aria-label="删除执行 #{{ item.id }}">删除</a>{% endif %}</td>
         </tr>
         {% else %}
-        <tr><td colspan="7" class="empty">{% if q or status %}没有匹配的 Execution。{% else %}暂无执行记录。启动一个 Skill 工作流后，执行过程会显示在这里。{% endif %}</td></tr>
+        <tr><td colspan="6" class="empty">{% if q or status %}没有匹配的 Execution。{% else %}暂无执行记录。{% endif %}</td></tr>
         {% endfor %}
         </tbody>
       </table>
@@ -87,56 +48,6 @@
   </form>
 </dialog>
 <script>
-(() => {
-  const directory = document.getElementById("workspace");
-  if (!directory) return;
-
-  const message = document.getElementById("workspace-error");
-  const runner = document.getElementById("skill-runner");
-  const runDirectory = runner.querySelector('[name="workspace"]');
-  const select = document.getElementById("skill-name");
-  const runButton = runner.querySelector('button[type="submit"]');
-  let pending;
-
-  async function loadSkills() {
-    pending?.abort();
-    const request = new AbortController();
-    pending = request;
-    const workspace = directory.value.trim();
-    select.disabled = runButton.disabled = true;
-    directory.removeAttribute("aria-invalid");
-    directory.removeAttribute("aria-describedby");
-    message.textContent = "";
-
-    try {
-      if (!workspace) throw new Error("请输入 Skill 来源目录。");
-      const query = new URLSearchParams({workspace});
-      const response = await fetch(`/skills?${query}`, {signal: request.signal});
-      const data = await response.json();
-      if (request.signal.aborted) return;
-      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "无法加载 Skill。");
-
-      select.replaceChildren(new Option("选择 Skill", ""), ...data.skills.map(skill => new Option(skill, skill)));
-      runDirectory.value = data.workspace;
-      runner.hidden = !data.skills.length;
-      select.disabled = runButton.disabled = runner.hidden;
-      message.textContent = runner.hidden ? "当前目录和用户目录里没有找到 Skill。" : `已加载 ${data.skills.length} 个 Skill。`;
-    } catch (error) {
-      if (request.signal.aborted) return;
-      runner.hidden = true;
-      message.textContent = error instanceof TypeError ? "无法加载 Skill，请重试。" : error.message;
-      directory.setAttribute("aria-invalid", "true");
-      directory.setAttribute("aria-describedby", message.id);
-    }
-  }
-
-  directory.addEventListener("change", loadSkills);
-  directory.form.addEventListener("submit", event => {
-    event.preventDefault();
-    loadSkills();
-  });
-})();
-
 (() => {
   const dialog = document.getElementById("delete-dialog");
   if (typeof dialog.showModal !== "function") return;

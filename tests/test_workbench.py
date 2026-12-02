@@ -49,8 +49,14 @@ class WorkbenchStoreTests(unittest.TestCase):
             item.stop()
         self.temp_dir.cleanup()
 
+    def create_single_task_execution(self, skill, prompt, workspace, agent="trae"):
+        workflow_id = store.create_workflow(skill, [
+            {"id": "run", "name": "执行 Skill", "skill": skill, "agent": agent, "prompt": prompt},
+        ])
+        return store.create_workflow_execution(workflow_id, workspace)
+
     def create_and_claim(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review",
             "Review the latest change and summarize findings.",
             str(self.data_dir),
@@ -113,18 +119,18 @@ class WorkbenchStoreTests(unittest.TestCase):
             side_effect=SkillNotFound("Skill was not found."),
         ):
             with self.assertRaises(HTTPException) as error:
-                web_module.create_execution(
-                    token=web_module.CSRF,
-                    skill_name="missing-skill",
-                    prompt="Run the missing skill.",
-                    workspace=str(self.data_dir),
+                workflow_id = store.create_workflow("Missing", [
+                    {"id": "run", "skill": "missing-skill", "prompt": "Run the missing skill."},
+                ])
+                web_module.create_workflow_execution(
+                    workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode="new",
                 )
 
         self.assertEqual(error.exception.status_code, 422)
         self.assertEqual(store.list_executions(), [])
 
     def test_snapshot_paginates_events_after_execution_is_terminal(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Generate a long event stream.", str(self.data_dir), "trae"
         )
         with store.connection(write=True) as db:
@@ -139,7 +145,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertFalse(second_page["has_more_events"])
 
     def test_event_count_migration_backfills_existing_event_rows(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Migrate event count.", str(self.data_dir), "trae"
         )
         with store.connection(write=True) as db:
@@ -152,7 +158,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(execution["event_count"], 2)
 
     def test_event_retention_keeps_only_the_most_recent_events(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Generate retained events.", str(self.data_dir), "trae"
         )
         total = store.MAX_EVENTS_PER_EXECUTION + store.EVENT_PRUNE_INTERVAL + 5
@@ -187,16 +193,17 @@ class WorkbenchStoreTests(unittest.TestCase):
                 "text/markdown", artifact_path.stat().st_size,
             )
 
-    def test_execution_registers_skill_workflow(self):
+    def test_single_task_uses_normal_workflow(self):
         execution, task = self.create_and_claim()
         row = store.get_execution(execution["id"])
         workflows = store.list_workflows()
         self.assertEqual(row["skill_name"], "code-review")
-        self.assertEqual(row["agent"], "trae")
+        self.assertEqual(row["agent"], "workflow")
         self.assertEqual(row["status"], "running")
         self.assertEqual(task["definition"]["skill"], "code-review")
         self.assertEqual(len(workflows), 1)
-        self.assertEqual(workflows[0]["skill_name"], "code-review")
+        self.assertEqual(workflows[0]["name"], "code-review")
+        self.assertEqual(workflows[0]["task_count"], 1)
 
     def test_agent_can_report_nested_steps_under_current_workflow_task(self):
         execution, task = self.create_and_claim()
@@ -505,7 +512,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(store.get_execution(execution_id)["status"], "failed")
 
     def test_worker_rejects_empty_final_output(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Return a non-empty summary.", str(self.data_dir), "trae"
         )
         execution = store.claim()
@@ -1087,7 +1094,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                     ])
 
     def test_claim_quarantines_queued_execution_without_queued_root_and_continues(self):
-        broken_id = store.create_execution(
+        broken_id = self.create_single_task_execution(
             "broken-skill", "This queue record is malformed.", str(self.data_dir), "trae"
         )
         with store.connection(write=True) as db:
@@ -1097,7 +1104,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                 (broken_id,),
             )
 
-        valid_id = store.create_execution(
+        valid_id = self.create_single_task_execution(
             "valid-skill", "This execution should still be claimed.", str(self.data_dir), "trae"
         )
         claimed = store.claim()
@@ -1112,7 +1119,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         ))
 
     def test_worker_retries_task_claim_after_transient_database_busy(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Complete after a transient database lock.", str(self.data_dir), "trae"
         )
         execution = store.claim()
@@ -1182,7 +1189,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(sleep.call_args_list[0].args, (1,))
 
     def test_queued_execution_can_be_cancelled_without_worker(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Review the change.", str(self.data_dir), "trae"
         )
         self.assertEqual(store.request_cancel_execution(execution_id), "cancelled")
@@ -1216,7 +1223,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertFalse(store.get_artifacts(execution_id))
         self.assertFalse(managed.exists())
         self.assertEqual(original.read_text(encoding="utf-8"), "keep")
-        new_id = store.create_execution("code-review", "Run again.", str(self.data_dir), "trae")
+        new_id = self.create_single_task_execution("code-review", "Run again.", str(self.data_dir), "trae")
         self.assertGreater(new_id, execution_id)
 
     def test_new_workspace_copies_skill_and_leaves_source_files_untouched(self):
@@ -1225,9 +1232,13 @@ class WorkbenchStoreTests(unittest.TestCase):
         source_file = self.data_dir / "project.txt"
         source_file.write_text("original", encoding="utf-8")
 
-        response = web_module.create_execution(
-            token=web_module.CSRF, skill_name="code-review",
-            prompt="", workspace=str(self.data_dir),
+        workflow_id = store.create_workflow("Multi-skill workspace", [
+            {"id": "first", "skill": "code-review", "prompt": "Review"},
+            {"id": "second", "skill": "skill-a", "prompt": "Analyze"},
+            {"id": "third", "skill": "code-review", "prompt": "Review again"},
+        ])
+        response = web_module.create_workflow_execution(
+            workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode="new",
         )
         execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
         self.assertEqual(response.headers["location"], f"/executions/{execution_id}?tab=flow")
@@ -1239,6 +1250,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         sample = new_workspace / ".trae" / "skills" / "code-review" / "sample.txt"
         self.assertEqual(sample.read_text(encoding="utf-8"), "fixture")
         self.assertFalse((new_workspace / "project.txt").exists())
+        self.assertTrue((new_workspace / ".trae" / "skills" / "skill-a" / "SKILL.md").is_file())
         sample.write_text("changed", encoding="utf-8")
         self.assertEqual((source_skill / "sample.txt").read_text(encoding="utf-8"), "fixture")
 
@@ -1554,7 +1566,7 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_single_skill_ignores_internal_phase_declarations(self):
         skill = self.data_dir / ".trae" / "skills" / "code-review" / "SKILL.md"
         skill.write_text("# Example\n\n## 阶段一：分析\n等待用户确认\n", encoding="utf-8")
-        execution_id = store.create_execution("code-review", "Run", str(self.data_dir))
+        execution_id = self.create_single_task_execution("code-review", "Run", str(self.data_dir))
         calls = []
         class FakeAdapter:
             def run(self, execution, on_output):
@@ -1592,6 +1604,37 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(launch.status_code, 303)
         self.assertTrue(launch.headers["location"].endswith("?tab=flow"))
 
+    def test_legacy_shortcut_history_preserved_but_not_runnable_definition(self):
+        from fastapi import HTTPException
+        workflow_id = store.create_workflow("legacy shortcut", [
+            {"id": "run", "skill": "code-review", "prompt": "Old run"},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        with store.connection(write=True) as db:
+            db.execute("UPDATE workflows SET agent='trae' WHERE id=?", (workflow_id,))
+            db.execute("UPDATE executions SET agent='trae' WHERE id=?", (execution_id,))
+        self.assertEqual(store.list_workflows(), [])
+        self.assertEqual(store.get_execution(execution_id)["status"], "queued")
+        self.assertEqual(len(store.list_executions()), 1)
+        with self.assertRaises(HTTPException) as error:
+            web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir))
+        self.assertEqual(error.exception.status_code, 404)
+        self.assertEqual(len(store.get_task_runs(execution_id)), 2)
+
+    def test_workflow_workspace_mode_is_explicit(self):
+        from fastapi import HTTPException
+        workflow_id = store.create_workflow("Modes", [
+            {"id": "run", "skill": "code-review", "prompt": "Run"},
+        ])
+        for mode in ("read-only", "workspace-write"):
+            result = web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode=mode)
+            execution_id = int(urlsplit(result.headers["location"]).path.rsplit("/", 1)[-1])
+            execution = store.get_execution(execution_id)
+            self.assertEqual(execution["sandbox_mode"], mode)
+            self.assertFalse(execution["managed_workspace"])
+        with self.assertRaises(HTTPException):
+            web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode="unknown")
+
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())
@@ -1601,7 +1644,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertTrue((UI_DIR / "templates" / "workflows.html").is_file())
         paths = {route.path for route in app.routes}
         expected = {
-            "/", "/workflows", "/executions", "/executions/{execution_id}",
+            "/", "/workflows", "/executions/{execution_id}",
             "/workflows/{workflow_id}/executions",
             "/api/executions/{execution_id}/events",
             "/api/executions/{execution_id}/snapshot",
@@ -1611,6 +1654,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             "/executions/{execution_id}/tasks/{task_run_id}/retry",
         }
         self.assertTrue(expected.issubset(paths))
+        self.assertNotIn("/executions", paths)
 
 
 if __name__ == "__main__":

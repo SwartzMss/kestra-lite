@@ -2,7 +2,7 @@
 
 **Kestra Lite 是一个面向 Agent / Skill 的轻量工作流编排与执行工作台。**
 
-它不绑定 Git、Wiki 或某个具体业务。用户可以直接运行单个 Skill，也可以把多个 Skill Task 组合成 Workflow，声明依赖关系，由 Worker 按依赖顺序执行。
+它不绑定 Git、Wiki 或某个具体业务。用户将一个或多个 Skill Task 组成 Workflow，声明依赖关系，由 Worker 按依赖顺序执行。
 
 ## 核心概念
 
@@ -17,8 +17,7 @@
 
 ## 当前能力
 
-- Web 创建单个 Skill Execution。
-- Web 创建多 Task Workflow，支持声明 Task 依赖。
+- Web 创建并运行单 Task 或多 Task Workflow，支持声明 Task 依赖。
 - 校验重复 ID、缺失依赖、自依赖和循环依赖。
 - 按拓扑依赖顺序调度 Task；上游 Task 输出会传递给直接依赖的下游 Task。
 - 单 Worker 顺序执行；独立 Task 当前也按顺序运行，不做并行调度。
@@ -55,8 +54,8 @@ Linux / macOS 将 Python 路径替换为 .venv/bin/python。
 
 打开 http://127.0.0.1:8000：
 
-- Executions：直接启动一个 Skill，填写任务描述和工作目录。
-- Workflows：创建多个 Skill Task，配置依赖关系，然后指定工作目录启动一次 Execution。
+- Workflows：创建一个或多个 Skill Task，配置依赖关系，指定工作目录与工作区模式后运行。
+- 执行记录：查看、取消、重试或删除已有 Execution。
 
 ## Workflow 定义
 
@@ -115,7 +114,7 @@ Task ID 自动生成；调整卡片顺序不改变依赖，但会影响同时就
 ]
 ```
 
-单 Skill 快捷执行与多 Task Workflow 使用同一模型。旧版 Skill 内部审批不再支持；切换版本前停止 Worker，保留历史记录，未完成的旧审批会在 Worker 恢复时标记失败。确认不依赖 Agent 事件；Task 仍须正常退出并返回非空文本。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
+所有新执行均由显式 Workflow 定义创建。旧 Skill 快捷定义不再展示或启动，历史 Execution、日志及产物保留。旧版 Skill 内部审批不再支持；切换版本前停止 Worker，保留历史记录，未完成的旧审批会在 Worker 恢复时标记失败。确认不依赖 Agent 事件；Task 仍须正常退出并返回非空文本。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
 
 ## Skill 接入要求
 
@@ -139,7 +138,7 @@ Skill 按以下顺序查找，使用第一个找到的文件：
 
 ### 执行权限与输出
 
-从网页运行单个 Skill 时，默认复制所选 Skill 到新工作区；新目录不复制原项目的其他文件。也可直接使用来源目录。单 Skill 的默认沙箱模式为 `workspace-write`，DAG Workflow 在指定的已有目录默认使用 `read-only`。审批策略始终为 `never`。删除执行会清理本次自动新建的工作区；用户选择的已有目录会保留。
+Workflow 运行时默认使用来源目录（read-only），也可显式选择来源目录（workspace-write）或新建工作区。新建工作区复制本 Workflow 所需的所有不同 Skill，不复制原项目其他文件，使用 workspace-write 模式。审批策略始终为 never。删除执行会清理本次自动新建的工作区；用户选择的已有目录会保留。
 
 **Windows 兼容策略：** 为规避 TRAE CLI 文件系统沙箱在 Windows 下的兼容问题，Adapter 对所有执行显式使用 `--sandbox danger-full-access --ask-for-approval never`，包括原本为 `read-only` 的 Workflow。新建工作区与使用来源目录仅决定启动工作目录，不构成文件系统安全边界；Agent 可读写 Worker 用户有权限访问的其他文件。此模式不会提升操作系统权限，也不修改用户的 `traecli.toml`。仅应在可信的本地环境执行可信 Skill。Linux / macOS 等非 Windows 平台仍使用原本的沙箱模式。
 
@@ -173,7 +172,7 @@ python "<event-helper-path>" artifact --path "report.md"
 
 ## 冒烟测试
 
-从项目根目录启动 Worker / Web，直接执行 `kestra-smoke` 验证单次 CLI 调用；执行 `kestra-multistage-smoke` 验证可选子步骤上报。独立审批测试在 Workflows 中创建下列定义，工作目录填写项目根目录：
+从项目根目录启动 Worker / Web，分别创建仅包含 `kestra-smoke` 和 `kestra-multistage-smoke` 的单 Task Workflow，验证单次 CLI 调用和可选子步骤上报。独立审批测试在 Workflows 中创建下列定义，工作目录填写项目根目录：
 
 ~~~json
 [

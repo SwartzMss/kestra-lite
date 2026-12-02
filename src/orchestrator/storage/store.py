@@ -510,52 +510,6 @@ def _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode="read
     return execution_id
 
 
-def create_execution(skill_name, prompt, workspace, agent="trae", *, sandbox_mode="read-only", managed_workspace=False):
-    skill_name = str(skill_name).strip()
-    prompt = str(prompt).strip()
-    if not skill_name or not prompt:
-        raise ValueError("Skill 名称和任务描述不能为空。")
-    if agent != "trae":
-        raise ValueError(f"当前仅支持 trae Agent，收到：{agent}")
-    if sandbox_mode not in SANDBOX_MODES:
-        raise ValueError("不支持的工作区权限。")
-
-    task = {
-        "id": "run",
-        "name": "执行 Skill",
-        "type": "skill",
-        "skill": skill_name,
-        "agent": agent,
-        "prompt": prompt,
-        "depends_on": [],
-        "timeout_seconds": None,
-    }
-    with connection(write=True) as db:
-        workflow = db.execute(
-            "SELECT * FROM workflows WHERE skill_name = ? AND agent = ?",
-            (skill_name, agent),
-        ).fetchone()
-        if workflow is None:
-            definition = {
-                "type": "agent_skill",
-                "version": 1,
-                "tasks": [task],
-            }
-            workflow_id = db.execute(
-                """INSERT INTO workflows (name, skill_name, agent, definition_json)
-                   VALUES (?, ?, ?, ?)""",
-                (skill_name, skill_name, agent, json.dumps(definition, ensure_ascii=False)),
-            ).lastrowid
-            workflow = db.execute(
-                "SELECT * FROM workflows WHERE id = ?", (workflow_id,)
-            ).fetchone()
-        db.execute(
-            "UPDATE workflows SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (workflow["id"],),
-        )
-        return _insert_execution(db, workflow, workspace, prompt, [task], sandbox_mode, managed_workspace)
-
-
 def get_workflow(workflow_id):
     with connection() as db:
         return db.execute(
@@ -563,7 +517,11 @@ def get_workflow(workflow_id):
         ).fetchone()
 
 
-def create_workflow_execution(workflow_id, workspace):
+def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only", managed_workspace=False):
+    if sandbox_mode not in SANDBOX_MODES:
+        raise ValueError("不支持的工作区权限。")
+    if managed_workspace and sandbox_mode != "workspace-write":
+        raise ValueError("新建工作区必须使用 workspace-write 模式。")
     with connection(write=True) as db:
         workflow = db.execute(
             "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow'",
@@ -574,7 +532,7 @@ def create_workflow_execution(workflow_id, workspace):
         definition = json.loads(workflow["definition_json"])
         tasks = validate_workflow_tasks(definition.get("tasks"))
         prompt = f"执行 Workflow：{workflow['name']}"
-        return _insert_execution(db, workflow, workspace, prompt, tasks)
+        return _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode, managed_workspace)
 
 
 def claim():
@@ -1701,6 +1659,7 @@ def list_workflows():
             """SELECT w.*, COUNT(e.id) AS execution_count,
                MAX(e.created_at) AS last_execution_at
                FROM workflows w LEFT JOIN executions e ON e.workflow_id = w.id
+               WHERE w.agent = 'workflow'
                GROUP BY w.id ORDER BY last_execution_at DESC, w.name"""
         ).fetchall()
     result = []

@@ -59,29 +59,29 @@
     <div class="section-heading"><h2>Workflow 列表</h2><span class="muted">{{ workflows|length }} 个</span></div>
     <div class="table-scroll" role="region" aria-label="Workflow 列表" tabindex="0">
       <table>
-        <thead><tr><th scope="col">Workflow</th><th scope="col">类型</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">Workflow</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行</th><th scope="col">操作</th></tr></thead>
         <tbody>
         {% for item in workflows %}
         <tr>
           <th scope="row">{{ item.name }}</th>
-          <td>{% if item.agent == 'workflow' %}<span class="tag">DAG Workflow</span>{% else %}<span class="tag">Skill Shortcut</span>{% endif %}</td>
           <td>{{ item.task_count }}</td>
           <td>{{ item.execution_count }}</td>
           <td>{{ item.last_execution_at|beijing_time }}</td>
           <td>
-            {% if item.agent == 'workflow' %}
-            <form action="/workflows/{{ item.id }}/executions" method="post" class="workflow-run-form">
+            <form action="/workflows/{{ item.id }}/executions" method="post" accept-charset="UTF-8" class="workflow-run-form">
               <input type="hidden" name="token" value="{{ csrf }}">
               <input name="workspace" aria-label="工作目录" value="{{ workspace_default }}" maxlength="2000" required>
-              <button type="submit">运行</button>
+              <select name="workspace_mode" aria-label="工作区模式">
+                <option value="read-only">来源目录（只读）</option>
+                <option value="workspace-write">来源目录（可写）</option>
+                <option value="new">新建工作区</option>
+              </select>
+              <button type="submit">{{ icon('play') }} 运行</button>
             </form>
-            {% else %}
-            <a href="/?q={{ item.skill_name|urlencode }}">查看执行</a>
-            {% endif %}
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="6" class="empty">暂无 Workflow。创建一个由多个 Skill Task 组成的 Workflow，或先从 Executions 运行一个 Skill。</td></tr>
+        <tr><td colspan="5" class="empty">暂无 Workflow。</td></tr>
         {% endfor %}
         </tbody>
       </table>

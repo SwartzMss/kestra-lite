@@ -48,6 +48,8 @@ def run_test():
                 page = browser.new_page(viewport={"width": 1440, "height": 900})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(url + "/")
+                expect(page.get_by_role("link", name="运行 Skill")).to_have_count(0)
                 page.goto(url + "/workflows")
                 page.locator("#workflow-builder > summary").click()
                 expect(page.locator("#builder-validation")).to_be_hidden()
@@ -172,6 +174,7 @@ def run_test():
                     assert saved_tasks[0]["prompt"] == "收集"
                     assert saved_tasks[1]["prompt"] == "写作"
                 row.get_by_role("textbox", name="工作目录").fill(str(workspace))
+                row.get_by_role("combobox", name="工作区模式").select_option("workspace-write")
                 row.get_by_role("button", name="运行").click()
                 expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
                 assert not errors, errors
