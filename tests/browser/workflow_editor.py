@@ -56,6 +56,36 @@ def run_test():
                 page.locator("#task-1-name").fill("收集资料")
                 page.locator("#task-1-skill").select_option("collect-docs")
                 page.locator("#task-1-prompt").fill("收集")
+                # Layout regression: full-width builder, aligned single-line inputs,
+                # desktop side-by-side topology and narrow-screen stacking.
+                for width in (1440, 1086, 390):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    boxes = page.evaluate("""() => {
+                        const rect = id => document.querySelector(id).getBoundingClientRect();
+                        const builder = rect("#workflow-builder"), list = rect(".execution-list");
+                        const editor = rect(".builder-editor"), topology = rect(".builder-topology");
+                        const name = rect("#workflow-name"), directory = rect("#builder-workspace");
+                        const graph = document.querySelector("#builder-graph");
+                        return {builder: builder.width, list: list.width,
+                                editorRight: editor.right, editorTop: editor.top, editorBottom: editor.bottom,
+                                topologyLeft: topology.left, topologyTop: topology.top,
+                                nameHeight: name.height, directoryHeight: directory.height,
+                                nameTop: name.top, directoryTop: directory.top,
+                                graphWidth: graph.clientWidth, graphScroll: graph.scrollWidth,
+                                documentWidth: document.documentElement.scrollWidth};
+                    }""")
+                    assert abs(boxes["builder"] - boxes["list"]) <= 2, (width, boxes)
+                    assert abs(boxes["nameHeight"] - boxes["directoryHeight"]) <= 2, (width, boxes)
+                    assert boxes["nameHeight"] < 48, (width, boxes)
+                    assert boxes["documentWidth"] <= width + 1, (width, boxes)
+                    if width >= 1086:
+                        assert boxes["topologyLeft"] >= boxes["editorRight"], (width, boxes)
+                        assert abs(boxes["nameTop"] - boxes["directoryTop"]) <= 2, (width, boxes)
+                        assert boxes["graphScroll"] <= boxes["graphWidth"] + 1, (width, boxes)
+                    else:
+                        # Topology sits below the form instead of squeezing both columns.
+                        assert boxes["topologyTop"] >= boxes["editorBottom"] - 1, (width, boxes)
+                page.set_viewport_size({"width": 1440, "height": 900})
                 page.locator("#builder-add-approval").click()
                 page.locator("#task-2-name").fill("审核")
                 page.locator("#builder-add-skill").click()
