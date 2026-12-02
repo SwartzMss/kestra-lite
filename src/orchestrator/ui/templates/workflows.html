@@ -11,6 +11,8 @@
     <form action="/workflows" method="post" id="workflow-form">
       <input type="hidden" name="token" value="{{ csrf }}">
       <input type="hidden" name="tasks_json" id="workflow-tasks" value="[]">
+      <fieldset id="builder-controls" class="builder-controls">
+      <legend class="builder-sr-only">Workflow 配置</legend>
       <div class="builder-fields">
         <div class="field">
           <label for="workflow-name">Workflow 名称</label>
@@ -34,7 +36,7 @@
             <button type="button" id="builder-add-skill">＋ Skill Task</button>
             <button type="button" id="builder-add-approval">＋ 人工确认</button>
           </div>
-          <small class="muted">新增节点默认依赖上一节点；上下移动只调整定义顺序，不改变依赖。被引用的节点须先解除依赖才能删除。</small>
+          <small class="muted">新增节点默认依赖上一节点；上下移动不改变依赖，但会影响同时就绪节点的执行先后。被引用的节点须先解除依赖才能删除。</small>
         </section>
         <section class="builder-topology" aria-labelledby="builder-topology-title">
           <div class="section-heading"><h2 id="builder-topology-title">Topology</h2><span class="muted">只读预览</span></div>
@@ -49,6 +51,7 @@
       </details>
       <p id="builder-error" class="error-text" role="alert" hidden></p>
       <div class="builder-actions"><button class="primary" id="builder-save" type="submit" disabled>创建 Workflow</button></div>
+      </fieldset>
       <noscript><p class="error-text">工作流定义编辑器需要启用 JavaScript。</p></noscript>
     </form>
   </details>

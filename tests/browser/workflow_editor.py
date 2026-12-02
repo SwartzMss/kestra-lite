@@ -73,23 +73,39 @@ def run_test():
                 assert [task["id"] for task in definition] == ["task-1", "task-3", "task-2"]
                 assert definition[1]["depends_on"] == ["task-2"]
                 # Adding a back edge must prevent submission and topology generation.
-                page.locator(".builder-card").filter(has=page.locator("#task-1-name")).get_by_label("写作", exact=True).check()
+                page.locator(".builder-card").filter(has=page.locator("#task-1-name")).get_by_label("写作 (task-3)", exact=True).check()
                 expect(page.locator("#builder-validation")).to_contain_text("循环")
                 expect(page.locator("#builder-save")).to_be_disabled()
-                page.locator(".builder-card").filter(has=page.locator("#task-1-name")).get_by_label("写作", exact=True).uncheck()
+                page.locator(".builder-card").filter(has=page.locator("#task-1-name")).get_by_label("写作 (task-3)", exact=True).uncheck()
                 expect(page.locator("#builder-save")).to_be_enabled()
+                page.locator("#task-3-name").fill("  ")
+                assert json.loads(page.locator("#workflow-tasks").input_value())[1]["name"] == "write-docs"
+                page.locator("#task-3-name").fill("收集资料")
+                expect(page.locator(".builder-card").filter(has=page.locator("#task-2-name")).locator("#task-2-dependency option[value=task-3]")).to_have_text("收集资料 (task-3)")
+                page.locator("#task-3-name").fill("写作")
                 page.get_by_text("查看生成的 JSON Definition", exact=True).click()
                 assert json.loads(page.locator("#builder-json-preview").input_value()) == json.loads(page.locator("#workflow-tasks").input_value())
-                # A failed server response must keep the form intact.
+                # A failed server response must keep the form intact and lock editing while in flight.
+                pending = []
                 def reject(route):
                     if route.request.method == "POST":
-                        route.fulfill(status=422, content_type="application/json",
-                                      body=json.dumps({"detail": "validation smoke test"}))
+                        pending.append(route)
                     else:
                         route.continue_()
                 page.route("**/workflows", reject)
                 page.locator("#builder-save").click()
+                expect(page.locator("#task-3-prompt")).to_be_disabled()
+                expect(page.locator("#builder-add-skill")).to_be_disabled()
+                # Wait for the intercepted POST before completing it.
+                for _ in range(50):
+                    if pending:
+                        break
+                    page.wait_for_timeout(100)
+                assert pending, "POST was not intercepted"
+                pending[0].fulfill(status=422, content_type="application/json",
+                                   body=json.dumps({"detail": "validation smoke test"}))
                 expect(page.locator("#builder-error")).to_contain_text("validation smoke test")
+                expect(page.locator("#task-3-prompt")).to_be_enabled()
                 expect(page.locator("#task-3-prompt")).to_have_value("写作")
                 page.unroute("**/workflows", reject)
                 page.locator("#builder-save").click()

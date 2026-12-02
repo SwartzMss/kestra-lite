@@ -384,3 +384,7 @@ summary { cursor: pointer; }
 @media (max-width: 75rem) { .builder-grid, .builder-fields { grid-template-columns: minmax(0, 1fr); } }
 
 .builder-valid { color: var(--success); }
+
+.builder-controls { border: 0; padding: 0; min-inline-size: 0; display: grid; gap: .8rem; }
+.builder-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.builder-controls:disabled { opacity: .8; }

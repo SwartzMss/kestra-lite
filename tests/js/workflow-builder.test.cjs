@@ -1,6 +1,6 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
-const {newTask,moveTask,dependents,topology,validate,serialize}=require("../../src/orchestrator/ui/static/workflow-builder.js");
+const {newTask,moveTask,dependents,topology,validate,serialize,graphLayout,dependencyLabel}=require("../../src/orchestrator/ui/static/workflow-builder.js");
 function example(){
   const tasks=[];
   const a=newTask(tasks,"skill","task-1"); Object.assign(a,{skill:"collect",prompt:"collect"});tasks.push(a);
@@ -13,7 +13,10 @@ test("new tasks link by stable id and approval has no agent fields",()=>{
   assert.deepEqual(tasks.map(t=>t.depends_on),[[],["task-1"],["task-2"]]);
   assert.equal(tasks[1].skill,undefined);
   assert.equal(validate(tasks,"test",["collect","write"],true),"");
-  assert.deepEqual(JSON.parse(serialize(tasks)),tasks);
+  const saved=JSON.parse(serialize(tasks));
+  assert.equal(saved[0].name,"collect");
+  assert.equal(saved[0].agent,"trae");
+  assert.deepEqual(saved,JSON.parse(serialize(tasks,true)));
 });
 test("move preserves ids and edges; referenced nodes cannot be removed",()=>{
   const tasks=example(), edges=new Map(tasks.map(t=>[t.id,t.depends_on]));
@@ -38,4 +41,24 @@ test("validation guards unavailable skills, bad approval, timeout and payload li
   tasks[1].depends_on=[];assert.match(validate(tasks,"test",skills,true),/前置/);
   tasks[1].depends_on=["task-1"];tasks[0].timeout_seconds=0;assert.match(validate(tasks,"test",skills,true),/超时/);
   tasks[0].timeout_seconds=null;tasks[0].prompt="x".repeat(16000);tasks[2].prompt="y".repeat(16000);assert.match(validate(tasks,"test",skills,true),/30000/);
+});
+
+test("blank names use Skill name; duplicate names have stable dependency labels",()=>{
+  const tasks=example();
+  tasks[0].name="  ";
+  tasks[2].name="collect";
+  assert.equal(validate(tasks,"test",["collect","write"],true),"");
+  assert.equal(JSON.parse(serialize(tasks))[0].name,"collect");
+  assert.notEqual(dependencyLabel(tasks[0]),dependencyLabel(tasks[2]));
+  assert.equal(dependencyLabel(tasks[0]),"collect (task-1)");
+});
+test("graph edges have distinct paths and long edges have distinct side lanes",()=>{
+  const tasks=example();
+  const d=newTask(tasks,"skill","task-4"); d.depends_on=["task-3","task-1","task-2"];tasks.push(d);
+  const graph=graphLayout(tasks);
+  assert.equal(graph.edges.length,5);
+  assert.equal(new Set(graph.edges.map(e=>e.path)).size,5);
+  const long=graph.edges.filter(e=>e.long);
+  assert.equal(long.length,2);
+  assert.notEqual(long[0].path.match(/ H([\d.]+)/)[1],long[1].path.match(/ H([\d.]+)/)[1]);
 });

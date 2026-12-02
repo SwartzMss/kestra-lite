@@ -57,11 +57,66 @@
     if (serialize(tasks).length > MAX_JSON) return "Task Definition 超过 30000 字符，请缩短输入。";
     return "";
   }
-  function serialize(tasks) {
-    return JSON.stringify(tasks);
+  function taskName(task) {
+    return task.name.trim() || task.skill || task.id;
+  }
+  function dependencyLabel(task) {
+    return taskName(task) + " (" + task.id + ")";
+  }
+  function serialize(tasks, pretty = false) {
+    return JSON.stringify(tasks.map(task => {
+      const common = {id: task.id, type: task.type, name: taskName(task), depends_on: [...task.depends_on]};
+      return task.type === "approval" ? {...common, message: task.message} :
+        {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds};
+    }), null, pretty ? 2 : 0);
+  }
+
+  function graphLayout(tasks) {
+    const model = topology(tasks);
+    if (model.error || !tasks.length) return model;
+    const W = 176, H = 76, DX = 26, DY = 58, PAD = 18;
+    const layerById = new Map();
+    model.layers.forEach((layer, row) => layer.forEach(task => layerById.set(task.id, row)));
+    const edges = tasks.flatMap(task => task.depends_on.map(id => ({
+      from: id, to: task.id, long: layerById.get(task.id) - layerById.get(id) > 1,
+    })));
+    const sideWidth = edges.filter(edge => edge.long).length * 8;
+    const innerWidth = Math.max(250, ...model.layers.map(layer => layer.length * (W+DX) - DX + PAD*2));
+    const width = innerWidth + sideWidth;
+    const height = model.layers.length * (H+DY) - DY + PAD*2;
+    const positions = new Map();
+    model.layers.forEach((layer, row) => layer.forEach((task, col) =>
+      positions.set(task.id, {x:sideWidth+(innerWidth-(layer.length*(W+DX)-DX))/2+col*(W+DX), y:PAD+row*(H+DY)})));
+    const outgoing = new Map(), incoming = new Map();
+    for (const edge of edges) {
+      if (!outgoing.has(edge.from)) outgoing.set(edge.from, []);
+      if (!incoming.has(edge.to)) incoming.set(edge.to, []);
+      outgoing.get(edge.from).push(edge);
+      incoming.get(edge.to).push(edge);
+    }
+    for (const group of outgoing.values()) group.sort((a,b) => positions.get(a.to).x-positions.get(b.to).x);
+    for (const group of incoming.values()) group.sort((a,b) => positions.get(a.from).x-positions.get(b.from).x);
+    let lane = 0;
+    const port = (group, edge) => 12 + (W-24)*(group.indexOf(edge)+1)/(group.length+1);
+    for (const edge of edges) {
+      const from=positions.get(edge.from), to=positions.get(edge.to);
+      const out=outgoing.get(edge.from), inc=incoming.get(edge.to);
+      const x1=from.x+port(out,edge), x2=to.x+port(inc,edge);
+      const y1=from.y+H, y2=to.y;
+      if (edge.long) {
+        const x=8+8*(lane++);
+        const exitY=y1+8+20*(out.indexOf(edge)+1)/(out.length+1);
+        const entryY=y2-8-20*(inc.indexOf(edge)+1)/(inc.length+1);
+        edge.path="M"+x1+" "+y1+" V"+exitY+" H"+x+" V"+entryY+" H"+x2+" V"+y2;
+      } else {
+        const mid=(y1+y2)/2;
+        edge.path="M"+x1+" "+y1+" C"+x1+" "+mid+" "+x2+" "+mid+" "+x2+" "+y2;
+      }
+    }
+    return {layers:model.layers, width, height, positions, edges, nodeWidth:W, nodeHeight:H};
   }
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = {newTask, moveTask, dependents, topology, validate, serialize};
+    module.exports = {newTask, moveTask, dependents, topology, validate, serialize, graphLayout, dependencyLabel};
   }
   if (typeof document === "undefined") return;
   const get = id => document.getElementById(id);
@@ -69,7 +124,7 @@
   if (!form) return;
   const cards = get("builder-cards"), graph = get("builder-graph"), name = get("workflow-name");
   const directory = get("builder-workspace"), scanStatus = get("builder-scan-status");
-  const save = get("builder-save"), errorNode = get("builder-error");
+  const save = get("builder-save"), errorNode = get("builder-error"), controls = get("builder-controls");
   const tasks = [];
   let serial = 0, skills = [], scanned = false, request, saving = false;
   const element = (tag, text, cls) => {
@@ -101,12 +156,12 @@
     updateViews();
     // Keep input focus/caret; update labels without rebuilding the form.
     const title = get("title-" + task.id);
-    if (title) title.textContent = (tasks.indexOf(task)+1) + ". " + (task.name.trim() || task.skill || (task.type === "approval" ? "人工确认" : "Skill Task"));
+    if (title) title.textContent = (tasks.indexOf(task)+1) + ". " + (taskName(task));
     for (const node of cards.querySelectorAll("[data-dependency-label]")) {
-      if (node.dataset.dependencyLabel === task.id) node.textContent = task.name.trim() || task.skill || task.id;
+      if (node.dataset.dependencyLabel === task.id) node.textContent = dependencyLabel(task);
     }
     for (const option of cards.querySelectorAll("option[data-dependency-option]")) {
-      if (option.dataset.dependencyOption === task.id) option.textContent = task.name.trim() || task.skill || task.id;
+      if (option.dataset.dependencyOption === task.id) option.textContent = dependencyLabel(task);
     }
   }
   function input(task, prop, type, max) {
@@ -125,7 +180,7 @@
       const card = element("article", undefined, "builder-card");
       card.dataset.type = task.type;
       const header = element("div", undefined, "builder-card-header");
-      const title = element("strong", (index+1) + ". " + (task.name.trim() || task.skill || (task.type === "approval" ? "人工确认" : "Skill Task")));
+      const title = element("strong", (index+1) + ". " + (taskName(task)));
       title.id = "title-" + task.id;
       header.append(title, element("span", task.type === "approval" ? "Approval" : "Skill", "tag"));
       header.append(button("↑", "上移 " + task.id, () => {moveTask(tasks, index, -1); refresh();}, index === 0),
@@ -156,7 +211,7 @@
         const select = element("select");
         select.append(new Option("选择前置 Skill Task", ""));
         candidates.forEach(other => {
-          const option = new Option(other.name.trim() || other.skill || other.id, other.id);
+          const option = new Option(dependencyLabel(other), other.id);
           option.dataset.dependencyOption = other.id;
           select.append(option);
         });
@@ -172,7 +227,7 @@
           checkbox.type = "checkbox";
           checkbox.checked = task.depends_on.includes(other.id);
           const label = element("label");
-          const text = element("span", other.name.trim() || other.skill || other.id);
+          const text = element("span", dependencyLabel(other));
           text.dataset.dependencyLabel = other.id;
           checkbox.addEventListener("change", () => {
             task.depends_on = checkbox.checked ? [...task.depends_on, other.id] : task.depends_on.filter(id => id !== other.id);
@@ -203,40 +258,27 @@
   }
   function renderTopology() {
     graph.replaceChildren();
-    const model = topology(tasks);
+    const model = graphLayout(tasks);
     if (model.error || !tasks.length) {
       graph.append(element("p", model.error || "添加 Task 后显示依赖拓扑。", model.error ? "error-text" : "muted"));
       return;
     }
-    const W = 176, H = 62, DX = 26, DY = 58, PAD = 18;
-    const width = Math.max(250, ...model.layers.map(layer => layer.length * (W+DX) - DX + PAD*2));
-    const height = model.layers.length * (H+DY) - DY + PAD*2;
+    const {width,height,positions,edges,nodeWidth:W,nodeHeight:H}=model;
     const svg = svgNode("svg", {width, height, viewBox: "0 0 "+width+" "+height, role:"img", "aria-label":"Task 依赖拓扑"});
     const defs = svgNode("defs", {});
     const marker = svgNode("marker", {id:"builder-arrow",markerWidth:8,markerHeight:8,refX:7,refY:4,orient:"auto"});
     marker.append(svgNode("path",{d:"M0 0 L8 4 L0 8 Z",class:"graph-arrow"})); defs.append(marker); svg.append(defs);
-    const pos = new Map();
-    model.layers.forEach((layer, row) => layer.forEach((task, col) => pos.set(task.id, {x:(width-(layer.length*(W+DX)-DX))/2+col*(W+DX),y:PAD+row*(H+DY)})));
-    // Route non-adjacent edges through a side lane to avoid drawing through nodes.
-    tasks.forEach(task => task.depends_on.forEach(id => {
-      const from=pos.get(id), to=pos.get(task.id), x1=from.x+W/2, x2=to.x+W/2, y1=from.y+H, y2=to.y;
-      let path;
-      if (y2-y1 === DY) path="M"+x1+" "+y1+" V"+(y1+DY/2)+" H"+x2+" V"+y2;
-      else {
-        const lane=8;
-        path="M"+x1+" "+y1+" V"+(y1+DY/4)+" H"+lane+" V"+(y2-DY/4)+" H"+x2+" V"+y2;
-      }
-      svg.append(svgNode("path",{d:path,class:"graph-edge","marker-end":"url(#builder-arrow)"}));
-    }));
+    edges.forEach(edge => svg.append(svgNode("path",{d:edge.path,class:"graph-edge","marker-end":"url(#builder-arrow)"})));
     function short(text, length) {const chars=Array.from(text);return chars.length>length?chars.slice(0,length-1).join("")+"…":text;}
     tasks.forEach(task => {
-      const {x,y}=pos.get(task.id);
+      const {x,y}=positions.get(task.id);
       const g=svgNode("g", {});
-      const title=task.name.trim() || task.skill || task.id;
+      const title=taskName(task);
       g.append(svgNode("title",{},title+" ("+task.id+")"));
       g.append(svgNode("rect",{x,y,width:W,height:H,rx:6,class:"graph-node "+task.type}));
       g.append(svgNode("text",{x:x+W/2,y:y+25,"text-anchor":"middle",class:"graph-name"},short(title,12)));
       g.append(svgNode("text",{x:x+W/2,y:y+45,"text-anchor":"middle",class:"graph-kind "+task.type},short(task.type==="approval"?"Approval":task.skill||"Skill Task",22)));
+      g.append(svgNode("text",{x:x+W/2,y:y+62,"text-anchor":"middle",class:"graph-kind"},task.id));
       svg.append(g);
     });
     graph.append(svg);
@@ -244,12 +286,12 @@
   function updateViews() {
     const json = serialize(tasks);
     get("workflow-tasks").value = json;
-    get("builder-json-preview").value = JSON.stringify(tasks, null, 2);
+    get("builder-json-preview").value = serialize(tasks, true);
     get("builder-count").textContent = tasks.length + " / " + MAX_TASKS;
     const issue = validate(tasks, name.value, skills, scanned);
     const status = get("builder-validation");
-    status.textContent = issue || "定义有效，可以创建 Workflow。";
-    status.className = issue ? "muted" : "builder-valid";
+    status.textContent = saving ? "正在保存 Workflow…" : (issue || "定义有效，可以创建 Workflow。");
+    status.className = issue || saving ? "muted" : "builder-valid";
     save.disabled = Boolean(issue) || saving;
     get("builder-add-skill").disabled = tasks.length >= MAX_TASKS;
     get("builder-add-approval").disabled = tasks.length >= MAX_TASKS || !tasks.some(t=>t.type==="skill");
@@ -262,6 +304,7 @@
     refresh();
   }
   async function scan() {
+    if (saving) return;
     request?.abort();
     const current = new AbortController();
     request = current;
@@ -274,6 +317,7 @@
       if (current.signal.aborted) return;
       if (!response.ok) throw new Error(typeof data.detail==="string"?data.detail:"Skill 扫描失败。");
       if (directory.value.trim() !== workspace) return;
+      if (!Array.isArray(data.skills) || !data.skills.every(skill => typeof skill === "string")) throw new Error("Skill 扫描返回格式无效。");
       skills=data.skills; scanned=true;
       scanStatus.textContent=skills.length?"已发现 "+skills.length+" 个 Skill。":"未发现 Skill，请检查目录。";
     } catch (err) {
@@ -300,6 +344,8 @@
     if(saving || validate(tasks,name.value,skills,scanned)) return;
     saving=true; errorNode.hidden=true; updateViews();
     const payload=new FormData(form);
+    controls.disabled=true;
+    form.setAttribute("aria-busy","true");
     try {
       const response=await fetch(form.action,{method:"POST",body:payload});
       if (!response.ok) {
@@ -311,7 +357,7 @@
     } catch(err) {
       errorNode.textContent=err instanceof TypeError?"请求失败，请先检查 Workflow 列表，再决定是否重试。":err.message;
       errorNode.hidden=false;
-      saving=false;updateViews();
+      saving=false;controls.disabled=false;form.removeAttribute("aria-busy");updateViews();
     }
   });
   refresh();
