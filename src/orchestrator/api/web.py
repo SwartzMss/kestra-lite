@@ -215,7 +215,11 @@ def create_workflow_execution(
     try:
         definition = json.loads(workflow["definition_json"])
         for task in definition.get("tasks", []):
-            resolve_skill(working_dir, task["skill"])
+            if task.get("type") != "approval":
+                if task.get("type") == "skill":
+                    resolve_skill(working_dir, task["skill"], parse_phases=False)
+                else:
+                    resolve_skill(working_dir, task["skill"])
         execution_id = store.create_workflow_execution(workflow_id, working_dir)
     except store.Conflict as error:
         raise HTTPException(404, str(error)) from error

@@ -340,7 +340,7 @@ def validate_workflow_tasks(tasks):
     for index, raw in enumerate(tasks):
         if not isinstance(raw, dict):
             raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
-        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds"}
+        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "type", "message"}
         if unknown_fields:
             raise ValueError(
                 f"Task #{index + 1} 包含不支持的字段：{', '.join(sorted(unknown_fields))}"
@@ -355,7 +355,25 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task id 重复：{task_id}")
         ids.add(task_id)
 
+        kind = raw.get("type")
+        if kind is not None and kind not in ("skill", "approval"):
+            raise ValueError(f"Task '{task_id}' 的 type 必须是 skill 或 approval。")
         raw_name = raw.get("name") or task_id
+        if kind == "approval":
+            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds"}:
+                raise ValueError(f"Approval '{task_id}' 不接受 Agent 执行字段。")
+            dependencies = raw.get("depends_on")
+            message = raw.get("message", "请确认上游任务结果，是否继续？")
+            if (not isinstance(raw_name, str) or not raw_name.strip() or len(raw_name.strip()) > 120
+                or not isinstance(message, str) or len(message) > 1000
+                or not isinstance(dependencies, list) or len(dependencies) != 1
+                or not isinstance(dependencies[0], str) or dependencies[0] == task_id):
+                raise ValueError(f"Approval '{task_id}' 必须依赖一个 Skill Task，名称和确认消息须有效。")
+            normalized.append({"id": task_id, "name": raw_name.strip(), "type": "approval",
+                               "depends_on": dependencies, "message": message})
+            continue
+        if "message" in raw:
+            raise ValueError(f"Task '{task_id}' 的 message 仅用于 approval。")
         raw_skill = raw.get("skill")
         raw_agent = raw.get("agent", "trae")
         raw_prompt = raw.get("prompt")
@@ -397,6 +415,7 @@ def validate_workflow_tasks(tasks):
             "prompt": prompt,
             "depends_on": depends_on,
             "timeout_seconds": timeout_seconds,
+            **({"type": "skill"} if kind == "skill" else {}),
         })
 
     by_id = {task["id"]: task for task in normalized}
@@ -406,6 +425,10 @@ def validate_workflow_tasks(tasks):
             raise ValueError(
                 f"Task '{task['id']}' 依赖不存在的 Task：{', '.join(missing)}"
             )
+
+    for task in normalized:
+        if task.get("type") == "approval" and by_id[task["depends_on"][0]].get("type") != "skill":
+            raise ValueError("Approval 必须直接依赖显式 type=skill 的 Task。")
 
     completed = set()
     pending = set(by_id)
@@ -705,6 +728,7 @@ def claim_next_task(execution_id):
         definition["resume_context"] = resume_state.get("resume_context", "")
         definition["resume_from_phase"] = resume_state.get("resume_from_phase", "")
         definition["resume_action"] = resume_state.get("resume_action", "")
+        definition["revision_feedback"] = resume_state.get("revision_feedback", "")
         result["definition"] = definition
         return result
 
@@ -821,6 +845,107 @@ def await_confirmation(execution_id, task_run_id):
         return True
 
 
+def pause_approval(execution_id, task_run_id):
+    """Persist an independent approval gate atomically; no Agent is involved."""
+    with connection(write=True) as db:
+        execution = db.execute("SELECT status FROM executions WHERE id = ?", (execution_id,)).fetchone()
+        task = db.execute("SELECT * FROM task_runs WHERE id = ? AND execution_id = ?",
+                          (task_run_id, execution_id)).fetchone()
+        if not execution or execution["status"] != "running" or not task or task["status"] != "running":
+            raise Conflict("Approval is no longer running.")
+        definition = json.loads(task["input_json"])
+        if definition.get("type") != "approval":
+            raise Conflict("Task is not an approval.")
+        root = db.execute("SELECT * FROM task_runs WHERE id = ? AND status = 'running'",
+                          (task["parent_id"],)).fetchone()
+        upstream = db.execute(
+            """SELECT * FROM task_runs WHERE parent_id = ? AND external_id = ? AND status = 'succeeded'""",
+            (task["parent_id"], "workflow:" + definition["depends_on"][0]),
+        ).fetchone()
+        if not root or not upstream:
+            raise Conflict("Approval dependency is not ready.")
+        output = json.loads(upstream["output_json"] or "{}")
+        pending = {
+            "kind": "approval", "task_run_id": task_run_id,
+            "phase_id": definition["id"], "phase_name": task["name"],
+            "message": definition["message"], "output": output,
+            "upstream_task_run_id": upstream["id"],
+        }
+        db.execute("UPDATE task_runs SET status = 'waiting' WHERE id IN (?, ?)", (task_run_id, root["id"]))
+        db.execute("""UPDATE executions SET status = 'awaiting_input', pending_input_json = ?,
+                   event_token_hash = '' WHERE id = ? AND status = 'running'""",
+                   (json.dumps(pending, ensure_ascii=False), execution_id))
+        _event(db, execution_id, "execution.awaiting_input", pending, task_run_id)
+
+
+def _resume_approval(db, execution_id, pending, decision, response):
+    task = db.execute("SELECT * FROM task_runs WHERE id = ? AND execution_id = ? AND status = 'waiting'",
+                      (pending["task_run_id"], execution_id)).fetchone()
+    if not task or json.loads(task["input_json"]).get("type") != "approval":
+        raise Conflict("The paused approval no longer exists.")
+    root = db.execute("SELECT * FROM task_runs WHERE id = ? AND status = 'waiting'",
+                      (task["parent_id"],)).fetchone()
+    upstream = db.execute("SELECT * FROM task_runs WHERE id = ? AND parent_id = ? AND status = 'succeeded'",
+                          (pending["upstream_task_run_id"], task["parent_id"])).fetchone()
+    if not root or not upstream:
+        raise Conflict("The paused approval dependency no longer exists.")
+    human_text = response or "已确认，无补充意见。"
+    if decision == "approve":
+        text = json.loads(upstream["output_json"]).get("text", "")
+        result = {"text": text + "\n\n人工确认意见：" + human_text,
+                  "decision": "approve", "response": human_text}
+        db.execute("""UPDATE task_runs SET status = 'succeeded', output_json = ?,
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
+                   (json.dumps(result, ensure_ascii=False), task["id"]))
+        db.execute("UPDATE task_runs SET status = 'queued' WHERE id = ?", (root["id"],))
+        next_attempt = root["attempt"]
+    else:
+        # A revision creates a new attempt so prior results and artifacts remain immutable.
+        rows = db.execute("""SELECT * FROM task_runs WHERE parent_id = ?
+                           AND task_type = 'workflow_task' ORDER BY id""", (root["id"],)).fetchall()
+        by_id = {row["external_id"].removeprefix("workflow:"): row for row in rows}
+        target = upstream["external_id"].removeprefix("workflow:")
+        rerun = {target}
+        rerun.update(key for key, row in by_id.items() if row["status"] != "succeeded")
+        while True:
+            expanded = rerun | {key for key, row in by_id.items()
+                               if set(json.loads(row["input_json"])["depends_on"]) & rerun}
+            if expanded == rerun:
+                break
+            rerun = expanded
+        next_attempt = root["attempt"] + 1
+        new_root = db.execute("""INSERT INTO task_runs
+            (execution_id, external_id, name, task_type, attempt, status)
+            VALUES (?, '__workflow__', 'Workflow', 'workflow', ?, 'queued')""",
+            (execution_id, next_attempt)).lastrowid
+        for key, row in by_id.items():
+            definition = json.loads(row["input_json"])
+            reusable = key not in rerun
+            status = "succeeded" if reusable else ("queued" if all(dep not in rerun for dep in definition["depends_on"]) else "blocked")
+            output = row["output_json"] if reusable else "{}"
+            if key == target:
+                old_text = json.loads(upstream["output_json"]).get("text", "")
+                output = json.dumps({"revision_feedback": "上一版输出：\n" + old_text +
+                                     "\n\n人工修改意见：\n" + human_text}, ensure_ascii=False)
+            db.execute("""INSERT INTO task_runs
+                (execution_id, external_id, name, parent_id, task_type, attempt, status,
+                 input_json, output_json, started_at, ended_at, reused_from_task_run_id)
+                VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?)""",
+                (execution_id, row["external_id"], row["name"], new_root, next_attempt,
+                 status, row["input_json"], output, row["started_at"] if reusable else None,
+                 row["ended_at"] if reusable else None, row["id"] if reusable else None))
+        db.execute("""UPDATE task_runs SET status = 'cancelled', error = 'Returned for revision.',
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                   WHERE id = ? OR (parent_id = ? AND status IN ('waiting', 'queued', 'blocked'))""",
+                   (root["id"], root["id"]))
+    db.execute("""UPDATE executions SET status = 'queued', pending_input_json = '',
+               error = '', event_token_hash = '' WHERE id = ? AND status = 'awaiting_input'""",
+               (execution_id,))
+    _event(db, execution_id, "approval.resolved", {"decision": decision, "response": human_text,
+           "task_run_id": task["id"], "attempt": next_attempt}, task["id"])
+    return True
+
+
 def resume_execution(execution_id, decision, response=""):
     """Resume a paused Skill after a human approves or requests a revision."""
     if decision not in {"approve", "revise"}:
@@ -841,6 +966,8 @@ def resume_execution(execution_id, decision, response=""):
         if not execution["pending_input_json"]:
             raise Conflict("The pending confirmation request is missing.")
         pending = json.loads(execution["pending_input_json"])
+        if pending.get("kind") == "approval":
+            return _resume_approval(db, execution_id, pending, decision, response)
         task_run_id = pending.get("task_run_id")
         task = db.execute(
             """SELECT * FROM task_runs WHERE id = ? AND execution_id = ?

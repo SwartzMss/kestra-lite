@@ -192,7 +192,7 @@ def _candidate_skill_files(workspace, skill_name, home):
             yield candidate
 
 
-def resolve_skill(workspace, skill_name, home=None):
+def resolve_skill(workspace, skill_name, home=None, *, parse_phases=True):
     """Resolve a Skill from project or user-level TRAE / Agent Skills directories."""
     if not isinstance(skill_name, str) or not SKILL_NAME_RE.fullmatch(skill_name):
         raise ValueError("Skill name has an invalid format.")
@@ -210,7 +210,7 @@ def resolve_skill(workspace, skill_name, home=None):
             markdown = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
             raise ValueError(f"Cannot read Skill file '{path}': {error}") from error
-        phases = parse_skill_phases(markdown)
+        phases = parse_skill_phases(markdown) if parse_phases else []
         frontmatter = ""
         if markdown.startswith("---") and markdown.count("---") >= 2:
             frontmatter = markdown.split("---", 2)[1]

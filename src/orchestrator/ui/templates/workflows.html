@@ -3,7 +3,7 @@
 {% block content %}
 <div class="content">
   <section class="page-heading">
-    <div><h1>Workflows</h1><p class="muted">定义由多个 Skill Task 组成的执行流程，并声明 Task 之间的依赖关系</p></div>
+    <div><h1>Workflows</h1><p class="muted">定义 Skill Task 和独立人工确认节点，并声明依赖关系</p></div>
   </section>
 
   <details class="surface launch-form workflow-builder">
@@ -19,6 +19,7 @@
         <textarea id="workflow-tasks" name="tasks_json" rows="10" maxlength="30000" spellcheck="false" placeholder='[
   {
     "id": "map-module",
+    "type": "skill",
     "name": "梳理模块主线",
     "skill": "module-map",
     "agent": "trae",
@@ -27,21 +28,29 @@
     "timeout_seconds": 1800
   },
   {
+    "id": "review",
+    "type": "approval",
+    "name": "确认收集结果",
+    "depends_on": ["map-module"]
+  },
+  {
     "id": "write-doc",
+    "type": "skill",
     "name": "生成模块文档",
     "skill": "module-doc",
     "agent": "trae",
     "prompt": "根据上一步的结果生成模块文档。",
-    "depends_on": ["map-module"]
+    "depends_on": ["review"]
   }
 ]' required></textarea>
-        <small class="muted">每个 Task 必须能在工作目录的 .trae/skills、.agents/skills，或 Worker 用户目录的 .trae-cn/skills、.trae/skills、.agents/skills 中找到 SKILL.md。depends_on 声明前置 Task ID；timeout_seconds 可选。</small>
+        <small class="muted">Skill Task 必须能在工作目录的 .trae/skills、.agents/skills，或 Worker 用户目录的 .trae-cn/skills、.trae/skills、.agents/skills 中找到 SKILL.md。depends_on 声明前置 Task ID；timeout_seconds 可选。</small>
       </div>
       <details class="definition-help">
         <summary>查看字段说明</summary>
         <ul>
           <li><code>id</code>：Workflow 内唯一标识，只允许字母、数字、点、下划线和连字符</li>
           <li><code>name</code>：Task 展示名称</li>
+          <li><code>type</code>：skill（单次执行）或 approval（独立确认，直接依赖一个 skill）</li>
           <li><code>skill</code>：TRAE CLI 可访问的 Skill 名称</li>
           <li><code>agent</code>：当前固定为 <code>trae</code></li>
           <li><code>prompt</code>：本 Task 的具体任务描述</li>
@@ -57,7 +66,7 @@
     <div class="section-heading"><h2>Workflow 列表</h2><span class="muted">{{ workflows|length }} 个</span></div>
     <div class="table-scroll" role="region" aria-label="Workflow 列表" tabindex="0">
       <table>
-        <thead><tr><th scope="col">Workflow</th><th scope="col">类型</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行（北京时间）</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">Workflow</th><th scope="col">类型</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行</th><th scope="col">操作</th></tr></thead>
         <tbody>
         {% for item in workflows %}
         <tr>

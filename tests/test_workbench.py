@@ -1710,6 +1710,64 @@ class WorkbenchStoreTests(unittest.TestCase):
         snapshot = json.loads(web_module.execution_snapshot(execution_id, view="overview").body)
         self.assertEqual(snapshot["overview"]["elapsed_label"], "1m 24s")
 
+    def test_independent_approval_does_not_run_agent_and_passes_outputs(self):
+        workflow = store.create_workflow("atomic", [
+            {"id": "collect", "type": "skill", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            {"id": "write", "type": "skill", "skill": "skill-b", "prompt": "Write", "depends_on": ["review"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
+        calls = []
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                calls.append(execution)
+                return "result-" + execution["skill_name"]
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            self.assertEqual([call["skill_name"] for call in calls], ["skill-a"])
+            self.assertEqual(json.loads(store.get_execution(execution_id)["pending_input_json"])["kind"], "approval")
+            store.resume_execution(execution_id, "approve", "确认意见")
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual([call["skill_name"] for call in calls], ["skill-a", "skill-b"])
+        self.assertIn("result-skill-a", calls[-1]["dependency_outputs"][0]["text"])
+        self.assertIn("确认意见", calls[-1]["dependency_outputs"][0]["text"])
+        self.assertTrue(all(call["atomic_skill"] and not call["skill_phases"] for call in calls))
+
+    def test_approval_revision_creates_new_attempt_and_keeps_history(self):
+        workflow = store.create_workflow("revision", [
+            {"id": "collect", "type": "skill", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
+        calls = []
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                calls.append(execution)
+                return "result"
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+            store.resume_execution(execution_id, "revise", "补充接口")
+            execute(store.claim())
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            self.assertIn("补充接口", calls[-1]["revision_feedback"])
+            store.resume_execution(execution_id, "approve")
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual(len(calls), 2)
+        artifacts = [row for row in store.get_artifacts(execution_id) if row["task_type"] == "workflow_task"]
+        self.assertEqual({row["attempt"] for row in artifacts}, {1, 2})
+
+    def test_approval_requires_explicit_skill_dependency(self):
+        with self.assertRaises(ValueError):
+            store.validate_workflow_tasks([{"id": "review", "type": "approval", "depends_on": []}])
+        with self.assertRaises(ValueError):
+            store.validate_workflow_tasks([
+                {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+                {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            ])
+
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())

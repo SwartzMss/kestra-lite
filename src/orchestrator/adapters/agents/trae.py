@@ -238,6 +238,25 @@ class TraeAdapter(AgentAdapter):
             if skill_path else
             "请按 TRAE CLI 当前加载的 Skill 说明执行；如果无法确认 Skill 内容，先明确报告。"
         )
+        if execution.get("atomic_skill"):
+            return f"""你正在 Kestra Lite 中执行一个独立 Workflow Task。
+
+Task：{execution.get('task_name', execution['skill_name'])}
+Skill：{execution['skill_name']}
+{skill_source}
+本次任务：
+{execution['prompt']}
+
+上游 Task 输出：
+{dependency_context}
+人工退回修改上下文：
+{execution.get('revision_feedback') or '无'}
+
+只完成当前 Task 的目标并返回非空最终结果。工作流调度和人工确认由平台负责；
+不要自行等待人工输入或执行后续 Task。可以按 Skill 需要使用可用工具。
+可选的进度和产物登记工具前缀：{helper_command}
+支持 step-start、step-complete、step-fail、log、artifact；无需上报阶段或确认事件。
+"""
         if phase := execution.get("worker_output_phase"):
             return f"""你正在 Kestra Lite 中生成一份 Markdown 文档。
 

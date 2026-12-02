@@ -34,7 +34,7 @@
   <section class="surface panel approval-panel">
     <div class="section-heading"><h2>等待人工确认</h2><span class="state awaiting_input">暂停中</span></div>
     <p>{{ pending_input.message }}</p>
-    <p class="muted">阶段：{{ pending_input.phase_name }}（{{ pending_input.phase_id }}）</p>
+    <p class="muted">{{ "确认节点" if pending_input.kind == "approval" else "阶段" }}：{{ pending_input.phase_name }}（{{ pending_input.phase_id }}）</p>
     {% if pending_input.output is mapping and pending_input.output.markdown is defined %}
     <details open>
       <summary>阶段正文</summary>
@@ -52,7 +52,7 @@
       </div>
       <div class="inline-form">
         <button class="primary" type="submit" name="decision" value="approve">确认并继续</button>
-        <button class="secondary" type="submit" name="decision" value="revise">退回当前阶段修改</button>
+        <button class="secondary" type="submit" name="decision" value="revise">{{ "退回上游任务修改" if pending_input.kind == "approval" else "退回当前阶段修改" }}</button>
       </div>
     </form>
   </section>

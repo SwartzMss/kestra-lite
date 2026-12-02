@@ -223,6 +223,15 @@ def execute(execution):
 
         definition = task["definition"]
         task_run_id = task["id"]
+        if definition.get("type") == "approval":
+            try:
+                _retry_sqlite_busy(lambda: store.pause_approval(execution_id, task_run_id), "pause approval Task")
+            except store.Conflict:
+                if store.is_execution_cancelling(execution_id):
+                    store.finish_cancel_execution(execution_id, root_task_run_id)
+                else:
+                    raise
+            return
         task_execution = dict(execution)
         task_execution.update({
             "skill_name": definition["skill"],
@@ -235,6 +244,8 @@ def execute(execution):
             "resume_context": definition.get("resume_context", ""),
             "resume_from_phase": definition.get("resume_from_phase", ""),
             "resume_action": definition.get("resume_action", ""),
+            "atomic_skill": definition.get("type") == "skill",
+            "revision_feedback": definition.get("revision_feedback", ""),
             "should_cancel": lambda: _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
                 f"check cancellation for Execution #{execution_id}",
@@ -252,7 +263,7 @@ def execute(execution):
             )
 
         try:
-            skill = resolve_skill(execution["workspace"], definition["skill"])
+            skill = resolve_skill(execution["workspace"], definition["skill"], parse_phases=False) if task_execution["atomic_skill"] else resolve_skill(execution["workspace"], definition["skill"])
             task_execution["skill_path"] = skill["path"]
             task_execution["skill_phases"] = skill["phases"]
             _retry_sqlite_busy(

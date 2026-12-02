@@ -6,6 +6,20 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 
 核心职责是定义可复用 Workflow、创建 Execution、依据依赖关系调度 Task、管理执行状态，并将 Task Runs、Events 和 Artifacts 呈现在 Web 工作台。
 
+## 独立 Task 模型（重构分支第一阶段）
+
+显式声明 `type: skill` 的 Task 是一次独立 CLI 调用，不解析 SKILL.md 的阶段用于调度，不要求 Agent 上报 phase 事件，不强制 Markdown 产物。Skill 保持自身的业务职责。独立 `type: approval` Task 不启动 Agent；当前必须直接依赖一个显式 skill Task。上游成功后由 Worker 事务性地进入 awaiting_input；通过后将上游结果和意见作为该节点输出传递给下游。退回创建新的 Workflow Attempt，重跑上游及受影响的下游节点、保留历史产物并复用其他已成功任务。
+
+```json
+[
+  {"id":"collect","type":"skill","skill":"collect-docs","prompt":"收集资料"},
+  {"id":"review","type":"approval","depends_on":["collect"]},
+  {"id":"write","type":"skill","skill":"write-docs","prompt":"编写文档","depends_on":["review"]}
+]
+```
+
+本阶段在 Workflows 页面创建显式类型流程。尚未迁移无 type 的历史 Workflow 和单 Skill 快捷执行，旧阶段机制暂保留，后续迁移时再清理。确认不依赖 Agent 事件；Task 仍须正常退出并返回非空文本。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
+
 ## 核心模型
 
 | 模型 | 职责 |
