@@ -71,9 +71,10 @@
           <td>{{ item.execution_count }}</td>
           <td>{{ item.last_execution_at|beijing_time }}</td>
           <td>
-            <form method="post" action="/workflows/{{ item.id }}/executions">
+            <form class="inline-form" method="post" action="/workflows/{{ item.id }}/executions">
               <input type="hidden" name="token" value="{{ csrf }}">
               <button type="submit">{{ icon('play') }} 运行</button>
+              <a href="/workflows/{{ item.id }}/delete">删除</a>
             </form>
           </td>
         </tr>

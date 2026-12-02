@@ -214,7 +214,15 @@ def run_test():
                 validation = page.get_by_text("退回修改前，请填写具体的修改要求。", exact=True)
                 database = root / "data" / "workbench.sqlite3"
                 advance_to_approval(database)
-                page.reload()
+                execution_url = page.url
+                page.goto(url + "/workflows")
+                row.get_by_role("link", name="删除").click()
+                expect(page.get_by_role("heading", name=f"删除 Workflow「{workflow_name}」？")).to_be_visible()
+                page.get_by_role("link", name="取消").click()
+                row.get_by_role("link", name="删除").click()
+                page.get_by_role("button", name="确认删除").click()
+                expect(row).to_have_count(0)
+                page.goto(execution_url)
                 for empty in ("", "  \n "):
                     feedback.fill(empty)
                     revise.click()

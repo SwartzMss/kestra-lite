@@ -557,6 +557,24 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
         self.assertTrue(any(a["name"] == "Final output" for a in store.get_artifacts(execution_id)))
 
+    def test_deleted_workflow_blocks_launch_and_preserves_executions(self):
+        execution, task = self.create_and_claim()
+        workflow_id = execution["workflow_id"]
+        path = self.data_dir / "notes.md"
+        path.write_text("saved", encoding="utf-8")
+        artifact = store.add_artifact(execution["id"], task["id"], "notes.md", path, "text/markdown", 5)
+        events = [dict(event) for event in store.get_events(execution["id"])]
+        store.delete_workflow(workflow_id)
+        self.assertIsNone(store.get_workflow(workflow_id))
+        self.assertNotIn(workflow_id, [row["id"] for row in store.list_workflows()])
+        with self.assertRaises(store.Conflict):
+            store.create_workflow_execution(workflow_id, str(self.data_dir))
+        self.assertIn(execution["id"], [row["id"] for row in store.list_executions()])
+        self.assertEqual(store.get_execution(execution["id"])["status"], "running")
+        self.assertEqual([dict(event) for event in store.get_events(execution["id"])], events)
+        self.assertEqual(web_module.download_artifact(execution["id"], artifact).path.read_text(), "saved")
+        store.complete_task_run(execution["id"], task["id"], "ok")
+
     def test_artifact_download_names(self):
         execution, task = self.create_and_claim()
         for archive, label, expected in (
