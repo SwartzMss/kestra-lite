@@ -8,10 +8,22 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
+
+
+def advance_to_approval(database):
+    from orchestrator.storage import store
+
+    with patch.object(store, "DB", database):
+        execution_id = store.claim()["id"]
+        upstream = store.claim_next_task(execution_id)
+        store.complete_task_run(execution_id, upstream["id"], "测试草案")
+        approval = store.claim_next_task(execution_id)
+        store.pause_approval(execution_id, approval["id"])
 
 
 def run_test():
@@ -197,6 +209,28 @@ def run_test():
                     assert Path(actual_workspace).parent == root / "data" / "workspaces" and managed
                 expect(page.locator("body")).not_to_contain_text(actual_workspace)
                 expect(page.locator("body")).not_to_contain_text(str(workspace))
+                feedback = page.get_by_label("确认意见 / 修改要求")
+                revise = page.get_by_role("button", name="退回上游任务修改")
+                validation = page.get_by_text("退回修改前，请填写具体的修改要求。", exact=True)
+                database = root / "data" / "workbench.sqlite3"
+                advance_to_approval(database)
+                page.reload()
+                for empty in ("", "  \n "):
+                    feedback.fill(empty)
+                    revise.click()
+                    expect(validation).to_be_visible()
+                    expect(feedback).to_be_focused()
+                feedback.fill("补充活动时间")
+                expect(validation).to_be_hidden()
+                revise.click()
+                expect(feedback).to_have_count(0)
+                advance_to_approval(database)
+                page.reload()
+                revise.click()
+                expect(validation).to_be_visible()
+                page.get_by_role("button", name="确认并继续").click()
+                expect(feedback).to_have_count(0)
+                expect(page.locator("#execution-title")).to_contain_text(workflow_name)
                 assert not errors, errors
                 browser.close()
         finally:
