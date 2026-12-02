@@ -8,7 +8,7 @@ Kestra Lite 是一个在本机编排和运行 TRAE Skill 的 Web 工作台。你
 
 ### 1. 安装一个示例 Skill
 
-把仓库中的 [.trae/skills/kestra-smoke](.trae/skills/kestra-smoke) **整个目录**复制到运行账号的 `~/.trae/skills/` 下。复制后应能看到 `~/.trae/skills/kestra-smoke/SKILL.md` 和同目录的 `expected.txt`。Windows 下的 `~` 指当前用户的主目录。
+把仓库中的 [examples/skills/kestra-smoke](examples/skills/kestra-smoke) **整个目录**复制到运行账号的 `~/.trae/skills/` 下。复制后应能看到 `~/.trae/skills/kestra-smoke/SKILL.md` 和同目录的 `expected.txt`。Windows 下的 `~` 指当前用户的主目录。
 
 ### 2. 启动 Web 和 Worker
 
@@ -49,7 +49,7 @@ python3 -m venv .venv
 
 ## 在两个任务之间加入人工确认
 
-将仓库中的 [kestra-approval-smoke](.trae/skills/kestra-approval-smoke) 按上述方式安装到用户级目录，新建一个 Workflow，在编辑器中依次添加三个节点：
+将仓库中的 [kestra-approval-smoke](examples/skills/kestra-approval-smoke) 按上述方式安装到用户级目录，新建一个 Workflow，在编辑器中依次添加三个节点：
 
 | 节点 | 类型 | 配置 | 前置依赖 |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 | 下载 CSV、图片等文件 | 先在工作区生成文件，再用平台注入的事件工具执行 `artifact --path report.csv` 登记。单文件上限为 50 MiB。 |
 | 在「流程」中显示 Skill 内部进度 | 使用同一事件工具调用 `step-start`、`step-complete` 或 `step-fail`。普通 Skill 只返回最终消息也可以运行。 |
 
-要检验进度上报，安装并运行 [kestra-multistage-smoke](.trae/skills/kestra-multistage-smoke)，Prompt 填「运行样例脚本」。最终消息应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`，同时在「流程」中应看到 `read`、`validate`、`summarize` 三个子步骤均成功。
+要检验进度上报，安装并运行 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke)，Prompt 填「运行样例脚本」。最终消息应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`，同时在「流程」中应看到 `read`、`validate`、`summarize` 三个子步骤均成功。
 
 ## 配置与运行记录
 

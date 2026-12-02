@@ -8,6 +8,7 @@
 <a class="button primary" href="/workflows?create=true">＋ 创建 Workflow</a>
 {% endif %}
 {% endblock %}
+{% from "delete_messages.html" import workflow_effect %}
 {% block content %}
 <div class="content">
   <section class="page-heading">
@@ -71,10 +72,10 @@
           <td>{{ item.execution_count }}</td>
           <td>{{ item.last_execution_at|beijing_time }}</td>
           <td>
-            <form class="inline-form" method="post" action="/workflows/{{ item.id }}/executions">
+            <form class="workflow-row-actions" method="post" action="/workflows/{{ item.id }}/executions">
               <input type="hidden" name="token" value="{{ csrf }}">
               <button type="submit">{{ icon('play') }} 运行</button>
-              <a href="/workflows/{{ item.id }}/delete">删除</a>
+              <a class="button ghost" href="/workflows/{{ item.id }}/delete" data-delete-title="删除 Workflow「{{ item.name }}」？" data-delete-effect="{{ workflow_effect() }}">删除</a>
             </form>
           </td>
         </tr>
@@ -85,6 +86,7 @@
       </table>
     </div>
   </section>
+  {% include "delete_dialog.html" %}
   {% endif %}
 </div>
 {% endblock %}

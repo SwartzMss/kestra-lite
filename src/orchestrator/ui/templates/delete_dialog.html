@@ -1,0 +1,29 @@
+<dialog class="surface delete-dialog" id="delete-dialog" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-description">
+  <form method="post" class="form">
+    <h2 id="delete-dialog-title"></h2>
+    <p id="delete-dialog-description" class="muted"></p>
+    <input type="hidden" name="token" value="{{ csrf }}">
+    <div class="delete-dialog-actions">
+      <button class="ghost" type="submit" formmethod="dialog" autofocus>取消</button>
+      <button class="danger" type="submit">确认删除</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(() => {
+  const dialog = document.getElementById("delete-dialog");
+  if (typeof dialog.showModal !== "function") return;
+  const form = dialog.querySelector("form");
+  const title = document.getElementById("delete-dialog-title");
+  const description = document.getElementById("delete-dialog-description");
+  document.querySelector(".execution-list").addEventListener("click", event => {
+    const link = event.target.closest("a[data-delete-title]");
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    form.action = link.href;
+    title.textContent = link.dataset.deleteTitle;
+    description.textContent = link.dataset.deleteEffect;
+    dialog.showModal();
+  });
+})();
+</script>
