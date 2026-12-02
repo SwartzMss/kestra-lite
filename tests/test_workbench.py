@@ -1261,7 +1261,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             installed = Path(context["skill_path"])
             self.assertEqual(Path(context["workspace"]), new_workspace)
             if context["skill_name"] == "code-review":
-                self.assertEqual(installed, source_skill / "SKILL.md")
+                self.assertTrue(installed.samefile(source_skill / "SKILL.md"))
                 subprocess.run([sys.executable, str(installed.with_name("collect.py"))],
                                cwd=context["workspace"], check=True)
             self.assertEqual((new_workspace / "report.txt").read_text(), "fixture")
