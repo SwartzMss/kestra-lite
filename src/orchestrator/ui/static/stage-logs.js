@@ -1,0 +1,67 @@
+function createStageLogs(container) {
+  const groups = new Map();
+  const active = new Map();
+  function element(parent, tag, text) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    parent.appendChild(node);
+    return node;
+  }
+
+  function groupFor(phase) {
+    const key = phase.id;
+    if (!groups.has(key)) {
+      const section = element(container, "section", "");
+      section.className = "stage-log";
+      const title = phase.name + (phase.attempt > 1 ? " · 尝试 " + phase.attempt : "");
+      element(section, "h3", title);
+      const raw = element(section, "pre", "");
+      raw.className = "event-stream";
+      groups.set(key, raw);
+    }
+    return groups.get(key);
+  }
+
+  let ungroupedLog;
+  function update(runs, events) {
+    const phases = runs.filter(run => run.task_type === "skill_phase");
+    const byId = new Map(phases.map(run => [run.id, run]));
+    if (ungroupedLog && phases.length) {
+      ungroupedLog.remove();
+      ungroupedLog = null;
+    }
+    for (const event of events) {
+      const type = event.event_type;
+      const p = event.payload || {};
+      const owner = event.task_run_id;
+      let phase = byId.get(owner);
+      if (!phase && p.phase_id) {
+        phase = phases.find(run => run.external_id === "phase:" + owner + ":" + p.phase_id);
+      }
+      if (phase && type === "phase_started") {
+        if (!active.has(phase.parent_id)) active.set(phase.parent_id, new Set());
+        active.get(phase.parent_id).add(phase.id);
+      }
+      if (!phase && ["agent.stream", "artifact.created", "log", "message"].includes(type)) {
+        const candidates = active.get(owner);
+        if (candidates?.size === 1) phase = byId.get([...candidates][0]);
+      }
+      const line = type === "agent.stream" ? p.line : "[" + type + "] " + JSON.stringify(p);
+      if (type.startsWith("task.") && type !== "task.started") active.delete(owner);
+      if (!phase) {
+        if (!phases.length) {
+          if (!ungroupedLog) {
+            ungroupedLog = element(container, "pre", "");
+            ungroupedLog.className = "event-stream";
+          }
+          ungroupedLog.append(document.createTextNode(line + "\n"));
+        }
+        continue;
+      }
+      groupFor(phase).append(document.createTextNode(line + "\n"));
+      if (type === "phase_completed") active.get(phase.parent_id)?.delete(phase.id);
+    }
+  }
+
+  return {update};
+}

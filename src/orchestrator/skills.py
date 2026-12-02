@@ -7,6 +7,15 @@ from pathlib import Path
 
 SKILL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 PHASE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
+OUTPUT_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.md\Z")
+RESERVED_FILE_STEM_RE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\Z", re.IGNORECASE)
+
+
+def valid_phase_output_file(value):
+    return (
+        isinstance(value, str) and OUTPUT_FILE_RE.fullmatch(value) is not None
+        and RESERVED_FILE_STEM_RE.fullmatch(value[:-3]) is None
+    )
 PHASE_HEADING_RE = re.compile(
     r"^(#{2,4})\s*(?:(?:Phase\s*([0-9]+))|(?:阶段\s*([0-9一二三四五六七八九十]+)))"
     r"\s*[-—:：、.]\s*(.+?)\s*$",
@@ -31,6 +40,7 @@ def _normalize_phases(raw_phases):
         raise ValueError("Kestra Lite Skill phases must be an array with at most 20 entries.")
     phases = []
     seen = set()
+    output_names = set()
     for index, raw in enumerate(raw_phases):
         if not isinstance(raw, dict):
             raise ValueError(f"Skill phase #{index + 1} must be an object.")
@@ -38,6 +48,7 @@ def _normalize_phases(raw_phases):
         name = raw.get("name")
         confirm_after = raw.get("confirm_after", False)
         require_report = raw.get("require_report", False)
+        output_file = raw.get("output_file")
         confirmation_message = raw.get("confirmation_message", "")
         if not isinstance(phase_id, str) or not PHASE_ID_RE.fullmatch(phase_id):
             raise ValueError(f"Skill phase #{index + 1} has an invalid id.")
@@ -51,14 +62,21 @@ def _normalize_phases(raw_phases):
             raise ValueError(f"Skill phase '{phase_id}' require_report must be a boolean.")
         if not isinstance(confirmation_message, str) or len(confirmation_message) > 1000:
             raise ValueError(f"Skill phase '{phase_id}' has an invalid confirmation_message.")
+        if "output_file" in raw:
+            if not valid_phase_output_file(output_file) or output_file.casefold() in output_names:
+                raise ValueError(f"Skill phase '{phase_id}' must use a unique, simple Markdown filename.")
+            output_names.add(output_file.casefold())
         seen.add(phase_id)
         phases.append({
             "id": phase_id,
             "name": name.strip(),
             "confirm_after": confirm_after,
             "confirmation_message": confirmation_message.strip(),
-            **({"require_report": True} if require_report else {}),
+            **({"require_report": True} if require_report or output_file else {}),
+            **({"output_file": output_file} if output_file else {}),
         })
+    if output_names and len(output_names) != len(phases):
+        raise ValueError("Every phase must declare output_file when the Worker manages phase files.")
     return phases
 
 

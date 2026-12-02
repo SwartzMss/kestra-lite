@@ -953,6 +953,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             return process
 
         with tempfile.TemporaryDirectory() as workspace:
+            expected_cwd = Path(workspace).resolve()
             with (
                 patch("orchestrator.adapters.agents.trae.shutil.which", return_value="/usr/bin/traecli"),
                 patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=fake_popen),
@@ -977,7 +978,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         )
         self.assertIn("--output-last-message", command)
         self.assertEqual(command[-1], "-")
-        self.assertEqual(observed["cwd"], Path(workspace))
+        self.assertEqual(observed["cwd"], expected_cwd)
         self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
         self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
         self.assertIn("用户任务：\n" + prompt, process.stdin.content)
@@ -1472,6 +1473,56 @@ class WorkbenchStoreTests(unittest.TestCase):
         store.delete_execution(execution_id)
         self.assertFalse(new_workspace.exists())
         self.assertEqual(source_file.read_text(encoding="utf-8"), "original")
+
+    def test_worker_saves_stage_documents_before_approval_and_after_resume(self):
+        skill = self.data_dir / ".trae" / "skills" / "code-review" / "SKILL.md"
+        skill.write_text(
+            "# Example\n\n## Kestra Lite Workflow\n\n```json\n"
+            '{"phases":[{"id":"draft","name":"Draft","output_file":"draft.md","confirm_after":true},'
+            '{"id":"finalize","name":"Final","output_file":"final.md"}]}\n```\n',
+            encoding="utf-8",
+        )
+        response = web_module.create_execution(
+            token=web_module.CSRF, skill_name="code-review", prompt="Test notification",
+            workspace=str(self.data_dir), workspace_mode="new",
+        )
+        run = int(response.headers["location"].rsplit("/", 1)[-1])
+        test = self
+
+        class TextAgent:
+            def run(self, execution, on_output):
+                phase = execution["worker_output_phase"]["id"]
+                if phase == "draft":
+                    with test.assertRaisesRegex(store.Conflict, "completed by the Worker"):
+                        store.record_agent_event(run, {
+                            "event": "phase_completed", "task_run_id": execution["task_run_id"], "phase_id": "draft",
+                        })
+                    text = "# Revised draft" if execution["resume_action"] == "revise" else "# Draft"
+                else:
+                    test.assertEqual(execution["resume_action"], "approve")
+                    text = execution["previous_phase_markdown"]
+                return json.dumps({"markdown": text})
+
+        workspace = Path(store.get_execution(run)["workspace"])
+        with patch("orchestrator.worker.get_agent_adapter", return_value=TextAgent()):
+            execute(store.claim())
+            self.assertEqual(store.get_execution(run)["status"], "awaiting_input")
+            self.assertEqual((workspace / "draft.md").read_text(encoding="utf-8"), "# Draft")
+            self.assertFalse((workspace / "final.md").exists())
+            draft = store.get_artifacts(run)[0]
+            self.assertEqual(draft["name"], "draft.md")
+
+            store.resume_execution(run, "revise", "Update the heading.")
+            execute(store.claim())
+            self.assertEqual(store.get_execution(run)["status"], "awaiting_input")
+            self.assertEqual(Path(draft["path"]).read_text(encoding="utf-8"), "# Draft")
+            self.assertEqual((workspace / "draft.md").read_text(encoding="utf-8"), "# Revised draft")
+
+            store.resume_execution(run, "approve")
+            execute(store.claim())
+        self.assertEqual(store.get_execution(run)["status"], "succeeded")
+        self.assertEqual((workspace / "final.md").read_text(encoding="utf-8"), "# Revised draft")
+        self.assertIn("final.md", [row["name"] for row in store.get_artifacts(run)])
 
     def test_running_execution_cancel_waits_for_worker_finalization(self):
         execution, task = self.create_and_claim()
