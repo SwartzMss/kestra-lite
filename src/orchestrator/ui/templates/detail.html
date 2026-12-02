@@ -52,7 +52,8 @@
       <input type="hidden" name="gate_task_run_id" value="{{ pending_input.task_run_id }}">
       <div class="field">
         <label for="confirmation-response">确认意见 / 修改要求</label>
-        <textarea id="confirmation-response" name="response" rows="3" maxlength="8000" placeholder="确认可留空；如需修改，请填写具体意见。"></textarea>
+        <textarea id="confirmation-response" name="response" aria-describedby="revision-feedback-error" rows="3" maxlength="8000" placeholder="确认可留空；如需修改，请填写具体意见。"></textarea>
+        <small id="revision-feedback-error" class="error-text" role="alert" hidden>退回修改前，请填写具体的修改要求。</small>
       </div>
       <div class="inline-form">
         <button class="primary" type="submit" name="decision" value="approve">确认并继续</button>
@@ -108,6 +109,24 @@
 (() => {
   const root = document.getElementById("execution-live");
   if (!root) return;
+  const confirmation = document.getElementById("confirmation-form");
+  if (confirmation) {
+    const feedback = confirmation.elements.namedItem("response");
+    const error = document.getElementById("revision-feedback-error");
+    confirmation.addEventListener("submit", event => {
+      if (event.submitter?.value !== "revise" || feedback.value.trim()) return;
+      event.preventDefault();
+      error.hidden = false;
+      feedback.setAttribute("aria-invalid", "true");
+      feedback.focus();
+    });
+    feedback.addEventListener("input", () => {
+      if (feedback.value.trim()) {
+        error.hidden = true;
+        feedback.removeAttribute("aria-invalid");
+      }
+    });
+  }
   const executionId = root.dataset.executionId;
   let lastEventId = Number(root.dataset.initialEventId || 0);
   let hasMoreEvents = root.dataset.hasMoreEvents === "true";
