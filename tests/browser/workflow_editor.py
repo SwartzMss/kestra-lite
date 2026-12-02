@@ -175,8 +175,11 @@ def run_test():
                     assert saved_tasks[1]["prompt"] == "写作"
                 row.get_by_role("textbox", name="工作目录").fill(str(workspace))
                 row.get_by_role("combobox", name="工作区模式").select_option("workspace-write")
-                row.get_by_role("button", name="运行").click()
+                with page.expect_response(lambda response: "/executions/" in response.url and response.request.method == "GET" and response.request.is_navigation_request()) as navigation:
+                    row.get_by_role("button", name="运行").click()
+                assert navigation.value.status == 200
                 expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
+                expect(page.locator("#execution-title")).to_contain_text(workflow_name)
                 assert not errors, errors
                 browser.close()
         finally:

@@ -1375,6 +1375,8 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(response.headers["location"], f"/executions/{execution_id}?tab=flow")
         request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
         history = web_module.execution_detail(request, execution_id)
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.context["task_input"], "执行 Workflow：ui-flow")
         self.assertEqual(history.context["tab"], "overview")
         self.assertIn("尚未开始", history.body.decode("utf-8"))
         flow = web_module.execution_detail(request, execution_id, tab="flow")

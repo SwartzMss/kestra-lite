@@ -262,7 +262,7 @@ def execution_detail(
             "task_runs": task_runs,
             "flow": flow_view(execution, task_runs, store.get_phase_confirmations(execution_id)) if tab == "flow" else None,
             "overview": execution_overview(execution, task_runs) if tab == "overview" else None,
-            "task_input": execution["prompt"] if execution["prompt"] != DEFAULT_SKILL_PROMPT else "",
+            "task_input": execution["prompt"],
             "reporting_incomplete": phase_reporting_incomplete(execution, task_runs),
             "events": events,
             "initial_has_more_events": initial_has_more_events,
