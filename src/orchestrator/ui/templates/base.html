@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Kestra Lite{% endblock %}</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=f6b7e137f11e">
 </head>
 <body>
 {% macro icon(name) -%}
 <svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
 {% if name == 'play' %}<path d="m8 5 11 7-11 7z"/>
+{% elif name == 'edit' %}<path d="m14 6 4 4M4 20l4-.8L20 7l-4-4L4.8 15z"/>
+{% elif name == 'trash' %}<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/>
 {% elif name == 'check' %}<circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/>
 {% elif name == 'clock' %}<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
 {% elif name == 'error' %}<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>
@@ -35,7 +37,7 @@
     <a href="/">{{ icon('play') }} 执行记录</a>
     <span class="crumb-divider crumb-detail" aria-hidden="true">/</span><span class="crumb-topic">{{ execution.skill_name }}</span>
     <span class="crumb-divider crumb-detail" aria-hidden="true">/</span><strong aria-current="page">#{{ execution.id }}</strong>
-    {% elif request.url.path == '/workflows' %}
+    {% elif request.url.path == '/workflows' or request.url.path.startswith('/workflows/') %}
     <strong aria-current="page">{{ icon('workflow') }} Workflows</strong>
     {% else %}
     <strong aria-current="page">{{ icon('play') }} 执行记录</strong>
@@ -47,7 +49,7 @@
   <aside class="sidebar">
     <nav aria-label="工作区">
       <div class="nav-caption">工作区</div>
-      <a href="/workflows" {% if request.url.path == '/workflows' %}aria-current="page"{% endif %}>{{ icon('workflow') }} Workflows</a>
+      <a href="/workflows" {% if request.url.path == '/workflows' %}aria-current="page"{% elif request.url.path.startswith('/workflows/') %}class="nav-active"{% endif %}>{{ icon('workflow') }} Workflows</a>
       <a href="/" {% if request.url.path == '/' %}aria-current="page"{% elif execution is defined %}class="nav-active"{% endif %}>{{ icon('play') }} 执行记录</a>
     </nav>
   </aside>

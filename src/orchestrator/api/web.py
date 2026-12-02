@@ -135,15 +135,48 @@ def create_workflow(
     tasks_json: str = Form(max_length=30000),
 ):
     protect(token)
+    return _save_workflow(name, tasks_json)
+
+
+@app.get("/workflows/{workflow_id}/edit")
+def edit_workflow(request: Request, workflow_id: int):
+    workflow = store.get_workflow(workflow_id)
+    if workflow is None:
+        raise HTTPException(404, "Workflow 不存在或已删除。")
+    return templates.TemplateResponse(
+        request=request,
+        name="workflows.html",
+        context={"create": False, "workflow": workflow,
+                 "initial_tasks": json.loads(workflow["definition_json"])["tasks"]},
+    )
+
+
+@app.post("/workflows/{workflow_id}/edit")
+def update_workflow(
+    workflow_id: int,
+    token: str = Form(max_length=128),
+    name: str = Form(max_length=120),
+    tasks_json: str = Form(max_length=30000),
+):
+    protect(token)
+    return _save_workflow(name, tasks_json, workflow_id)
+
+
+def _save_workflow(name, tasks_json, workflow_id=None):
     try:
         tasks = store.validate_workflow_tasks(json.loads(tasks_json))
         for skill_name in {task["skill"] for task in tasks if task["type"] == "skill"}:
             resolve_skill(skill_name)
-        store.create_workflow(name, tasks)
+        if workflow_id is None:
+            store.create_workflow(name, tasks)
+        else:
+            store.update_workflow(workflow_id, name, tasks)
     except json.JSONDecodeError as error:
         raise HTTPException(422, f"Task JSON 格式错误：{error.msg}") from error
     except SkillNotFound as error:
         raise HTTPException(422, "所选 Skill 已不可用，请联系部署者检查配置。") from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return RedirectResponse("/workflows", status_code=303)

@@ -44,6 +44,56 @@ def completed_duration(execution):
     return _duration_text(end - start)
 
 
+def _task_io(raw, *, is_output=False):
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {"text": raw}
+    if value == {}:
+        return None
+    if isinstance(value, str):
+        return {"text": value}
+    if not isinstance(value, dict):
+        return {"text": json.dumps(value, ensure_ascii=False, indent=2)}
+    if is_output:
+        for key in ("text", "markdown"):
+            if isinstance(value.get(key), str) and value[key].strip():
+                return {"text": value[key]}
+
+    labels = {
+        "skill": "Skill", "prompt": "Prompt", "depends_on": "前置依赖",
+        "timeout_seconds": "超时", "message": "确认消息", "response": "确认意见",
+    }
+    if not is_output and value.get("type") == "skill":
+        visible = {
+            "skill": value.get("skill"),
+            "prompt": value.get("prompt") or "未填写",
+            "depends_on": value.get("depends_on") or "无",
+            "timeout_seconds": value.get("timeout_seconds") or "不限时",
+        }
+    elif not is_output and value.get("type") == "approval":
+        visible = {key: value.get(key) for key in ("message", "depends_on")}
+    else:
+        visible = value
+    fields = []
+    for key, item in visible.items():
+        if item is None or item in ("", [], {}):
+            continue
+        nested = isinstance(item, (dict, list)) and key != "depends_on"
+        if key == "depends_on" and isinstance(item, list):
+            text = "、".join(map(str, item))
+        elif key == "timeout_seconds" and isinstance(item, (int, float)):
+            text = f"{item} 秒"
+        elif isinstance(item, str):
+            text = item
+        else:
+            text = json.dumps(item, ensure_ascii=False, indent=2)
+        fields.append({"label": labels.get(key, key), "text": text, "nested": nested})
+    return {"fields": fields} if fields else None
+
+
 def flow_view(execution, task_runs, confirmations=None):
     """Build the execution tree and its timeline from persisted Task Runs."""
     tasks = [dict(row) for row in task_runs]
@@ -99,6 +149,8 @@ def flow_view(execution, task_runs, confirmations=None):
                 "start_time": started,
                 "duration": duration,
                 "duration_label": duration_label,
+                "input_view": _task_io(task["input_json"]),
+                "output_view": _task_io(task["output_json"], is_output=True),
             })
             visit(children[task["id"]], depth + 1)
 

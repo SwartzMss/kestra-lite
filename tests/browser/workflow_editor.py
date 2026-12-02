@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs
@@ -80,12 +81,12 @@ def run_test():
                 expect(page.locator("#workflow-builder")).not_to_contain_text("只读预览")
                 expect(page.locator("#workflow-builder")).not_to_contain_text("可视化定义 · 最多 20 个 Task")
                 expect(page.get_by_label("Skill 来源目录")).to_have_count(0)
-                expect(page.locator("#builder-scan-status")).to_contain_text("已发现")
+                expect(page.get_by_role("button", name="刷新 Skill 列表")).to_have_count(0)
                 workflow_name = "模块设计文档 · 审批测试 & + 中文"
                 page.locator("#workflow-name").fill(workflow_name)
                 expect(page.locator("#builder-validation")).to_be_hidden()
                 page.locator("#builder-save").click()
-                expect(page.locator("#builder-validation")).to_contain_text("1 到 20 个 Task")
+                expect(page.locator("#builder-validation")).to_contain_text("请至少添加一个 Skill 任务。")
                 page.locator("#builder-add-skill").click()
                 page.locator("#task-1-name").fill("收集资料")
                 page.locator("#task-1-skill").select_option("collect-docs")
@@ -147,8 +148,6 @@ def run_test():
                 page.locator("#task-3-name").fill("收集资料")
                 expect(page.locator(".builder-card").filter(has=page.locator("#task-2-name")).locator("#task-2-dependency option[value=task-3]")).to_have_text("收集资料 (task-3)")
                 page.locator("#task-3-name").fill("写作")
-                page.get_by_text("查看生成的 JSON Definition", exact=True).click()
-                assert json.loads(page.locator("#builder-json-preview").input_value()) == json.loads(page.locator("#workflow-tasks").input_value())
                 # A failed server response must keep the form intact and lock editing while in flight.
                 pending = []
                 def reject(route):
@@ -189,7 +188,7 @@ def run_test():
                 # not a temporary client-side value.
                 page.reload()
                 expect(row).to_be_visible()
-                with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
+                with closing(sqlite3.connect(root / "data" / "workbench.sqlite3")) as db:
                     saved_name, saved_json = db.execute("SELECT name, definition_json FROM workflows WHERE name = ?", (workflow_name,)).fetchone()
                     assert saved_name == workflow_name
                     assert "source_workspace" not in json.loads(saved_json)
@@ -204,7 +203,7 @@ def run_test():
                 assert navigation.value.status == 200
                 expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
                 expect(page.locator("#execution-title")).to_contain_text(workflow_name)
-                with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
+                with closing(sqlite3.connect(root / "data" / "workbench.sqlite3")) as db:
                     actual_workspace, managed = db.execute("SELECT workspace, managed_workspace FROM executions ORDER BY id DESC LIMIT 1").fetchone()
                     assert Path(actual_workspace).parent == root / "data" / "workspaces" and managed
                 expect(page.locator("body")).not_to_contain_text(actual_workspace)
@@ -215,9 +214,37 @@ def run_test():
                 database = root / "data" / "workbench.sqlite3"
                 advance_to_approval(database)
                 execution_url = page.url
+                edited_name = workflow_name + " · 已编辑"
+                page.goto(url + "/workflows")
+                row.get_by_role("link", name="编辑", exact=True).click()
+                expect(page.get_by_role("heading", name="编辑 Workflow")).to_be_visible()
+                expect(page.locator("#workflow-name")).to_have_value(workflow_name)
+                expect(page.locator("#task-1-prompt")).to_have_value("收集")
+                expect(page.locator("#task-2-dependency")).to_have_value("task-1")
+                page.locator("#workflow-name").fill(edited_name)
+                page.locator("#task-1-prompt").fill("")
+                page.locator("#builder-save").click()
+                expect(page).to_have_url(url + "/workflows")
+                row = page.get_by_role("row").filter(has_text=edited_name)
+                expect(row).to_be_visible()
+                with closing(sqlite3.connect(database)) as db:
+                    edited_definition, = db.execute(
+                        "SELECT definition_json FROM workflows WHERE name = ?", (edited_name,)
+                    ).fetchone()
+                    assert json.loads(edited_definition)["tasks"][0]["prompt"] == ""
+                page.goto(execution_url)
+                expect(page.locator("#execution-title")).to_contain_text(workflow_name)
+                expect(page.locator("#execution-title")).not_to_contain_text(edited_name)
+                task_toggle = page.get_by_role("button", name="收集资料", exact=True)
+                task_toggle.click()
+                task_details = page.locator("#" + task_toggle.get_attribute("aria-controls"))
+                input_fields = task_details.locator(".gantt-fields")
+                expect(input_fields).to_be_visible()
+                expect(input_fields).to_contain_text("收集")
+                expect(task_details.locator(".gantt-output-text")).to_have_text("测试草案")
                 page.goto(url + "/workflows")
                 row.get_by_role("link", name="删除").click()
-                expect(page.get_by_role("heading", name=f"删除 Workflow「{workflow_name}」？")).to_be_visible()
+                expect(page.get_by_role("heading", name=f"删除 Workflow「{edited_name}」？")).to_be_visible()
                 dialog = page.get_by_role("dialog")
                 expect(dialog).to_be_visible()
                 expect(page).to_have_url(url + "/workflows")

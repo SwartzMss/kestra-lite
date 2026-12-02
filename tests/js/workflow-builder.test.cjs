@@ -35,7 +35,7 @@ test("DAG layers handle fan-out and join; cycles and dangling edges rejected",()
 });
 test("validation guards unavailable skills, bad approval, timeout and payload limit",()=>{
   const tasks=example(), skills=["collect","write"];
-  assert.match(validate(tasks,"test",skills,false),/刷新/);
+  assert.match(validate(tasks,"test",skills,false),/尚未加载/);
   assert.match(validate(tasks,"test",["collect"],true),/Skill/);
   tasks[1].depends_on=["task-3"]; tasks[2].depends_on=[]; assert.equal(validate(tasks,"test",skills,true),"");
   tasks[1].depends_on=[];assert.match(validate(tasks,"test",skills,true),/前置/);

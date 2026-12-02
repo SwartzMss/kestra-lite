@@ -157,7 +157,7 @@ def execute(execution):
         task_execution.update({
             "skill_name": definition["skill"],
             "agent": definition["agent"],
-            "prompt": definition["prompt"],
+            "prompt": definition.get("prompt") or "请按所选 Skill 的说明执行任务。",
             "task_name": task["name"],
             "task_run_id": task_run_id,
             "dependency_outputs": definition.get("dependency_outputs", []),
