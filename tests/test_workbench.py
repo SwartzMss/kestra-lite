@@ -1249,7 +1249,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(execution["id"], execution_id)
         self.assertEqual(execution["sandbox_mode"], "workspace-write")
         new_workspace = Path(execution["workspace"])
-        self.assertEqual(new_workspace.parent, self.data_dir / "workspaces")
+        self.assertTrue(new_workspace.parent.samefile(self.data_dir / "workspaces"))
         self.assertEqual(list(new_workspace.iterdir()), [])
         script = source_skill / "collect.py"
         script.write_text(

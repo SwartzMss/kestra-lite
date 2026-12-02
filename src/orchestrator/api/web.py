@@ -167,7 +167,7 @@ def create_workflow_execution(
         root.mkdir(parents=True, exist_ok=True)
         if root.is_symlink():
             raise OSError("Invalid workspace root")
-        managed = Path(tempfile.mkdtemp(prefix="run-", dir=root))
+        managed = Path(tempfile.mkdtemp(prefix="run-", dir=root.resolve(strict=True)))
         execution_id = store.create_workflow_execution(
             workflow_id, str(managed), sandbox_mode="workspace-write", managed_workspace=True,
         )
