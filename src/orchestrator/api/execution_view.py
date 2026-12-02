@@ -82,6 +82,7 @@ def flow_view(execution, task_runs, confirmations=None):
             rows.append({
                 **task,
                 "depth": depth,
+                "task_kind": definition.get("type", ""),
                 "confirm_after": kind == "skill_phase" and bool(definition.get("confirm_after")),
                 "confirmation": (confirmations or {}).get(task["external_id"]),
                 "prerequisites": prerequisites,

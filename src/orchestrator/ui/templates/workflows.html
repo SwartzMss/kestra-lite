@@ -1,89 +1,111 @@
 {% extends "base.html" %}
 {% block title %}Workflows · Kestra Lite{% endblock %}
+{% block actions %}
+{% if create %}
+<a class="button ghost" href="/workflows">取消</a>
+<button class="primary" id="builder-save" type="submit" form="workflow-form" disabled>保存</button>
+{% else %}
+<a class="button primary" href="/workflows?create=true">＋ 创建 Workflow</a>
+{% endif %}
+{% endblock %}
 {% block content %}
 <div class="content">
   <section class="page-heading">
-    <div><h1>Workflows</h1><p class="muted">定义由多个 Skill Task 组成的执行流程，并声明 Task 之间的依赖关系</p></div>
+    <h1>{{ "创建 Workflow" if create else "Workflows" }}</h1>
   </section>
 
-  <details class="surface launch-form workflow-builder">
-    <summary class="builder-summary"><strong>创建 Workflow</strong><span class="muted">JSON Task Definition · 最多 20 个 Task</span></summary>
-    <form action="/workflows" method="post">
+  {% if create %}
+  <section class="surface workflow-builder" id="workflow-builder" aria-label="Workflow 编辑器">
+    <form action="/workflows" method="post" accept-charset="UTF-8" id="workflow-form">
       <input type="hidden" name="token" value="{{ csrf }}">
-      <div class="field">
-        <label for="workflow-name">Workflow 名称</label>
-        <input id="workflow-name" name="name" maxlength="120" placeholder="例如：代码模块分析" required>
+      <input type="hidden" name="tasks_json" id="workflow-tasks" value="[]">
+      <fieldset id="builder-controls" class="builder-controls">
+      <legend class="builder-sr-only">Workflow 配置</legend>
+      <p id="builder-validation" role="status" class="error-text" hidden></p>
+      <p id="builder-error" class="error-text" role="alert" hidden></p>
+      <div class="builder-fields">
+        <div class="field">
+          <label for="workflow-name">Workflow 名称</label>
+          <input id="workflow-name" name="name" maxlength="120" placeholder="例如：模块设计文档" required>
+        </div>
+        <div class="field">
+          <label for="builder-workspace">Skill 来源目录</label>
+          <div class="builder-scan">
+            <input id="builder-workspace" name="source_workspace" value="{{ workspace_default }}" maxlength="2000" required>
+            <button type="button" id="builder-scan">扫描 Skill</button>
+          </div>
+          <small id="builder-scan-status" role="status" class="muted" hidden></small>
+        </div>
       </div>
-      <div class="field">
-        <label for="workflow-tasks">Task Definition</label>
-        <textarea id="workflow-tasks" name="tasks_json" rows="10" maxlength="30000" spellcheck="false" placeholder='[
-  {
-    "id": "map-module",
-    "name": "梳理模块主线",
-    "skill": "module-map",
-    "agent": "trae",
-    "prompt": "梳理模块入口、核心流程和关键接口。",
-    "depends_on": [],
-    "timeout_seconds": 1800
-  },
-  {
-    "id": "write-doc",
-    "name": "生成模块文档",
-    "skill": "module-doc",
-    "agent": "trae",
-    "prompt": "根据上一步的结果生成模块文档。",
-    "depends_on": ["map-module"]
-  }
-]' required></textarea>
-        <small class="muted">每个 Task 必须能在工作目录的 .trae/skills、.agents/skills，或 Worker 用户目录的 .trae-cn/skills、.trae/skills、.agents/skills 中找到 SKILL.md。depends_on 声明前置 Task ID；timeout_seconds 可选。</small>
+      <div class="builder-grid">
+        <section class="builder-editor" aria-labelledby="builder-task-title">
+          <div class="section-heading"><h2 id="builder-task-title">Task 配置</h2></div>
+          <div id="builder-cards" class="builder-cards"></div>
+          <div class="builder-actions">
+            <button type="button" id="builder-add-skill">＋ Skill Task</button>
+            <button type="button" id="builder-add-approval">＋ 人工确认</button>
+          </div>
+        </section>
+        <section class="builder-topology" aria-labelledby="builder-topology-title">
+          <div class="section-heading"><h2 id="builder-topology-title">Topology</h2></div>
+          <div class="builder-graph" id="builder-graph" tabindex="0" role="region" aria-label="工作流依赖拓扑"></div>
+        </section>
       </div>
       <details class="definition-help">
-        <summary>查看字段说明</summary>
-        <ul>
-          <li><code>id</code>：Workflow 内唯一标识，只允许字母、数字、点、下划线和连字符</li>
-          <li><code>name</code>：Task 展示名称</li>
-          <li><code>skill</code>：TRAE CLI 可访问的 Skill 名称</li>
-          <li><code>agent</code>：当前固定为 <code>trae</code></li>
-          <li><code>prompt</code>：本 Task 的具体任务描述</li>
-          <li><code>depends_on</code>：依赖的 Task ID 数组，可为空</li>
-          <li><code>timeout_seconds</code>：可选超时时间，1–86400 秒；不填写则不限制</li>
-        </ul>
+        <summary>查看生成的 JSON Definition</summary>
+        <div class="builder-actions"><button type="button" id="builder-copy">复制 JSON</button><small id="builder-copy-status" role="status"></small></div>
+        <textarea id="builder-json-preview" rows="10" readonly spellcheck="false" aria-label="生成的 JSON Definition"></textarea>
       </details>
-      <button class="primary" type="submit">创建 Workflow</button>
+      </fieldset>
+      <noscript><p class="error-text">工作流定义编辑器需要启用 JavaScript。</p></noscript>
     </form>
-  </details>
-
+  </section>
+  <script src="/static/workflow-builder.js" defer></script>
+  {% else %}
   <section class="surface execution-list">
     <div class="section-heading"><h2>Workflow 列表</h2><span class="muted">{{ workflows|length }} 个</span></div>
     <div class="table-scroll" role="region" aria-label="Workflow 列表" tabindex="0">
       <table>
-        <thead><tr><th scope="col">Workflow</th><th scope="col">类型</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行（北京时间）</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">Workflow</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行</th><th scope="col">操作</th></tr></thead>
         <tbody>
         {% for item in workflows %}
         <tr>
           <th scope="row">{{ item.name }}</th>
-          <td>{% if item.agent == 'workflow' %}<span class="tag">DAG Workflow</span>{% else %}<span class="tag">Skill Shortcut</span>{% endif %}</td>
           <td>{{ item.task_count }}</td>
           <td>{{ item.execution_count }}</td>
           <td>{{ item.last_execution_at|beijing_time }}</td>
           <td>
-            {% if item.agent == 'workflow' %}
-            <form action="/workflows/{{ item.id }}/executions" method="post" class="workflow-run-form">
-              <input type="hidden" name="token" value="{{ csrf }}">
-              <input name="workspace" aria-label="工作目录" value="{{ workspace_default }}" maxlength="2000" required>
-              <button type="submit">运行</button>
-            </form>
-            {% else %}
-            <a href="/?q={{ item.skill_name|urlencode }}">查看执行</a>
-            {% endif %}
+            <button type="button" class="workflow-run-button" data-workflow-id="{{ item.id }}" data-needs-source="{{ 'false' if item.source_workspace else 'true' }}">{{ icon('play') }} 运行</button>
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="6" class="empty">暂无 Workflow。创建一个由多个 Skill Task 组成的 Workflow，或先从 Executions 运行一个 Skill。</td></tr>
+        <tr><td colspan="5" class="empty">暂无 Workflow。</td></tr>
         {% endfor %}
         </tbody>
       </table>
     </div>
   </section>
+  <dialog class="surface delete-dialog workflow-run-dialog" id="workflow-run-dialog" aria-labelledby="workflow-run-title">
+    <form class="form" id="workflow-run-form" method="post" accept-charset="UTF-8">
+      <h2 id="workflow-run-title">运行 Workflow</h2>
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <div class="field" id="run-source-field" hidden>
+        <label for="run-source-workspace">Skill 来源目录（首次设置）</label>
+        <input id="run-source-workspace" name="workspace" maxlength="2000" disabled>
+      </div>
+      <fieldset class="run-workspace-options">
+        <legend>执行工作区</legend>
+        <label><input type="radio" name="workspace_mode" value="new" checked> 新建工作区</label>
+        <label><input type="radio" name="workspace_mode" value="current"> 当前目录</label>
+      </fieldset>
+      <p class="error-text" id="workflow-run-error" role="alert" hidden></p>
+      <div class="delete-dialog-actions">
+        <button type="button" class="ghost" id="workflow-run-cancel">取消</button>
+        <button type="submit" class="primary" id="workflow-run-submit">{{ icon('play') }} 运行</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="/static/workflow-run.js" defer></script>
+  {% endif %}
 </div>
 {% endblock %}

@@ -1,7 +1,6 @@
 import hmac
 import json
 import mimetypes
-import re
 import secrets
 import shutil
 import stat
@@ -24,7 +23,6 @@ from orchestrator.storage import store
 
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui"
-DEFAULT_SKILL_PROMPT = "按照所选 Skill 的说明执行完整流程。"
 CSRF = secrets.token_urlsafe(32)
 STATUS = {
     "queued": "排队中",
@@ -52,7 +50,6 @@ class AgentEvent(BaseModel):
     event: str = Field(min_length=1, max_length=40)
     task_run_id: int = Field(gt=0)
     step_id: str | None = Field(default=None, max_length=120)
-    phase_id: str | None = Field(default=None, max_length=80)
     name: str | None = Field(default=None, max_length=160)
     parent_step_id: str | None = Field(default=None, max_length=120)
     input_data: object | None = Field(default=None, alias="input")
@@ -108,18 +105,19 @@ def _skip_linked_skill_entries(directory, names):
     return skipped
 
 
-def _create_managed_workspace(skill):
+def _create_managed_workspace(skills):
     root = store.DATA / "workspaces"
     root.mkdir(parents=True, exist_ok=True)
     if root.resolve() != store.DATA.resolve() / "workspaces":
         raise OSError("工作区存储目录无法使用。")
     workspace = Path(tempfile.mkdtemp(prefix="run-", dir=root))
     try:
-        shutil.copytree(
-            Path(skill["path"]).parent,
-            workspace / ".trae" / "skills" / skill["name"],
-            ignore=_skip_linked_skill_entries,
-        )
+        for skill in skills:
+            shutil.copytree(
+                Path(skill["path"]).parent,
+                workspace / ".trae" / "skills" / skill["name"],
+                ignore=_skip_linked_skill_entries,
+            )
     except BaseException:
         shutil.rmtree(workspace, ignore_errors=True)
         raise
@@ -136,19 +134,10 @@ def _event_rows(rows):
 
 
 @app.get("/")
-def index(request: Request, q: str = "", status: str = "", launch: bool = False, workspace: str = ""):
+def index(request: Request, q: str = "", status: str = ""):
     q = q.strip()[:160]
     status = status if status in RUN_STATES else ""
     executions = store.list_executions(q, status)
-    workspace = workspace or str(Path.cwd())
-    skills = []
-    workspace_error = ""
-    if launch:
-        try:
-            workspace = _resolve_workspace(workspace)
-            skills = list_skill_names(workspace)
-        except HTTPException as error:
-            workspace_error = error.detail
     return templates.TemplateResponse(
         request=request,
         name="index.html",
@@ -158,10 +147,6 @@ def index(request: Request, q: str = "", status: str = "", launch: bool = False,
             "q": q,
             "status": status,
             "run_states": RUN_STATES,
-            "launch": launch,
-            "workspace_default": workspace,
-            "workspace_error": workspace_error,
-            "skills": skills,
         },
     )
 
@@ -173,13 +158,14 @@ def skills_for_workspace(workspace: Annotated[str, Query(min_length=1, max_lengt
 
 
 @app.get("/workflows")
-def workflows(request: Request):
+def workflows(request: Request, create: bool = False):
     return templates.TemplateResponse(
         request=request,
         name="workflows.html",
         context={
-            "workflows": store.list_workflows(),
+            "workflows": [] if create else store.list_workflows(),
             "workspace_default": str(Path.cwd()),
+            "create": create,
         },
     )
 
@@ -189,13 +175,19 @@ def create_workflow(
     token: str = Form(max_length=128),
     name: str = Form(max_length=120),
     tasks_json: str = Form(max_length=30000),
+    source_workspace: str = Form(min_length=1, max_length=2000),
 ):
     protect(token)
     try:
-        tasks = json.loads(tasks_json)
-        store.create_workflow(name, tasks)
+        tasks = store.validate_workflow_tasks(json.loads(tasks_json))
+        source = _resolve_workspace(source_workspace)
+        for skill_name in {task["skill"] for task in tasks if task["type"] == "skill"}:
+            resolve_skill(source, skill_name)
+        store.create_workflow(name, tasks, source_workspace=source)
     except json.JSONDecodeError as error:
         raise HTTPException(422, f"Task JSON 格式错误：{error.msg}") from error
+    except SkillNotFound as error:
+        raise HTTPException(422, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return RedirectResponse("/workflows", status_code=303)
@@ -205,57 +197,41 @@ def create_workflow(
 def create_workflow_execution(
     workflow_id: int,
     token: str = Form(max_length=128),
-    workspace: str = Form(max_length=2000),
-):
-    protect(token)
-    working_dir = _resolve_workspace(workspace)
-    workflow = store.get_workflow(workflow_id)
-    if workflow is None or workflow["agent"] != "workflow":
-        raise HTTPException(404, "Workflow 不存在。")
-    try:
-        definition = json.loads(workflow["definition_json"])
-        for task in definition.get("tasks", []):
-            resolve_skill(working_dir, task["skill"])
-        execution_id = store.create_workflow_execution(workflow_id, working_dir)
-    except store.Conflict as error:
-        raise HTTPException(404, str(error)) from error
-    except SkillNotFound as error:
-        raise HTTPException(422, str(error)) from error
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
-    return redirect_execution(execution_id)
-
-
-@app.post("/executions")
-def create_execution(
-    token: str = Form(max_length=128),
-    skill_name: str = Form(max_length=80),
-    workspace: str = Form(max_length=2000),
-    prompt: str = Form(default="", max_length=20000),
+    workspace: Annotated[str, Form(max_length=2000)] = "",
     workspace_mode: Annotated[str, Form()] = "new",
 ):
     protect(token)
-    skill_name = skill_name.strip()
-    prompt = prompt.strip() or DEFAULT_SKILL_PROMPT
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", skill_name):
-        raise HTTPException(422, "Skill 名称只允许字母、数字、点、下划线和连字符。")
-    if workspace_mode != "new" and workspace_mode not in store.SANDBOX_MODES:
-        raise HTTPException(422, "不支持的工作区权限。")
-    working_dir = _resolve_workspace(workspace)
+    if workspace_mode not in {"new", "current"}:
+        raise HTTPException(422, "请选择新建工作区或当前目录。")
+    workflow = store.get_workflow(workflow_id)
+    if workflow is None or workflow["agent"] != "workflow":
+        raise HTTPException(404, "Workflow 不存在。")
     managed = None
     execution_id = None
     try:
-        skill = resolve_skill(working_dir, skill_name)
-        if workspace_mode != "new" and any(phase.get("output_file") for phase in skill["phases"]):
-            raise HTTPException(422, "这个 Skill 需要选择「新建工作区」，由 Worker 保存阶段文件。")
+        definition = json.loads(workflow["definition_json"])
+        saved_source = definition.get("source_workspace")
+        if not saved_source and not workspace.strip():
+            raise HTTPException(422, "此 Workflow 尚未设置 Skill 来源目录。")
+        source = _resolve_workspace(saved_source or workspace)
+        working_dir = source
+        tasks = store.validate_workflow_tasks(definition.get("tasks"))
+        # Resolve every distinct Skill before preparing a workspace or creating an Execution.
+        skills = {}
+        for task in tasks:
+            if task["type"] == "skill" and task["skill"] not in skills:
+                skills[task["skill"]] = resolve_skill(working_dir, task["skill"])
         if workspace_mode == "new":
-            managed = _create_managed_workspace(skill)
+            managed = _create_managed_workspace(skills.values())
             working_dir = str(managed)
-        execution_id = store.create_execution(
-            skill_name, prompt, working_dir, "trae",
-            sandbox_mode="workspace-write" if managed else workspace_mode,
+        execution_id = store.create_workflow_execution(
+            workflow_id, working_dir,
+            sandbox_mode="workspace-write",
             managed_workspace=managed is not None,
+            source_workspace=source,
         )
+    except store.Conflict as error:
+        raise HTTPException(404, str(error)) from error
     except SkillNotFound as error:
         raise HTTPException(422, str(error)) from error
     except ValueError as error:
@@ -298,7 +274,7 @@ def execution_detail(
             "task_runs": task_runs,
             "flow": flow_view(execution, task_runs, store.get_phase_confirmations(execution_id)) if tab == "flow" else None,
             "overview": execution_overview(execution, task_runs) if tab == "overview" else None,
-            "task_input": execution["prompt"] if execution["prompt"] != DEFAULT_SKILL_PROMPT else "",
+            "task_input": execution["prompt"],
             "reporting_incomplete": phase_reporting_incomplete(execution, task_runs),
             "events": events,
             "initial_has_more_events": initial_has_more_events,
@@ -382,7 +358,7 @@ def receive_agent_event(
             return {"accepted": True, "artifact_id": artifact_id}
         if event.event not in {
             "step_started", "step_completed", "step_failed",
-            "phase_started", "phase_completed", "log", "message",
+            "log", "message",
         }:
             raise HTTPException(422, "不支持的 Agent event 类型。")
         task_run_id = store.record_agent_event(execution_id, payload)
@@ -414,10 +390,11 @@ def confirm_execution(
     token: str = Form(max_length=128),
     decision: str = Form(max_length=20),
     response: str = Form(default="", max_length=8000),
+    gate_task_run_id: int = Form(gt=0),
 ):
     protect(token)
     try:
-        store.resume_execution(execution_id, decision, response)
+        store.resume_execution(execution_id, decision, response, gate_task_run_id=gate_task_run_id)
     except store.Conflict as error:
         raise HTTPException(409, str(error)) from error
     except ValueError as error:

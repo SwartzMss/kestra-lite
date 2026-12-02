@@ -17,6 +17,7 @@ class ProjectLayoutTests(unittest.TestCase):
             "templates/detail.html",
             "templates/workflows.html",
             "static/style.css",
+            "static/workflow-builder.js",
         ):
             self.assertTrue((UI_DIR / path).is_file(), path)
 

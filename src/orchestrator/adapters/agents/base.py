@@ -11,8 +11,3 @@ class AgentAdapter(ABC):
     @abstractmethod
     def run(self, execution, on_output):
         """Run one execution and return the final assistant message."""
-
-
-
-class AgentExecutionPaused(Exception):
-    """Raised when an Agent reaches a phase that requires human confirmation."""

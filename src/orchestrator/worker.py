@@ -5,14 +5,12 @@ import sqlite3
 import sys
 import time
 import traceback
-import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from orchestrator.adapters.agents import get_agent_adapter
-from orchestrator.adapters.agents.base import AgentExecutionCancelled, AgentExecutionPaused
-from orchestrator.skills import resolve_skill, valid_phase_output_file
+from orchestrator.adapters.agents.base import AgentExecutionCancelled
+from orchestrator.skills import resolve_skill
 from orchestrator.storage import store
 
 
@@ -66,83 +64,6 @@ def _write_artifact(execution_id, task_run_id, name, output, filename):
     except Exception:
         output_path.unlink(missing_ok=True)
         raise
-
-
-def _phase_markdown(response):
-    if not isinstance(response, str):
-        raise ValueError("TRAE did not return a phase document.")
-    response = response.strip()
-    lines = response.splitlines()
-    if len(lines) >= 3 and lines[0] in {"```", "```json"} and lines[-1] == "```":
-        response = "\n".join(lines[1:-1])
-    data = json.loads(response)
-    markdown = data.get("markdown") if isinstance(data, dict) else None
-    if not isinstance(markdown, str) or not markdown.strip() or len(markdown) > 4000:
-        raise ValueError("TRAE must return non-empty Markdown of up to 4000 characters in the 'markdown' field.")
-    return markdown.strip()
-
-
-def _save_phase_document(execution, phase, markdown):
-    execution_id, task_run_id = execution["id"], execution["task_run_id"]
-    filename = phase["output_file"]
-    workspace = Path(execution["workspace"])
-    if (
-        not execution.get("managed_workspace") or not valid_phase_output_file(filename)
-        or workspace.parent.resolve() != store.DATA.resolve() / "workspaces"
-        or not workspace.name.startswith("run-") or workspace.resolve(strict=True) != workspace.parent.resolve() / workspace.name
-    ):
-        raise ValueError("Worker-managed phase output requires a new Kestra Lite workspace.")
-
-    artifact_dir = store.DATA / "artifacts" / str(execution_id)
-    artifact_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = artifact_dir / f"phase-{uuid.uuid4().hex}-{filename}"
-    content = markdown.encode("utf-8")
-    temporary = None
-    try:
-        with NamedTemporaryFile(dir=workspace, prefix=".kestra-", delete=False) as file:
-            temporary = Path(file.name)
-            file.write(content)
-        archive_path.write_bytes(content)
-        temporary.replace(workspace / filename)
-        _retry_sqlite_busy(
-            lambda: store.record_agent_event(execution_id, {
-                "event": "phase_completed", "task_run_id": task_run_id, "phase_id": phase["id"],
-                "output": {"markdown": markdown, "file": filename},
-            }, worker_phase=True, artifact=(filename, archive_path, "text/markdown; charset=utf-8", len(content))),
-            f"finish Skill phase {phase['id']}",
-        )
-    except Exception:
-        archive_path.unlink(missing_ok=True)
-        raise
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
-
-def _run_managed_phases(execution, phases, adapter, on_output):
-    previous = ""
-    for row, phase in phases:
-        if row["status"] == "succeeded":
-            previous = json.loads(row["output_json"]).get("markdown", "")
-            continue
-        if not execution.get("managed_workspace") or not valid_phase_output_file(phase.get("output_file")):
-            raise ValueError("Worker-managed phase output requires a new Kestra Lite workspace.")
-        _retry_sqlite_busy(
-            lambda: store.record_agent_event(execution["id"], {
-                "event": "phase_started", "task_run_id": execution["task_run_id"], "phase_id": phase["id"],
-            }, worker_phase=True),
-            f"start Skill phase {phase['id']}",
-        )
-        response = adapter.run({
-            **execution, "worker_output_phase": phase, "previous_phase_markdown": previous,
-        }, on_output)
-        if execution["should_cancel"]():
-            raise AgentExecutionCancelled("Execution cancelled by user.")
-        previous = _phase_markdown(response)
-        _save_phase_document(execution, phase, previous)
-        if phase["confirm_after"]:
-            break
-    return previous
 
 
 def execute(execution):
@@ -223,6 +144,15 @@ def execute(execution):
 
         definition = task["definition"]
         task_run_id = task["id"]
+        if definition.get("type") == "approval":
+            try:
+                _retry_sqlite_busy(lambda: store.pause_approval(execution_id, task_run_id), "pause approval Task")
+            except store.Conflict:
+                if store.is_execution_cancelling(execution_id):
+                    store.finish_cancel_execution(execution_id, root_task_run_id)
+                else:
+                    raise
+            return
         task_execution = dict(execution)
         task_execution.update({
             "skill_name": definition["skill"],
@@ -232,16 +162,11 @@ def execute(execution):
             "task_run_id": task_run_id,
             "dependency_outputs": definition.get("dependency_outputs", []),
             "timeout_seconds": definition.get("timeout_seconds"),
-            "resume_context": definition.get("resume_context", ""),
-            "resume_from_phase": definition.get("resume_from_phase", ""),
-            "resume_action": definition.get("resume_action", ""),
+            "revision_feedback": definition.get("revision_feedback", ""),
+            "revision_artifacts": definition.get("revision_artifacts", []),
             "should_cancel": lambda: _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
                 f"check cancellation for Execution #{execution_id}",
-            ),
-            "should_pause": lambda: _retry_sqlite_busy(
-                lambda: store.has_pending_confirmation(execution_id, task_run_id),
-                f"check confirmation for Execution #{execution_id}",
             ),
         })
 
@@ -254,36 +179,8 @@ def execute(execution):
         try:
             skill = resolve_skill(execution["workspace"], definition["skill"])
             task_execution["skill_path"] = skill["path"]
-            task_execution["skill_phases"] = skill["phases"]
-            _retry_sqlite_busy(
-                lambda: store.initialize_skill_phases(execution_id, task_run_id, skill["phases"]),
-                f"initialize Skill phases for Task Run #{task_run_id}",
-            )
             adapter = get_agent_adapter(definition["agent"])
-            phases = [
-                (row, json.loads(row["input_json"]))
-                for row in _retry_sqlite_busy(
-                    lambda: store.get_skill_phases(execution_id, task_run_id),
-                    f"read Skill phases for Task Run #{task_run_id}",
-                )
-            ] if skill["phases"] or definition.get("resume_from_phase") else []
-            if any(phase.get("output_file") for _, phase in phases):
-                output = _run_managed_phases(task_execution, phases, adapter, record_output)
-            else:
-                output = adapter.run(task_execution, record_output)
-            if _retry_sqlite_busy(
-                lambda: store.has_pending_confirmation(execution_id, task_run_id),
-                f"check confirmation for Execution #{execution_id}",
-            ):
-                _retry_sqlite_busy(
-                    lambda: store.await_confirmation(execution_id, task_run_id),
-                    f"pause Execution #{execution_id} for confirmation",
-                )
-                print(
-                    f"Execution #{execution_id} is awaiting confirmation for Task={definition['id']}.",
-                    flush=True,
-                )
-                return
+            output = adapter.run(task_execution, record_output)
             if _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
                 f"check cancellation for Execution #{execution_id}",
@@ -308,16 +205,6 @@ def execute(execution):
                 lambda: store.complete_task_run(execution_id, task_run_id, output),
                 f"complete Task Run #{task_run_id}",
             )
-        except AgentExecutionPaused:
-            _retry_sqlite_busy(
-                lambda: store.await_confirmation(execution_id, task_run_id),
-                f"pause Execution #{execution_id} for confirmation",
-            )
-            print(
-                f"Execution #{execution_id} is awaiting confirmation for Task={definition['id']}.",
-                flush=True,
-            )
-            return
         except AgentExecutionCancelled:
             _retry_sqlite_busy(
                 lambda: store.finish_cancel_execution(execution_id, root_task_run_id),
@@ -332,13 +219,6 @@ def execute(execution):
                 _retry_sqlite_busy(
                     lambda: store.finish_cancel_execution(execution_id, root_task_run_id),
                     f"finalize cancellation for Execution #{execution_id}",
-                )
-                return
-            if store.has_pending_confirmation(execution_id, task_run_id):
-                store.await_confirmation(execution_id, task_run_id)
-                print(
-                    f"Execution #{execution_id} is awaiting confirmation for Task={definition['id']}.",
-                    flush=True,
                 )
                 return
             detail = f"{type(error).__name__}: {error}"

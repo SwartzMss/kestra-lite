@@ -1,0 +1,223 @@
+"""Real browser smoke test; uses an isolated DB and no Agent CLI."""
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import parse_qs
+from urllib.request import urlopen
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def run_test():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        workspace = root / "skill source"
+        for skill in ("collect-docs", "write-docs"):
+            target = workspace / ".trae" / "skills" / skill
+            target.mkdir(parents=True)
+            (target / "SKILL.md").write_text("# Test Skill\n", encoding="utf-8")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        url = f"http://127.0.0.1:{port}"
+        env = {**os.environ, "KESTRA_LITE_DATA": str(root / "data")}
+        server = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "orchestrator.api.web:app",
+             "--host", "127.0.0.1", "--port", str(port)],
+            env=env,
+        )
+        try:
+            for _ in range(100):
+                if server.poll() is not None:
+                    raise RuntimeError("Web server exited before startup")
+                try:
+                    with urlopen(url + "/workflows", timeout=1):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError("Web server did not start")
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(url + "/")
+                expect(page.get_by_role("link", name="运行 Skill")).to_have_count(0)
+                page.goto(url + "/workflows")
+                expect(page.locator("#workflow-builder")).to_have_count(0)
+                expect(page.locator(".execution-list")).to_be_visible()
+                create = page.locator(".top-actions").get_by_role("link", name="创建 Workflow")
+                expect(create).to_be_visible()
+                create.click()
+                expect(page.locator("#workflow-builder")).to_be_visible()
+                expect(page.locator(".execution-list")).to_have_count(0)
+                expect(page.locator(".top-actions").get_by_role("button", name="保存")).to_be_visible()
+                page.locator(".top-actions").get_by_role("link", name="取消").click()
+                expect(page).to_have_url(url + "/workflows")
+                expect(page.locator("#workflow-builder")).to_have_count(0)
+                create.click()
+                expect(page.locator("#workflow-builder")).to_be_visible()
+                expect(page.locator("#builder-validation")).to_be_hidden()
+                expect(page.locator("#workflow-builder")).not_to_contain_text("只读预览")
+                expect(page.locator("#workflow-builder")).not_to_contain_text("可视化定义 · 最多 20 个 Task")
+                page.locator("#builder-workspace").fill(f"  {workspace}  ")
+                page.locator("#builder-scan").click()
+                expect(page.locator("#builder-scan-status")).to_contain_text("已发现")
+                workflow_name = "模块设计文档 · 审批测试 & + 中文"
+                page.locator("#workflow-name").fill(workflow_name)
+                expect(page.locator("#builder-validation")).to_be_hidden()
+                page.locator("#builder-save").click()
+                expect(page.locator("#builder-validation")).to_contain_text("1 到 20 个 Task")
+                page.locator("#builder-add-skill").click()
+                page.locator("#task-1-name").fill("收集资料")
+                page.locator("#task-1-skill").select_option("collect-docs")
+                page.locator("#task-1-prompt").fill("收集")
+                # Layout regression: full-width builder, aligned single-line inputs,
+                # desktop side-by-side topology and narrow-screen stacking.
+                for width in (1440, 1086, 390):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    boxes = page.evaluate("""() => {
+                        const rect = id => document.querySelector(id).getBoundingClientRect();
+                        const builder = rect("#workflow-builder"), heading = rect(".page-heading");
+                        const editor = rect(".builder-editor"), topology = rect(".builder-topology");
+                        const name = rect("#workflow-name"), directory = rect("#builder-workspace");
+                        const graph = document.querySelector("#builder-graph");
+                        return {builder: builder.width, list: heading.width,
+                                editorRight: editor.right, editorTop: editor.top, editorBottom: editor.bottom,
+                                topologyLeft: topology.left, topologyTop: topology.top,
+                                nameHeight: name.height, directoryHeight: directory.height,
+                                nameTop: name.top, directoryTop: directory.top,
+                                graphWidth: graph.clientWidth, graphScroll: graph.scrollWidth,
+                                documentWidth: document.documentElement.scrollWidth};
+                    }""")
+                    assert abs(boxes["builder"] - boxes["list"]) <= 2, (width, boxes)
+                    assert abs(boxes["nameHeight"] - boxes["directoryHeight"]) <= 2, (width, boxes)
+                    assert boxes["nameHeight"] < 48, (width, boxes)
+                    assert boxes["documentWidth"] <= width + 1, (width, boxes)
+                    if width >= 1086:
+                        assert boxes["topologyLeft"] >= boxes["editorRight"], (width, boxes)
+                        assert abs(boxes["nameTop"] - boxes["directoryTop"]) <= 2, (width, boxes)
+                        assert boxes["graphScroll"] <= boxes["graphWidth"] + 1, (width, boxes)
+                    else:
+                        # Topology sits below the form instead of squeezing both columns.
+                        assert boxes["topologyTop"] >= boxes["editorBottom"] - 1, (width, boxes)
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.locator("#builder-add-approval").click()
+                page.locator("#task-2-name").fill("审核")
+                page.locator("#builder-add-skill").click()
+                page.locator("#task-3-name").fill("写作")
+                page.locator("#task-3-skill").select_option("write-docs")
+                page.locator("#task-3-prompt").fill("写作")
+                page.locator("#task-3-timeout").fill("60")
+                expect(page.locator("#builder-save")).to_be_enabled()
+                expect(page.locator("#builder-graph .graph-node")).to_have_count(3)
+                expect(page.locator("#builder-graph .graph-edge")).to_have_count(2)
+                expect(page.get_by_role("button", name="删除 task-1")).to_be_disabled()
+                # Reordering never changes IDs or dependencies.
+                page.get_by_role("button", name="上移 task-3").click()
+                definition = json.loads(page.locator("#workflow-tasks").input_value())
+                assert [task["id"] for task in definition] == ["task-1", "task-3", "task-2"]
+                assert definition[1]["depends_on"] == ["task-2"]
+                # Adding a back edge must prevent submission and topology generation.
+                page.locator(".builder-card").filter(has=page.locator("#task-1-name")).get_by_label("写作 (task-3)", exact=True).check()
+                expect(page.locator("#builder-graph")).to_contain_text("循环")
+                page.locator("#builder-save").click()
+                expect(page.locator("#builder-validation")).to_contain_text("循环")
+                page.locator(".builder-card").filter(has=page.locator("#task-1-name")).get_by_label("写作 (task-3)", exact=True).uncheck()
+                expect(page.locator("#builder-validation")).to_be_hidden()
+                expect(page.locator("#builder-save")).to_be_enabled()
+                page.locator("#task-3-name").fill("  ")
+                assert json.loads(page.locator("#workflow-tasks").input_value())[1]["name"] == "write-docs"
+                page.locator("#task-3-name").fill("收集资料")
+                expect(page.locator(".builder-card").filter(has=page.locator("#task-2-name")).locator("#task-2-dependency option[value=task-3]")).to_have_text("收集资料 (task-3)")
+                page.locator("#task-3-name").fill("写作")
+                page.get_by_text("查看生成的 JSON Definition", exact=True).click()
+                assert json.loads(page.locator("#builder-json-preview").input_value()) == json.loads(page.locator("#workflow-tasks").input_value())
+                # A failed server response must keep the form intact and lock editing while in flight.
+                pending = []
+                def reject(route):
+                    if route.request.method == "POST":
+                        pending.append(route)
+                    else:
+                        route.continue_()
+                page.route("**/workflows", reject)
+                page.locator("#builder-save").click()
+                expect(page.locator("#task-3-prompt")).to_be_disabled()
+                expect(page.locator("#builder-add-skill")).to_be_disabled()
+                # Wait for the intercepted POST before completing it.
+                for _ in range(50):
+                    if pending:
+                        break
+                    page.wait_for_timeout(100)
+                assert pending, "POST was not intercepted"
+                pending[0].fulfill(status=422, content_type="application/json",
+                                   body=json.dumps({"detail": "validation smoke test"}))
+                expect(page.locator("#builder-error")).to_contain_text("validation smoke test")
+                expect(page.locator("#task-3-prompt")).to_be_enabled()
+                expect(page.locator("#task-3-prompt")).to_have_value("写作")
+                page.unroute("**/workflows", reject)
+                with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/workflows")) as submitted:
+                    page.locator("#builder-save").click()
+                request = submitted.value
+                assert request.headers["content-type"].lower() == "application/x-www-form-urlencoded;charset=utf-8"
+                fields = parse_qs(request.post_data or "", encoding="utf-8", errors="strict")
+                assert fields["name"] == [workflow_name], fields
+                assert fields["source_workspace"] == [str(workspace)]
+                definition = json.loads(fields["tasks_json"][0])
+                assert definition[0]["name"] == "收集资料"
+                assert definition[0]["prompt"] == "收集"
+                row = page.get_by_role("row").filter(has_text=workflow_name)
+                expect(row).to_be_visible()
+                expect(page.locator("#workflow-builder")).to_have_count(0)
+                # A page reload proves the displayed name is read from persistence,
+                # not a temporary client-side value.
+                page.reload()
+                expect(row).to_be_visible()
+                with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
+                    saved_name, saved_json = db.execute("SELECT name, definition_json FROM workflows WHERE name = ?", (workflow_name,)).fetchone()
+                    assert saved_name == workflow_name
+                    assert json.loads(saved_json)["source_workspace"] == str(workspace.resolve())
+                    saved_tasks = json.loads(saved_json)["tasks"]
+                    assert saved_tasks[0]["name"] == "收集资料"
+                    assert saved_tasks[0]["prompt"] == "收集"
+                    assert saved_tasks[1]["prompt"] == "写作"
+                expect(row.get_by_role("textbox")).to_have_count(0)
+                expect(row.get_by_role("combobox")).to_have_count(0)
+                row.get_by_role("button", name="运行").click()
+                dialog = page.locator("#workflow-run-dialog")
+                expect(dialog).to_be_visible()
+                expect(dialog.get_by_role("radio")).to_have_count(2)
+                expect(dialog.get_by_role("radio", name="新建工作区")).to_be_checked()
+                expect(page.locator("#run-source-field")).to_be_hidden()
+                dialog.get_by_role("button", name="取消").click()
+                expect(dialog).to_be_hidden()
+                row.get_by_role("button", name="运行").click()
+                dialog.get_by_role("radio", name="当前目录").check()
+                with page.expect_response(lambda response: "/executions/" in response.url and response.request.method == "GET" and response.request.is_navigation_request()) as navigation:
+                    dialog.get_by_role("button", name="运行").click()
+                assert navigation.value.status == 200
+                expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
+                expect(page.locator("#execution-title")).to_contain_text(workflow_name)
+                with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
+                    actual_workspace, managed = db.execute("SELECT workspace, managed_workspace FROM executions ORDER BY id DESC LIMIT 1").fetchone()
+                    assert actual_workspace == str(workspace.resolve()) and not managed
+                assert not errors, errors
+                browser.close()
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+
+
+if __name__ == "__main__":
+    run_test()

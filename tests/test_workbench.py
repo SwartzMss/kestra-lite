@@ -49,8 +49,14 @@ class WorkbenchStoreTests(unittest.TestCase):
             item.stop()
         self.temp_dir.cleanup()
 
+    def create_single_task_execution(self, skill, prompt, workspace, agent="trae"):
+        workflow_id = store.create_workflow(skill, [
+            {"id": "run", "name": "执行 Skill", "skill": skill, "agent": agent, "prompt": prompt},
+        ])
+        return store.create_workflow_execution(workflow_id, workspace)
+
     def create_and_claim(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review",
             "Review the latest change and summarize findings.",
             str(self.data_dir),
@@ -61,70 +67,6 @@ class WorkbenchStoreTests(unittest.TestCase):
         task = store.claim_next_task(execution_id)
         self.assertIsNotNone(task)
         return execution, task
-
-    def test_skill_phase_confirmation_pauses_and_resumes_the_same_task(self):
-        execution, task = self.create_and_claim()
-        phases = [
-            {
-                "id": "collect",
-                "name": "收集",
-                "confirm_after": True,
-                "confirmation_message": "请确认收集结果。",
-            },
-            {"id": "write", "name": "写作", "confirm_after": False},
-        ]
-        store.initialize_skill_phases(execution["id"], task["id"], phases)
-        store.record_agent_event(execution["id"], {
-            "event": "phase_started",
-            "task_run_id": task["id"],
-            "phase_id": "collect",
-        })
-        store.record_agent_event(execution["id"], {
-            "event": "phase_completed",
-            "task_run_id": task["id"],
-            "phase_id": "collect",
-            "output": {"summary": "已收集 12 个源文件。"},
-        })
-
-        self.assertTrue(store.has_pending_confirmation(execution["id"], task["id"]))
-        store.await_confirmation(execution["id"], task["id"])
-        paused = store.get_execution(execution["id"])
-        self.assertEqual(paused["status"], "awaiting_input")
-        pending = json.loads(paused["pending_input_json"])
-        self.assertEqual(pending["phase_name"], "收集")
-        phase_row = next(
-            row for row in store.get_task_runs(execution["id"])
-            if row["task_type"] == "skill_phase" and row["external_id"].endswith(":collect")
-        )
-        self.assertEqual(phase_row["status"], "succeeded")
-
-        store.resume_execution(execution["id"], "approve", "确认，继续写作。")
-        resumed = store.get_execution(execution["id"])
-        self.assertEqual(resumed["status"], "queued")
-        self.assertEqual(resumed["pending_input_json"], "")
-        claimed_execution = store.claim()
-        resumed_task = store.claim_next_task(execution["id"])
-        self.assertEqual(claimed_execution["id"], execution["id"])
-        self.assertEqual(resumed_task["id"], task["id"])
-        self.assertEqual(resumed_task["definition"]["resume_action"], "approve")
-        self.assertIn("确认，继续写作", resumed_task["definition"]["resume_context"])
-
-    def test_agent_events_require_task_scope_and_step_cannot_complete_phase(self):
-        execution, task = self.create_and_claim()
-        store.initialize_skill_phases(execution["id"], task["id"], [
-            {"id": "gate", "name": "Gate", "confirm_after": True},
-        ])
-        store.record_agent_event(execution["id"], {
-            "event": "phase_started", "task_run_id": task["id"], "phase_id": "gate",
-        })
-        with self.assertRaisesRegex(ValueError, "task_run_id"):
-            store.record_agent_event(execution["id"], {"event": "step_completed", "step_id": "unscoped"})
-        with self.assertRaisesRegex(store.Conflict, "Running step"):
-            store.record_agent_event(execution["id"], {
-                "event": "step_completed", "task_run_id": task["id"], "step_id": "gate",
-            })
-        with self.assertRaisesRegex(store.Conflict, "Required human-confirmation"):
-            store.complete_task_run(execution["id"], task["id"], "done")
 
     def test_terminal_task_closes_nested_agent_steps(self):
         for outcome, expected in (("complete", "cancelled"), ("fail", "failed")):
@@ -168,30 +110,6 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual([Path(row["path"]).read_text(encoding="utf-8") for row in artifacts], ["A", "a"])
         self.assertEqual(len({row["path"].casefold() for row in artifacts}), 2)
 
-    def test_skill_phase_revision_requeues_the_confirmed_phase(self):
-        execution, task = self.create_and_claim()
-        phases = [{"id": "collect", "name": "收集", "confirm_after": True}]
-        store.initialize_skill_phases(execution["id"], task["id"], phases)
-        store.record_agent_event(execution["id"], {
-            "event": "phase_completed",
-            "task_run_id": task["id"],
-            "phase_id": "collect",
-            "output": {"summary": "初版收集结果"},
-        })
-        store.await_confirmation(execution["id"], task["id"])
-        store.resume_execution(execution["id"], "revise", "补充检查配置目录。")
-
-        phase = next(
-            row for row in store.get_task_runs(execution["id"])
-            if row["task_type"] == "skill_phase"
-        )
-        self.assertEqual(phase["status"], "queued")
-        claimed = store.claim()
-        resumed_task = store.claim_next_task(execution["id"])
-        self.assertEqual(claimed["id"], execution["id"])
-        self.assertEqual(resumed_task["definition"]["resume_action"], "revise")
-        self.assertIn("补充检查配置目录", resumed_task["definition"]["resume_context"])
-
     def test_web_rejects_missing_skill_before_creating_execution(self):
         from fastapi import HTTPException
         from orchestrator.skills import SkillNotFound
@@ -201,18 +119,18 @@ class WorkbenchStoreTests(unittest.TestCase):
             side_effect=SkillNotFound("Skill was not found."),
         ):
             with self.assertRaises(HTTPException) as error:
-                web_module.create_execution(
-                    token=web_module.CSRF,
-                    skill_name="missing-skill",
-                    prompt="Run the missing skill.",
-                    workspace=str(self.data_dir),
+                workflow_id = store.create_workflow("Missing", [
+                    {"id": "run", "skill": "missing-skill", "prompt": "Run the missing skill."},
+                ])
+                web_module.create_workflow_execution(
+                    workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode="new",
                 )
 
         self.assertEqual(error.exception.status_code, 422)
         self.assertEqual(store.list_executions(), [])
 
     def test_snapshot_paginates_events_after_execution_is_terminal(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Generate a long event stream.", str(self.data_dir), "trae"
         )
         with store.connection(write=True) as db:
@@ -227,7 +145,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertFalse(second_page["has_more_events"])
 
     def test_event_count_migration_backfills_existing_event_rows(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Migrate event count.", str(self.data_dir), "trae"
         )
         with store.connection(write=True) as db:
@@ -240,7 +158,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(execution["event_count"], 2)
 
     def test_event_retention_keeps_only_the_most_recent_events(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Generate retained events.", str(self.data_dir), "trae"
         )
         total = store.MAX_EVENTS_PER_EXECUTION + store.EVENT_PRUNE_INTERVAL + 5
@@ -275,130 +193,17 @@ class WorkbenchStoreTests(unittest.TestCase):
                 "text/markdown", artifact_path.stat().st_size,
             )
 
-    def test_required_confirmation_phase_cannot_be_skipped_when_task_completes(self):
-        execution, task = self.create_and_claim()
-        store.initialize_skill_phases(execution["id"], task["id"], [
-            {"id": "collect", "name": "收集", "confirm_after": True},
-            {"id": "write", "name": "写作"},
-        ])
-
-        with self.assertRaisesRegex(store.Conflict, "Required human-confirmation"):
-            store.complete_task_run(execution["id"], task["id"], "绕过了确认阶段")
-
-        self.assertEqual(store.get_execution(execution["id"])["status"], "running")
-        current = next(
-            row for row in store.get_task_runs(execution["id"])
-            if row["id"] == task["id"]
-        )
-        self.assertEqual(current["status"], "running")
-
-    def test_required_skill_phase_must_be_reported_before_task_completion(self):
-        execution, task = self.create_and_claim()
-        store.initialize_skill_phases(execution["id"], task["id"], [
-            {"id": "check", "name": "Check sample", "require_report": True},
-        ])
-
-        with self.assertRaisesRegex(store.Conflict, "Check sample"):
-            store.complete_task_run(execution["id"], task["id"], "Agent returned text")
-
-        store.record_agent_event(execution["id"], {
-            "event": "phase_completed",
-            "task_run_id": task["id"],
-            "phase_id": "check",
-        })
-        store.complete_task_run(execution["id"], task["id"], "Sample checked")
-        self.assertTrue(any(
-            row["id"] == task["id"] and row["status"] == "succeeded"
-            for row in store.get_task_runs(execution["id"])
-        ))
-
-    def test_skill_phases_must_be_reported_in_declared_order(self):
-        execution, task = self.create_and_claim()
-        store.initialize_skill_phases(execution["id"], task["id"], [
-            {"id": "collect", "name": "收集"},
-            {"id": "write", "name": "写作"},
-        ])
-
-        with self.assertRaisesRegex(store.Conflict, "declared order"):
-            store.record_agent_event(execution["id"], {
-                "event": "phase_started",
-                "task_run_id": task["id"],
-                "phase_id": "write",
-            })
-
-        store.record_agent_event(execution["id"], {
-            "event": "phase_started",
-            "task_run_id": task["id"],
-            "phase_id": "collect",
-        })
-        store.record_agent_event(execution["id"], {
-            "event": "phase_completed",
-            "task_run_id": task["id"],
-            "phase_id": "collect",
-            "output": {"summary": "已完成收集"},
-        })
-        store.record_agent_event(execution["id"], {
-            "event": "phase_started",
-            "task_run_id": task["id"],
-            "phase_id": "write",
-        })
-
-    def test_worker_pauses_when_cli_fails_after_reporting_confirmation_gate(self):
-        skill_path = (
-            self.data_dir / ".trae" / "skills" / "code-review" / "SKILL.md"
-        )
-        skill_path.write_text(
-            """# Code Review
-
-## Kestra Lite Workflow
-
-~~~json
-{
-  "phases": [
-    {
-      "id": "collect",
-      "name": "收集",
-      "confirm_after": true
-    },
-    {"id": "write", "name": "写作"}
-  ]
-}
-~~~
-""",
-            encoding="utf-8",
-        )
-        execution_id = store.create_execution(
-            "code-review", "Review the repository.", str(self.data_dir), "trae"
-        )
-        execution = store.claim()
-
-        class FailingAfterGateAdapter:
-            def run(self, task_execution, on_output):
-                store.record_agent_event(task_execution["id"], {
-                    "event": "phase_completed",
-                    "task_run_id": task_execution["task_run_id"],
-                    "phase_id": "collect",
-                    "output": {"summary": "收集完成"},
-                })
-                raise RuntimeError("TRAE CLI exited non-zero after reporting the gate.")
-
-        with patch("orchestrator.worker.get_agent_adapter", return_value=FailingAfterGateAdapter()):
-            execute(execution)
-
-        current = store.get_execution(execution_id)
-        self.assertEqual(current["status"], "awaiting_input")
-        self.assertTrue(current["pending_input_json"])
-
-    def test_execution_registers_skill_workflow(self):
+    def test_single_task_uses_normal_workflow(self):
         execution, task = self.create_and_claim()
         row = store.get_execution(execution["id"])
         workflows = store.list_workflows()
         self.assertEqual(row["skill_name"], "code-review")
-        self.assertEqual(row["agent"], "trae")
+        self.assertEqual(row["agent"], "workflow")
         self.assertEqual(row["status"], "running")
         self.assertEqual(task["definition"]["skill"], "code-review")
         self.assertEqual(len(workflows), 1)
-        self.assertEqual(workflows[0]["skill_name"], "code-review")
+        self.assertEqual(workflows[0]["name"], "code-review")
+        self.assertEqual(workflows[0]["task_count"], 1)
 
     def test_agent_can_report_nested_steps_under_current_workflow_task(self):
         execution, task = self.create_and_claim()
@@ -707,7 +512,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(store.get_execution(execution_id)["status"], "failed")
 
     def test_worker_rejects_empty_final_output(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Return a non-empty summary.", str(self.data_dir), "trae"
         )
         execution = store.claim()
@@ -815,27 +620,6 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(retried["workflow_attempt"], 2)
         self.assertEqual(task["definition"]["prompt"], "old prompt")
 
-    def test_worker_recovery_preserves_pending_skill_confirmation(self):
-        execution, task = self.create_and_claim()
-        store.initialize_skill_phases(execution["id"], task["id"], [
-            {"id": "collect", "name": "收集", "confirm_after": True},
-        ])
-        store.record_agent_event(execution["id"], {
-            "event": "phase_completed",
-            "task_run_id": task["id"],
-            "phase_id": "collect",
-            "output": {"summary": "收集结果"},
-        })
-
-        store.recover_worker()
-
-        current = store.get_execution(execution["id"])
-        self.assertEqual(current["status"], "awaiting_input")
-        self.assertTrue(current["pending_input_json"])
-        statuses = {row["id"]: row["status"] for row in store.get_task_runs(execution["id"])}
-        self.assertEqual(statuses[task["id"]], "waiting")
-        self.assertEqual(statuses[execution["root_task_run_id"]], "waiting")
-
     def test_worker_recovery_closes_running_task_and_agent_steps(self):
         execution, task = self.create_and_claim()
         store.record_agent_event(execution["id"], {
@@ -844,18 +628,8 @@ class WorkbenchStoreTests(unittest.TestCase):
             "step_id": "inspect",
             "name": "检查文件",
         })
-        store.initialize_skill_phases(execution["id"], task["id"], [
-            {"id": "first", "name": "First"},
-            {"id": "second", "name": "Second"},
-        ])
-        store.record_agent_event(execution["id"], {
-            "event": "phase_started", "task_run_id": task["id"], "phase_id": "first",
-        })
         store.recover_worker()
         rows = store.get_task_runs(execution["id"])
-        phases = [row for row in rows if row["task_type"] == "skill_phase"]
-        self.assertEqual([row["status"] for row in phases], ["failed", "not_reported"])
-        self.assertTrue(all(row["ended_at"] for row in phases))
         states = {row["task_type"]: row["status"] for row in rows}
         self.assertEqual(states["workflow"], "failed")
         self.assertEqual(states["workflow_task"], "failed")
@@ -1320,7 +1094,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                     ])
 
     def test_claim_quarantines_queued_execution_without_queued_root_and_continues(self):
-        broken_id = store.create_execution(
+        broken_id = self.create_single_task_execution(
             "broken-skill", "This queue record is malformed.", str(self.data_dir), "trae"
         )
         with store.connection(write=True) as db:
@@ -1330,7 +1104,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                 (broken_id,),
             )
 
-        valid_id = store.create_execution(
+        valid_id = self.create_single_task_execution(
             "valid-skill", "This execution should still be claimed.", str(self.data_dir), "trae"
         )
         claimed = store.claim()
@@ -1345,7 +1119,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         ))
 
     def test_worker_retries_task_claim_after_transient_database_busy(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Complete after a transient database lock.", str(self.data_dir), "trae"
         )
         execution = store.claim()
@@ -1415,7 +1189,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(sleep.call_args_list[0].args, (1,))
 
     def test_queued_execution_can_be_cancelled_without_worker(self):
-        execution_id = store.create_execution(
+        execution_id = self.create_single_task_execution(
             "code-review", "Review the change.", str(self.data_dir), "trae"
         )
         self.assertEqual(store.request_cancel_execution(execution_id), "cancelled")
@@ -1449,7 +1223,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertFalse(store.get_artifacts(execution_id))
         self.assertFalse(managed.exists())
         self.assertEqual(original.read_text(encoding="utf-8"), "keep")
-        new_id = store.create_execution("code-review", "Run again.", str(self.data_dir), "trae")
+        new_id = self.create_single_task_execution("code-review", "Run again.", str(self.data_dir), "trae")
         self.assertGreater(new_id, execution_id)
 
     def test_new_workspace_copies_skill_and_leaves_source_files_untouched(self):
@@ -1458,9 +1232,13 @@ class WorkbenchStoreTests(unittest.TestCase):
         source_file = self.data_dir / "project.txt"
         source_file.write_text("original", encoding="utf-8")
 
-        response = web_module.create_execution(
-            token=web_module.CSRF, skill_name="code-review",
-            prompt="", workspace=str(self.data_dir),
+        workflow_id = store.create_workflow("Multi-skill workspace", [
+            {"id": "first", "skill": "code-review", "prompt": "Review"},
+            {"id": "second", "skill": "skill-a", "prompt": "Analyze"},
+            {"id": "third", "skill": "code-review", "prompt": "Review again"},
+        ])
+        response = web_module.create_workflow_execution(
+            workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode="new",
         )
         execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
         self.assertEqual(response.headers["location"], f"/executions/{execution_id}?tab=flow")
@@ -1472,6 +1250,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         sample = new_workspace / ".trae" / "skills" / "code-review" / "sample.txt"
         self.assertEqual(sample.read_text(encoding="utf-8"), "fixture")
         self.assertFalse((new_workspace / "project.txt").exists())
+        self.assertTrue((new_workspace / ".trae" / "skills" / "skill-a" / "SKILL.md").is_file())
         sample.write_text("changed", encoding="utf-8")
         self.assertEqual((source_skill / "sample.txt").read_text(encoding="utf-8"), "fixture")
 
@@ -1480,56 +1259,6 @@ class WorkbenchStoreTests(unittest.TestCase):
         store.delete_execution(execution_id)
         self.assertFalse(new_workspace.exists())
         self.assertEqual(source_file.read_text(encoding="utf-8"), "original")
-
-    def test_worker_saves_stage_documents_before_approval_and_after_resume(self):
-        skill = self.data_dir / ".trae" / "skills" / "code-review" / "SKILL.md"
-        skill.write_text(
-            "# Example\n\n## Kestra Lite Workflow\n\n```json\n"
-            '{"phases":[{"id":"draft","name":"Draft","output_file":"draft.md","confirm_after":true},'
-            '{"id":"finalize","name":"Final","output_file":"final.md"}]}\n```\n',
-            encoding="utf-8",
-        )
-        response = web_module.create_execution(
-            token=web_module.CSRF, skill_name="code-review", prompt="Test notification",
-            workspace=str(self.data_dir), workspace_mode="new",
-        )
-        run = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
-        test = self
-
-        class TextAgent:
-            def run(self, execution, on_output):
-                phase = execution["worker_output_phase"]["id"]
-                if phase == "draft":
-                    with test.assertRaisesRegex(store.Conflict, "completed by the Worker"):
-                        store.record_agent_event(run, {
-                            "event": "phase_completed", "task_run_id": execution["task_run_id"], "phase_id": "draft",
-                        })
-                    text = "# Revised draft" if execution["resume_action"] == "revise" else "# Draft"
-                else:
-                    test.assertEqual(execution["resume_action"], "approve")
-                    text = execution["previous_phase_markdown"]
-                return json.dumps({"markdown": text})
-
-        workspace = Path(store.get_execution(run)["workspace"])
-        with patch("orchestrator.worker.get_agent_adapter", return_value=TextAgent()):
-            execute(store.claim())
-            self.assertEqual(store.get_execution(run)["status"], "awaiting_input")
-            self.assertEqual((workspace / "draft.md").read_text(encoding="utf-8"), "# Draft")
-            self.assertFalse((workspace / "final.md").exists())
-            draft = store.get_artifacts(run)[0]
-            self.assertEqual(draft["name"], "draft.md")
-
-            store.resume_execution(run, "revise", "Update the heading.")
-            execute(store.claim())
-            self.assertEqual(store.get_execution(run)["status"], "awaiting_input")
-            self.assertEqual(Path(draft["path"]).read_text(encoding="utf-8"), "# Draft")
-            self.assertEqual((workspace / "draft.md").read_text(encoding="utf-8"), "# Revised draft")
-
-            store.resume_execution(run, "approve")
-            execute(store.claim())
-        self.assertEqual(store.get_execution(run)["status"], "succeeded")
-        self.assertEqual((workspace / "final.md").read_text(encoding="utf-8"), "# Revised draft")
-        self.assertIn("final.md", [row["name"] for row in store.get_artifacts(run)])
 
     def test_running_execution_cancel_waits_for_worker_finalization(self):
         execution, task = self.create_and_claim()
@@ -1646,6 +1375,8 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(response.headers["location"], f"/executions/{execution_id}?tab=flow")
         request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
         history = web_module.execution_detail(request, execution_id)
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.context["task_input"], "执行 Workflow：ui-flow")
         self.assertEqual(history.context["tab"], "overview")
         self.assertIn("尚未开始", history.body.decode("utf-8"))
         flow = web_module.execution_detail(request, execution_id, tab="flow")
@@ -1655,7 +1386,8 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_confirm_and_retry_redirect_to_flow(self):
         for decision in ("approve", "revise"):
             with self.subTest(decision=decision), patch.object(store, "resume_execution"):
-                response = web_module.confirm_execution(42, web_module.CSRF, decision, "")
+                response = web_module.confirm_execution(42, web_module.CSRF, decision, "", 9)
+                store.resume_execution.assert_called_once_with(42, decision, "", gate_task_run_id=9)
                 self.assertEqual(response.status_code, 303)
                 self.assertEqual(response.headers["location"], "/executions/42?tab=flow")
         with patch.object(store, "retry_execution"):
@@ -1710,6 +1442,215 @@ class WorkbenchStoreTests(unittest.TestCase):
         snapshot = json.loads(web_module.execution_snapshot(execution_id, view="overview").body)
         self.assertEqual(snapshot["overview"]["elapsed_label"], "1m 24s")
 
+    def test_independent_approval_does_not_run_agent_and_passes_outputs(self):
+        workflow = store.create_workflow("atomic", [
+            {"id": "collect", "type": "skill", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            {"id": "write", "type": "skill", "skill": "skill-b", "prompt": "Write", "depends_on": ["review"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
+        calls = []
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                calls.append(execution)
+                return "result-" + execution["skill_name"]
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            self.assertEqual([call["skill_name"] for call in calls], ["skill-a"])
+            self.assertEqual(json.loads(store.get_execution(execution_id)["pending_input_json"])["kind"], "approval")
+            gate = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            self.assertTrue(gate["artifacts"])
+            store.recover_worker()
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            store.resume_execution(execution_id, "approve", "确认意见", gate_task_run_id=gate["task_run_id"])
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual([call["skill_name"] for call in calls], ["skill-a", "skill-b"])
+        self.assertIn("result-skill-a", calls[-1]["dependency_outputs"][0]["text"])
+        self.assertIn("确认意见", calls[-1]["dependency_outputs"][0]["text"])
+        self.assertEqual(calls[-1]["dependency_outputs"][0]["artifacts"][0]["id"], gate["artifacts"][0]["id"])
+        self.assertTrue(all("skill_phases" not in call for call in calls))
+
+    def test_approval_revision_creates_new_attempt_and_keeps_history(self):
+        workflow = store.create_workflow("revision", [
+            {"id": "collect", "type": "skill", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
+        calls = []
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                calls.append(execution)
+                return "result"
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+            gate = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            store.resume_execution(execution_id, "revise", "补充接口", gate_task_run_id=gate["task_run_id"])
+            execute(store.claim())
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            self.assertIn("补充接口", calls[-1]["revision_feedback"])
+            new_gate = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            with self.assertRaises(store.Conflict):
+                store.resume_execution(execution_id, "approve", gate_task_run_id=gate["task_run_id"])
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            self.assertTrue(calls[-1]["revision_artifacts"])
+            store.resume_execution(execution_id, "approve", gate_task_run_id=new_gate["task_run_id"])
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual(len(calls), 2)
+        artifacts = [row for row in store.get_artifacts(execution_id) if row["task_type"] == "workflow_task"]
+        self.assertEqual({row["attempt"] for row in artifacts}, {1, 2})
+
+    def test_revision_feedback_survives_failed_task_retry(self):
+        workflow = store.create_workflow("retry-revision", [
+            {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
+        store.claim()
+        first = store.claim_next_task(execution_id)
+        store.complete_task_run(execution_id, first["id"], "draft")
+        gate = store.claim_next_task(execution_id)
+        with self.assertRaises(store.Conflict):
+            store.complete_task_run(execution_id, gate["id"], "bypass")
+        store.pause_approval(execution_id, gate["id"])
+        store.resume_execution(execution_id, "revise", "fix interface", gate_task_run_id=gate["id"])
+        store.claim()
+        revised = store.claim_next_task(execution_id)
+        store.fail_task_run(execution_id, revised["id"], "temporary error")
+        store.retry_task_run(execution_id, revised["id"])
+        store.claim()
+        retried = store.claim_next_task(execution_id)
+        self.assertIn("fix interface", retried["definition"]["revision_feedback"])
+
+    def test_cancel_waiting_approval_does_not_start_downstream(self):
+        workflow = store.create_workflow("cancel-approval", [
+            {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            {"id": "write", "skill": "skill-b", "prompt": "Write", "depends_on": ["review"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
+        store.claim()
+        first = store.claim_next_task(execution_id)
+        store.complete_task_run(execution_id, first["id"], "draft")
+        gate = store.claim_next_task(execution_id)
+        store.pause_approval(execution_id, gate["id"])
+        self.assertEqual(store.request_cancel_execution(execution_id), "cancelled")
+        with self.assertRaises(store.Conflict):
+            store.resume_execution(execution_id, "approve", gate_task_run_id=gate["id"])
+        self.assertIsNone(store.claim())
+        rows = [row for row in store.get_task_runs(execution_id) if row["task_type"] == "workflow_task"]
+        self.assertEqual([row["status"] for row in rows], ["succeeded", "cancelled", "cancelled"])
+
+    def test_all_dependencies_keep_artifact_references_when_text_is_long(self):
+        prompt = TraeAdapter._build_prompt({
+            "skill_name": "skill-a", "prompt": "Run",
+            "dependency_outputs": [
+                {"name": "Long", "task_id": "a", "text": "x" * 40000},
+                {"name": "Next", "task_id": "b", "text": "important",
+                 "artifacts": [{"name": "report.md", "path": "/archive/report.md"}]},
+            ],
+        }, "helper")
+        self.assertIn("important", prompt)
+        self.assertIn("/archive/report.md", prompt)
+        self.assertIn("上游输出已截断", prompt)
+
+    def test_approval_requires_skill_dependency(self):
+        with self.assertRaises(ValueError):
+            store.validate_workflow_tasks([{"id": "review", "type": "approval", "depends_on": []}])
+        tasks = store.validate_workflow_tasks([
+            {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+        ])
+        self.assertEqual(tasks[0]["type"], "skill")
+
+    def test_single_skill_ignores_internal_phase_declarations(self):
+        skill = self.data_dir / ".trae" / "skills" / "code-review" / "SKILL.md"
+        skill.write_text("# Example\n\n## 阶段一：分析\n等待用户确认\n", encoding="utf-8")
+        execution_id = self.create_single_task_execution("code-review", "Run", str(self.data_dir))
+        calls = []
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                calls.append(execution)
+                return "x" * 5000
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(any(row["task_type"] == "skill_phase" for row in store.get_task_runs(execution_id)))
+
+    def test_agent_cannot_trigger_an_approval_with_phase_event(self):
+        execution, task = self.create_and_claim()
+        with self.assertRaises(ValueError):
+            store.record_agent_event(execution["id"], {"event": "phase_completed", "task_run_id": task["id"], "phase_id": "gate"})
+        self.assertEqual(store.get_execution(execution["id"])["status"], "running")
+
+    def test_visual_builder_definition_uses_existing_create_and_run_contract(self):
+        skills = web_module.skills_for_workspace(str(self.data_dir))
+        self.assertIn("skill-a", skills["skills"])
+        tasks = [
+            {"id": "task-1", "type": "skill", "name": "Collect", "skill": "skill-a",
+             "prompt": "Collect", "depends_on": []},
+            {"id": "task-2", "type": "approval", "name": "Review",
+             "depends_on": ["task-1"], "message": "Review result"},
+            {"id": "task-3", "type": "skill", "name": "Write", "skill": "skill-b",
+             "prompt": "Write", "depends_on": ["task-2"], "timeout_seconds": 60},
+        ]
+        response = web_module.create_workflow(web_module.CSRF, "Visual workflow", json.dumps(tasks), str(self.data_dir))
+        self.assertEqual(response.status_code, 303)
+        workflow = next(row for row in store.list_workflows() if row["name"] == "Visual workflow")
+        saved = json.loads(store.get_workflow(workflow["id"])["definition_json"])["tasks"]
+        self.assertEqual(saved, store.validate_workflow_tasks(tasks))
+        self.assertEqual(workflow["source_workspace"], str(self.data_dir.resolve()))
+        launch = web_module.create_workflow_execution(workflow["id"], web_module.CSRF, workspace_mode="current")
+        self.assertEqual(launch.status_code, 303)
+        self.assertTrue(launch.headers["location"].endswith("?tab=flow"))
+
+    def test_legacy_shortcut_history_preserved_but_not_runnable_definition(self):
+        from fastapi import HTTPException
+        workflow_id = store.create_workflow("legacy shortcut", [
+            {"id": "run", "skill": "code-review", "prompt": "Old run"},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        with store.connection(write=True) as db:
+            db.execute("UPDATE workflows SET agent='trae' WHERE id=?", (workflow_id,))
+            db.execute("UPDATE executions SET agent='trae' WHERE id=?", (execution_id,))
+        self.assertEqual(store.list_workflows(), [])
+        self.assertEqual(store.get_execution(execution_id)["status"], "queued")
+        self.assertEqual(len(store.list_executions()), 1)
+        with self.assertRaises(HTTPException) as error:
+            web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir))
+        self.assertEqual(error.exception.status_code, 404)
+        self.assertEqual(len(store.get_task_runs(execution_id)), 2)
+
+    def test_workflow_workspace_mode_is_explicit(self):
+        from fastapi import HTTPException
+        workflow_id = store.create_workflow("Modes", [
+            {"id": "run", "skill": "code-review", "prompt": "Run"},
+        ])
+        with self.assertRaises(HTTPException):
+            web_module.create_workflow_execution(workflow_id, web_module.CSRF, workspace_mode="current")
+        for mode in ("current", "new"):
+            result = web_module.create_workflow_execution(workflow_id, web_module.CSRF,
+                str(self.data_dir) if mode == "current" else "", workspace_mode=mode)
+            execution_id = int(urlsplit(result.headers["location"]).path.rsplit("/", 1)[-1])
+            execution = store.get_execution(execution_id)
+            self.assertEqual(execution["sandbox_mode"], "workspace-write")
+            self.assertEqual(bool(execution["managed_workspace"]), mode == "new")
+            if mode == "current":
+                self.assertEqual(execution["workspace"], str(self.data_dir.resolve()))
+            else:
+                self.assertTrue((Path(execution["workspace"]) / ".trae" / "skills" / "code-review" / "SKILL.md").is_file())
+        saved = json.loads(store.get_workflow(workflow_id)["definition_json"])
+        self.assertEqual(saved["source_workspace"], str(self.data_dir.resolve()))
+        # A caller cannot silently replace an already configured source.
+        response = web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir / "missing"), workspace_mode="current")
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        self.assertEqual(store.get_execution(execution_id)["workspace"], str(self.data_dir.resolve()))
+        with self.assertRaises(HTTPException):
+            web_module.create_workflow_execution(workflow_id, web_module.CSRF, workspace_mode="unknown")
+
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
         self.assertTrue((UI_DIR / "templates" / "detail.html").is_file())
@@ -1719,7 +1660,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertTrue((UI_DIR / "templates" / "workflows.html").is_file())
         paths = {route.path for route in app.routes}
         expected = {
-            "/", "/workflows", "/executions", "/executions/{execution_id}",
+            "/", "/workflows", "/executions/{execution_id}",
             "/workflows/{workflow_id}/executions",
             "/api/executions/{execution_id}/events",
             "/api/executions/{execution_id}/snapshot",
@@ -1729,6 +1670,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             "/executions/{execution_id}/tasks/{task_run_id}/retry",
         }
         self.assertTrue(expected.issubset(paths))
+        self.assertNotIn("/executions", paths)
 
 
 if __name__ == "__main__":

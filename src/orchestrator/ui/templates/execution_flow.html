@@ -3,7 +3,7 @@
 {%- endmacro %}
 {% set kinds = {'workflow_task': '任务', 'agent_step': '子步骤'} %}
 {% macro node(task, show_dependencies=true) %}
-  {% set kind = kinds.get(task.task_type) %}
+  {% set kind = '人工确认' if task.task_kind == 'approval' else kinds.get(task.task_type) %}
   <li class="flow-node {{ task.status }}" style="--depth: {{ [task.depth, 4]|min }}" data-task-run-id="{{ task.id }}">
     <a href="#run-{{ task.id }}" class="flow-node-name">
       <span class="flow-node-dot" aria-hidden="true"></span><strong>{{ task.name }}</strong>
@@ -56,7 +56,7 @@
       <th scope="row" style="--depth: {{ [task.depth, 4]|min }}">
         <details class="gantt-details">
           <summary>{{ task.name }}</summary>
-          {% if kinds.get(task.task_type) %}<p>{{ kinds[task.task_type] }}</p>{% endif %}
+          {% if task.task_kind == "approval" %}<p>人工确认</p>{% elif kinds.get(task.task_type) %}<p>{{ kinds[task.task_type] }}</p>{% endif %}
           {% if task.attempt > 1 %}<p>第 {{ task.attempt }} 次尝试</p>{% endif %}
           {% if task.reused_from_task_run_id %}<p>复用历史结果 #{{ task.reused_from_task_run_id }}</p>{% endif %}
           {% if task.started_at %}<p>开始于 {{ task.started_at|beijing_time }}</p>{% endif %}
