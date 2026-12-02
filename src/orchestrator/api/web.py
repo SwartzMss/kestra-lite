@@ -82,8 +82,8 @@ def protect(token):
         raise HTTPException(403, "表单已过期，请刷新页面。")
 
 
-def redirect_execution(execution_id):
-    return RedirectResponse(f"/executions/{execution_id}?tab=flow", status_code=303)
+def redirect_execution(execution_id, tab="flow"):
+    return RedirectResponse(f"/executions/{execution_id}?tab={tab}", status_code=303)
 
 
 def _resolve_workspace(workspace):

@@ -20,17 +20,17 @@ def beijing_time(value):
     timestamp = _timestamp(value)
     if timestamp is None:
         return value or "—"
-    return datetime.fromtimestamp(timestamp, BEIJING_TIME).strftime("%Y-%m-%d %H:%M:%S")
+    time = datetime.fromtimestamp(timestamp, BEIJING_TIME)
+    return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _duration_text(seconds):
+    seconds = max(0, seconds)
     if 0 < seconds < 1:
         return "< 1s"
-    hours, remainder = divmod(max(0, int(seconds)), 3600)
+    hours, remainder = divmod(int(seconds), 3600)
     minutes, seconds = divmod(remainder, 60)
-    parts = [f"{value}{unit}" for value, unit in (
-        (hours, "h"), (minutes, "m"), (seconds, "s"),
-    ) if value]
+    parts = [f"{value}{unit}" for value, unit in ((hours, "h"), (minutes, "m"), (seconds, "s")) if value]
     return " ".join(parts) or "0s"
 
 
@@ -106,13 +106,13 @@ def flow_view(execution, task_runs, confirmations=None):
             if row["start_time"] is not None and start is not None else 0
         )
         row["offset"] = min(100, 100 * offset / scale)
-        row["offset_label"] = _duration_text(offset) if offset else "0s"
+        row["offset_label"] = _duration_text(offset)
         row["width"] = min(100, 100 * (row["duration"] or 0) / scale)
     return {
         "rows": rows,
         "phase_chain": phase_chain,
         "has_timed_phases": any(row["task_type"] == "skill_phase" and row["duration"] is not None for row in rows),
-        "ticks": [(round(100 * index / 4), _duration_text(span * index / 4) if index else "0s")
+        "ticks": [(round(100 * index / 4), _duration_text(span * index / 4))
                   for index in range(5)] if span > 0 else [(0, "0s")],
         "current_attempt": max((task["attempt"] for task in roots.values()), default=1),
     }
@@ -151,7 +151,7 @@ def execution_overview(execution, task_runs):
     elapsed = max(0, end - start) if start is not None else None
     return {
         "elapsed_seconds": round(elapsed) if elapsed is not None else None,
-        "elapsed_label": _duration_text(elapsed) if elapsed is not None else None,
+        "elapsed_label": _duration_text(elapsed) if elapsed is not None else "尚未开始",
         "kind": "阶段" if phases else "任务",
         "total": len(steps),
         "completed": sum(step["status"] == "succeeded" for step in steps),
