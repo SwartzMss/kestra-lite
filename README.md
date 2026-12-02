@@ -94,6 +94,8 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 | TOML 的 `[workspace].root` | 数据目录下的 `workspaces/` | 自定义每次执行的工作区根目录。取消配置文件中 `root` 行的注释即可设置，相对路径以配置文件所在目录为基准。 |
 | `KESTRA_LITE_BASE_URL` 环境变量 | `http://127.0.0.1:8000` | Worker 为 Agent 生成事件上报地址时使用。调整 Web 端口时同步设置。 |
 
+在 Workflows 列表点击「删除」并确认后，该 Workflow 会从列表移除，已有执行仍可继续，历史记录和产物仍可查看。
+
 在「执行记录」中可以查看状态、取消执行或重试失败任务。任务级重试会复用不受影响的成功结果；整次重试会从头执行。删除已结束的执行会一并清理该次的工作区和归档产物。
 
 **运行权限**：Windows 上 TRAE CLI 使用 `danger-full-access`，可访问运行账号有权限读写的其他文件，请使用可信 Skill。Linux / macOS 上新执行请求 `workspace-write`。各平台的 CLI 审批策略均为 `never`；业务上的人工确认由 Workflow 中的确认节点处理。

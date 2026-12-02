@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS workflows (
     definition_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TEXT,
     UNIQUE (skill_name, agent)
 );
 CREATE TABLE IF NOT EXISTS executions (
@@ -129,6 +130,9 @@ def initialize():
     with connection() as db:
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(SCHEMA)
+    with connection(write=True) as db:
+        if "deleted_at" not in {row["name"] for row in db.execute("PRAGMA table_info(workflows)")}:
+            db.execute("ALTER TABLE workflows ADD COLUMN deleted_at TEXT")
     _migrate_task_run_reuse_metadata()
     _migrate_pending_input_metadata()
     _migrate_event_count()
@@ -513,8 +517,19 @@ def _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode="read
 def get_workflow(workflow_id):
     with connection() as db:
         return db.execute(
-            "SELECT * FROM workflows WHERE id = ?", (workflow_id,)
+            "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow' AND deleted_at IS NULL", (workflow_id,)
         ).fetchone()
+
+
+def delete_workflow(workflow_id):
+    with connection(write=True) as db:
+        changed = db.execute(
+            """UPDATE workflows SET deleted_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND agent = 'workflow' AND deleted_at IS NULL""",
+            (workflow_id,),
+        ).rowcount
+        if not changed:
+            raise LookupError("Workflow 不存在或已删除。")
 
 
 def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only", managed_workspace=False):
@@ -524,7 +539,7 @@ def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only
         raise ValueError("新建工作区必须使用 workspace-write 模式。")
     with connection(write=True) as db:
         workflow = db.execute(
-            "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow'",
+            "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow' AND deleted_at IS NULL",
             (workflow_id,),
         ).fetchone()
         if workflow is None:
@@ -1659,7 +1674,7 @@ def list_workflows():
             """SELECT w.*, COUNT(e.id) AS execution_count,
                MAX(e.created_at) AS last_execution_at
                FROM workflows w LEFT JOIN executions e ON e.workflow_id = w.id
-               WHERE w.agent = 'workflow'
+               WHERE w.agent = 'workflow' AND w.deleted_at IS NULL
                GROUP BY w.id ORDER BY last_execution_at DESC, w.name"""
         ).fetchall()
     result = []

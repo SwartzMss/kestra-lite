@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}删除 Workflow · Kestra Lite{% endblock %}
+{% block content %}
+<div class="content">
+  <section class="surface launch-form">
+    <h1 id="delete-title">删除 Workflow「{{ workflow.name }}」？</h1>
+    <p id="delete-effect" class="muted">删除后无法再运行此 Workflow。已有执行记录、日志和产物将保留。排队中、运行中或等待人工确认的执行可以继续。</p>
+    <form action="/workflows/{{ workflow.id }}/delete" method="post" class="inline-form" aria-labelledby="delete-title" aria-describedby="delete-effect">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <a class="button ghost" href="/workflows">取消</a>
+      <button class="danger" type="submit">确认删除</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

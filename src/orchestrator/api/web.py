@@ -149,6 +149,26 @@ def create_workflow(
     return RedirectResponse("/workflows", status_code=303)
 
 
+@app.get("/workflows/{workflow_id}/delete")
+def confirm_delete_workflow(request: Request, workflow_id: int):
+    workflow = store.get_workflow(workflow_id)
+    if workflow is None:
+        raise HTTPException(404, "Workflow 不存在或已删除。")
+    return templates.TemplateResponse(
+        request=request, name="delete_workflow.html", context={"workflow": workflow}
+    )
+
+
+@app.post("/workflows/{workflow_id}/delete")
+def delete_workflow(workflow_id: int, token: str = Form(max_length=128)):
+    protect(token)
+    try:
+        store.delete_workflow(workflow_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    return RedirectResponse("/workflows", status_code=303)
+
+
 @app.post("/workflows/{workflow_id}/executions")
 def create_workflow_execution(
     workflow_id: int,
@@ -156,7 +176,7 @@ def create_workflow_execution(
 ):
     protect(token)
     workflow = store.get_workflow(workflow_id)
-    if workflow is None or workflow["agent"] != "workflow":
+    if workflow is None:
         raise HTTPException(404, "Workflow 不存在。")
     managed = None
     execution_id = None
