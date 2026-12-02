@@ -1,3 +1,0 @@
-[workspace]
-# 相对路径以 kestra-lite.toml 所在目录为基准
-root = "./workspaces"

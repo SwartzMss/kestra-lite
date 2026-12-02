@@ -186,14 +186,9 @@ python "<event-helper-path>" artifact --path "report.md"
 ## 配置与数据
 
 - 不需要 KESTRA_LITE_REPO 或 KESTRA_LITE_WIKI_API。
-部署者可将仓库的 `kestra-lite.example.toml` 复制为 Web 启动目录下的 `kestra-lite.toml`，设置运行工作区的根目录。例如：
+仓库根目录自带 `kestra-lite.toml`。从仓库根目录启动 Web 即可使用默认配置，每次运行的工作区位于数据目录下的 `workspaces/`，默认是 `.kestra-lite/workspaces/`。修改 `KESTRA_LITE_DATA` 时，默认工作区也随之移动。
 
-```toml
-[workspace]
-root = "./workspaces"
-```
-
-相对路径以配置文件所在目录为基准。省略配置时使用数据目录下的 `workspaces/`。Web 在根目录下为每次执行创建子目录，Worker 以该子目录启动 CLI。
+如需单独存放工作区，在 `kestra-lite.toml` 的 `[workspace]` 中取消 `root` 行的注释并填写路径。相对路径以配置文件所在目录为基准。Web 在根目录下为每次执行创建子目录，Worker 以该子目录启动 CLI。
 
 - KESTRA_LITE_DATA 可选，用于指定 SQLite 和产物存储目录；默认是当前目录下的 .kestra-lite/。
 - KESTRA_LITE_BASE_URL 可选，只有 Web 与 Worker 之间不能通过默认的 http://127.0.0.1:8000 通信时才需要设置。
