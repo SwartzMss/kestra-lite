@@ -381,7 +381,7 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task '{task_id}' 的 message 仅用于 approval。")
         raw_skill = raw.get("skill")
         raw_agent = raw.get("agent", "trae")
-        raw_prompt = raw.get("prompt")
+        raw_prompt = raw.get("prompt", "")
         if not all(isinstance(value, str) for value in (raw_name, raw_skill, raw_agent, raw_prompt)):
             raise ValueError(f"Task '{task_id}' 的 name、skill、agent 和 prompt 必须是字符串。")
         name = raw_name.strip()
@@ -394,8 +394,8 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task '{task_id}' 的 skill 名称格式无效。")
         if agent != "trae":
             raise ValueError(f"当前仅支持 trae Agent，Task '{task_id}' 使用了 {agent}。")
-        if not prompt or len(prompt) > 20000:
-            raise ValueError(f"Task '{task_id}' 的 prompt 长度必须为 1 到 20000。")
+        if len(prompt) > 20000:
+            raise ValueError(f"Task '{task_id}' 的 prompt 长度不能超过 20000。")
         depends_on = raw.get("depends_on", [])
         if (
             not isinstance(depends_on, list)
@@ -449,24 +449,41 @@ def validate_workflow_tasks(tasks):
     return normalized
 
 
-def create_workflow(name, tasks):
+def _workflow_definition(name, tasks):
     name = str(name).strip()
     if not name or len(name) > 120:
         raise ValueError("Workflow 名称长度必须为 1 到 120。")
     tasks = validate_workflow_tasks(tasks)
-    slug = "workflow-" + secrets.token_hex(5)
     definition = {
         "type": "agent_dag",
         "version": 1,
         "tasks": tasks,
     }
+    return name, json.dumps(definition, ensure_ascii=False)
+
+
+def create_workflow(name, tasks):
+    name, definition = _workflow_definition(name, tasks)
+    slug = "workflow-" + secrets.token_hex(5)
     with connection(write=True) as db:
         workflow_id = db.execute(
             """INSERT INTO workflows (name, skill_name, agent, definition_json)
                VALUES (?, ?, 'workflow', ?)""",
-            (name, slug, json.dumps(definition, ensure_ascii=False)),
+            (name, slug, definition),
         ).lastrowid
         return workflow_id
+
+
+def update_workflow(workflow_id, name, tasks):
+    name, definition = _workflow_definition(name, tasks)
+    with connection(write=True) as db:
+        changed = db.execute(
+            """UPDATE workflows SET name = ?, definition_json = ?
+               WHERE id = ? AND agent = 'workflow' AND deleted_at IS NULL""",
+            (name, definition, workflow_id),
+        ).rowcount
+        if not changed:
+            raise LookupError("Workflow 不存在或已删除。")
 
 
 def _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode="read-only", managed_workspace=False):
@@ -1658,8 +1675,7 @@ def retry_execution(execution_id):
 def list_executions(query="", status=""):
     with connection() as db:
         return db.execute(
-            """SELECT e.*, w.name AS workflow_name FROM executions e
-               JOIN workflows w ON w.id = e.workflow_id
+            """SELECT e.* FROM executions e
                WHERE (? = '' OR e.status = ?)
                  AND (? = '' OR instr(lower(e.skill_name), lower(?))
                       OR instr(lower(e.prompt), lower(?)) OR CAST(e.id AS TEXT) = ?)
@@ -1692,8 +1708,7 @@ def list_workflows():
 def get_execution(execution_id):
     with connection() as db:
         return db.execute(
-            """SELECT e.*, w.name AS workflow_name FROM executions e
-               JOIN workflows w ON w.id = e.workflow_id WHERE e.id = ?""",
+            "SELECT * FROM executions WHERE id = ?",
             (execution_id,),
         ).fetchone()
 

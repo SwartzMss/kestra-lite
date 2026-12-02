@@ -36,10 +36,11 @@
   }
   function validate(tasks, name, skills, scanned) {
     if (!name.trim() || name.trim().length > 120) return "请输入有效的 Workflow 名称。";
-    if (!tasks.length || tasks.length > MAX_TASKS) return "请配置 1 到 20 个 Task。";
+    if (!tasks.length) return "请至少添加一个 Skill 任务。";
+    if (tasks.length > MAX_TASKS) return "一个 Workflow 最多可添加 20 个任务。";
     const graph = topology(tasks);
     if (graph.error) return graph.error;
-    if (!scanned) return "请先刷新 Skill 列表。";
+    if (!scanned) return "Skill 列表尚未加载。";
     for (const task of tasks) {
       const label = task.name.trim() || task.id;
       if (task.name.trim().length > 120) return label + "：名称过长。";
@@ -49,7 +50,7 @@
         if (task.message.length > 1000) return label + "：确认消息过长。";
       } else {
         if (!skills.includes(task.skill)) return label + "：请选择列表中可用的 Skill。";
-        if (!task.prompt.trim() || task.prompt.trim().length > 20000) return label + "：请输入有效的 Prompt。";
+        if (task.prompt.trim().length > 20000) return label + "：Prompt 不能超过 20000 个字符。";
         if (task.timeout_seconds !== null && (!Number.isInteger(task.timeout_seconds) || task.timeout_seconds < 1 || task.timeout_seconds > 86400))
           return label + "：超时须为 1–86400 秒的整数。";
       }
@@ -125,8 +126,8 @@
   const cards = get("builder-cards"), graph = get("builder-graph"), name = get("workflow-name");
   const scanStatus = get("builder-scan-status");
   const save = get("builder-save"), errorNode = get("builder-error"), controls = get("builder-controls");
-  const tasks = [];
-  let serial = 0, skills = [], scanned = false, request, saving = false, validationRequested = false;
+  const tasks = JSON.parse(get("workflow-tasks").value);
+  let serial = 0, skills = [], scanned = false, saving = false, validationRequested = false;
   const element = (tag, text, cls) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -175,7 +176,6 @@
   }
   function renderCards() {
     cards.replaceChildren();
-    if (!tasks.length) cards.append(element("p", "添加第一个 Skill Task 开始定义工作流。", "muted"));
     tasks.forEach((task, index) => {
       const card = element("article", undefined, "builder-card");
       card.dataset.type = task.type;
@@ -199,7 +199,9 @@
         select.value = task.skill;
         select.addEventListener("change", () => edit(task, "skill", select.value));
         field(card, "Skill", select, task.id + "-skill");
-        field(card, "Prompt", input(task, "prompt", "textarea", 20000), task.id + "-prompt");
+        const prompt = input(task, "prompt", "textarea", 20000);
+        prompt.placeholder = "留空时按 Skill 的说明执行";
+        field(card, "Prompt（选填）", prompt, task.id + "-prompt");
         const timeout = input(task, "timeout_seconds", "number");
         timeout.min = "1"; timeout.max = "86400"; timeout.step = "1"; timeout.placeholder = "不限制";
         field(card, "超时（秒，选填）", timeout, task.id + "-timeout");
@@ -218,10 +220,9 @@
         select.value = task.depends_on[0] || "";
         select.addEventListener("change", () => {task.depends_on = select.value ? [select.value] : []; updateViews(); updateDeletes();});
         field(card, "前置 Skill Task", select, task.id + "-dependency");
-      } else {
+      } else if (candidates.length) {
         const group = element("fieldset", undefined, "builder-dependencies");
         group.append(element("legend", "前置依赖（可多选）"));
-        if (!candidates.length) group.append(element("small", "无其他节点", "muted"));
         candidates.forEach(other => {
           const checkbox = element("input");
           checkbox.type = "checkbox";
@@ -258,9 +259,10 @@
   }
   function renderTopology() {
     graph.replaceChildren();
+    graph.classList.toggle("is-empty", tasks.length === 0);
     const model = graphLayout(tasks);
     if (model.error || !tasks.length) {
-      graph.append(element("p", model.error || "添加 Task 后显示依赖拓扑。", model.error ? "error-text" : "muted"));
+      graph.append(element("p", model.error || "添加任务后显示依赖关系", model.error ? "error-text" : "muted"));
       return;
     }
     const {width,height,positions,edges,nodeWidth:W,nodeHeight:H}=model;
@@ -274,11 +276,12 @@
       const {x,y}=positions.get(task.id);
       const g=svgNode("g", {});
       const title=taskName(task);
-      g.append(svgNode("title",{},title+" ("+task.id+")"));
+      const kind = task.type === "approval" ? "Approval" : task.skill || "Skill Task";
+      const subtitle = title === task.id ? kind : task.id;
+      g.append(svgNode("title", {}, title + " · " + kind + " (" + task.id + ")"));
       g.append(svgNode("rect",{x,y,width:W,height:H,rx:6,class:"graph-node "+task.type}));
-      g.append(svgNode("text",{x:x+W/2,y:y+25,"text-anchor":"middle",class:"graph-name"},short(title,12)));
-      g.append(svgNode("text",{x:x+W/2,y:y+45,"text-anchor":"middle",class:"graph-kind "+task.type},short(task.type==="approval"?"Approval":task.skill||"Skill Task",22)));
-      g.append(svgNode("text",{x:x+W/2,y:y+62,"text-anchor":"middle",class:"graph-kind"},task.id));
+      g.append(svgNode("text",{x:x+W/2,y:y+30,"text-anchor":"middle",class:"graph-name"},short(title,12)));
+      g.append(svgNode("text",{x:x+W/2,y:y+50,"text-anchor":"middle",class:"graph-kind "+task.type},short(subtitle,22)));
       svg.append(g);
     });
     graph.append(svg);
@@ -286,53 +289,45 @@
   function updateViews() {
     const json = serialize(tasks);
     get("workflow-tasks").value = json;
-    get("builder-json-preview").value = serialize(tasks, true);
     const issue = validate(tasks, name.value, skills, scanned);
     const status = get("builder-validation");
     status.textContent = validationRequested && !saving ? issue : "";
     status.hidden = !status.textContent;
     save.textContent = saving ? "保存中…" : "保存";
     save.disabled = saving;
+    get("builder-add-skill").classList.toggle("primary", tasks.length === 0);
     get("builder-add-skill").disabled = tasks.length >= MAX_TASKS;
-    get("builder-add-skill").title = tasks.length >= MAX_TASKS ? "最多 20 个 Task" : "";
+    get("builder-add-skill").title = tasks.length >= MAX_TASKS ? "最多可添加 20 个任务" : "";
     get("builder-add-approval").disabled = tasks.length >= MAX_TASKS || !tasks.some(t=>t.type==="skill");
     renderTopology();
   }
   function refresh() {renderCards(); updateDeletes(); updateViews();}
   function add(type) {
     if (tasks.length >= MAX_TASKS || (type === "approval" && !tasks.some(t=>t.type==="skill"))) return;
-    tasks.push(newTask(tasks, type, "task-"+(++serial)));
+    let id;
+    do {
+      id = "task-" + (++serial);
+    } while (tasks.some(task => task.id === id));
+    tasks.push(newTask(tasks, type, id));
     refresh();
   }
   async function scan() {
-    if (saving) return;
-    request?.abort();
-    const current = new AbortController();
-    request = current;
-    scanned = false; skills = []; scanStatus.hidden = false; scanStatus.textContent = "正在扫描 Skill…"; refresh();
     try {
-      const response = await fetch("/skills",{signal:current.signal,cache:"no-store"});
+      const response = await fetch("/skills",{cache:"no-store"});
       const data=await response.json();
-      if (current.signal.aborted) return;
       if (!response.ok) throw new Error(typeof data.detail==="string"?data.detail:"Skill 扫描失败。");
       if (!Array.isArray(data.skills) || !data.skills.every(skill => typeof skill === "string")) throw new Error("Skill 扫描返回格式无效。");
       skills=data.skills; scanned=true;
-      scanStatus.textContent=skills.length?"已发现 "+skills.length+" 个 Skill。":"暂无可用 Skill，请联系部署者。";
+      scanStatus.textContent = skills.length ? "" : "暂无可用 Skill，请联系部署者。";
     } catch (err) {
-      if (current.signal.aborted) return;
-      scanStatus.textContent=err instanceof TypeError?"扫描失败，请重试。":err.message;
+      scanStatus.textContent=err instanceof TypeError?"Skill 列表加载失败，请刷新页面。":err.message;
     }
+    scanStatus.hidden = !scanStatus.textContent;
     refresh();
   }
-  get("builder-scan").addEventListener("click",scan);
   name.addEventListener("input",updateViews);
   get("builder-add-skill").addEventListener("click",()=>add("skill"));
   get("builder-add-approval").addEventListener("click",()=>add("approval"));
-  get("builder-copy").addEventListener("click",async()=>{
-    const preview=get("builder-json-preview");
-    try {await navigator.clipboard.writeText(preview.value);get("builder-copy-status").textContent="已复制。";}
-    catch {preview.focus();preview.select();get("builder-copy-status").textContent="请按 Ctrl+C 或 Cmd+C 复制选中内容。";}
-  });
   form.addEventListener("submit",async event=>{
     event.preventDefault();
     if (saving) return;
@@ -354,9 +349,9 @@
       const response=await fetch(form.action,{method:"POST",body:payload,headers:{"Content-Type":"application/x-www-form-urlencoded;charset=UTF-8"}});
       if (!response.ok) {
         const data=await response.json().catch(()=>({}));
-        throw new Error(typeof data.detail==="string"?data.detail:"创建失败，请检查输入后重试（HTTP "+response.status+"）。");
+        throw new Error(typeof data.detail==="string"?data.detail:"保存失败，请检查输入后重试（HTTP "+response.status+"）。");
       }
-      if (!response.redirected) throw new Error("未收到预期的创建结果，请先检查 Workflow 列表。");
+      if (!response.redirected) throw new Error("未收到预期的保存结果，请先检查 Workflow 列表。");
       window.location.assign(response.url);
     } catch(err) {
       errorNode.textContent=err instanceof TypeError?"请求失败，请先检查 Workflow 列表，再决定是否重试。":err.message;

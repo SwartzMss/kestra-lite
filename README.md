@@ -43,7 +43,7 @@ python3 -m venv .venv
 ### 3. 创建、运行、查看结果
 
 1. 打开 [Workflows](http://127.0.0.1:8000/workflows)，点击右上角「创建 Workflow」，填写名称。
-2. 点击「＋ Skill Task」，选择 `kestra-smoke`，Prompt 填「按 Skill 说明读取样例并返回结果」。如果刚安装的 Skill 没出现，点击「刷新 Skill 列表」。
+2. 点击「＋ Skill Task」，选择 `kestra-smoke`，Prompt 填「按 Skill 说明读取样例并返回结果」。如果刚安装的 Skill 没出现，刷新页面。
 3. 点击「保存」，回到列表后点击「运行」。系统自动分配工作区并打开执行详情。
 4. 执行成功后，在「产物」中下载 `最终结果.md`。内容应为 `KESTRA_TRAE_SMOKE_OK`。如果执行一直停在「排队中」，先检查第二个终端的 Worker 是否已启动。
 
@@ -62,7 +62,7 @@ python3 -m venv .venv
 - **确认并继续**：意见可留空。最终稿节点会收到草案和确认意见。
 - **退回上游任务修改**：填写具体修改要求，例如「补上活动开始时间」。Worker 会把上一版草案和意见交给上游 Skill 重跑，之后再次等待确认。各次尝试的产物均可追溯。
 
-每个 Workflow 支持 1–20 个节点。一个 Skill Task 对应一次 TRAE CLI 调用，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，保存后的 Workflow 暂不支持编辑。
+每个 Workflow 支持 1–20 个节点。一个 Skill Task 对应一次 TRAE CLI 调用，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，可以在 Workflows 列表中编辑已保存的流程，改动适用于之后新建的执行。
 
 ## 接入自己的 Skill
 

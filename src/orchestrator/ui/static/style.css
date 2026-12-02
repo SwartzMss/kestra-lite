@@ -160,17 +160,34 @@ fieldset label { margin-inline-end: .8rem; }
 .flow-dependencies { overflow-wrap: anywhere; }
 .flow-gate { color: var(--waiting); }
 .flow-gate.approved { color: var(--success); }
-.gantt-scroll { margin-block-start: .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
+.gantt-scroll { container-type: inline-size; margin-block-start: .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
 .gantt-table { min-width: 42rem; }
 .gantt-table th:first-child { width: 29%; }
 .gantt-table th:last-child { width: 47%; }
-.gantt-table tbody th { position: sticky; inset-inline-start: 0; background: var(--surface); text-align: start; vertical-align: top; }
+.gantt-table tbody th { position: sticky; inset-inline-start: 0; background: var(--surface); text-align: start; vertical-align: middle; }
 .gantt-row { scroll-margin-top: 6rem; }
 .gantt-row:target > * { box-shadow: inset 0 -2px var(--link); }
-.gantt-details { padding-inline-start: calc(var(--depth) * .9rem); white-space: normal; }
-.gantt-details > summary { color: var(--text); overflow-wrap: anywhere; font-weight: 650; }
-.gantt-details p { margin-block: .35rem; color: var(--muted); }
-.gantt-details pre { max-width: min(36ch, 42vw); overflow-wrap: anywhere; }
+.gantt-toggle {
+  min-height: 0; max-inline-size: 100%; padding: .15rem 0 .15rem calc(var(--depth) * .9rem);
+  border: 0; background: transparent; white-space: normal; text-align: start; overflow-wrap: anywhere;
+}
+.gantt-toggle:hover { background: transparent; color: var(--link); }
+.gantt-toggle::before { content: "▸" / ""; flex: none; }
+.gantt-toggle[aria-expanded="true"]::before { content: "▾" / ""; }
+.gantt-detail-row > td { background: var(--surface); }
+.gantt-detail-body { max-inline-size: min(100%, calc(100cqi - 1.6rem)); white-space: normal; }
+.gantt-meta { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
+.gantt-io { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .75rem; margin-block: .6rem; }
+.gantt-io > section { min-inline-size: 0; }
+.gantt-io h3 { margin: 0 0 .35rem; }
+.gantt-io pre { max-block-size: 20rem; overflow: auto; }
+.gantt-output-text { font: inherit; }
+.gantt-fields { margin: 0; padding: .25rem .75rem; background: var(--canvas); border: 1px solid var(--line); border-radius: var(--radius); }
+.gantt-fields > div { display: grid; grid-template-columns: minmax(0, 6rem) minmax(0, 1fr); gap: .65rem; padding-block: .4rem; }
+.gantt-fields > div + div { border-block-start: 1px solid var(--line); }
+.gantt-fields dt { color: var(--muted); overflow-wrap: anywhere; }
+.gantt-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gantt-fields summary { cursor: pointer; }
 .gantt-axis { display: block; position: relative; min-height: 1.5em; font-variant-numeric: tabular-nums; }
 .gantt-axis > span { position: absolute; inset-inline-start: var(--tick); transform: translateX(-50%); }
 .gantt-axis > span:first-child { transform: none; }
@@ -338,12 +355,11 @@ summary { cursor: pointer; }
 #stage-logs .event-stream { min-height: 0; max-height: min(32rem, 48vh); }
 
 /* Workflow definition editor (not execution timeline). */
-.builder-fields, .builder-grid { display: grid; gap: 1rem; align-items: start; min-width: 0; }
-.builder-fields { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
-.builder-fields > .field { min-width: 0; align-content: start; }
-.builder-fields input { width: 100%; height: 2.4rem; min-width: 0; }
-.builder-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.builder-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; min-width: 0; }
+.builder-name { max-inline-size: 25rem; margin-block-end: .6rem; }
+.builder-name input { width: 100%; height: 2.4rem; min-width: 0; }
 .builder-grid .section-heading { padding: .5rem 0; }
+.builder-topology > .section-heading { padding-block-start: 0; }
 .builder-topology { position: sticky; top: 5rem; }
 .builder-actions, .builder-card-header { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
 .builder-editor, .builder-topology { min-width: 0; }
@@ -358,6 +374,8 @@ summary { cursor: pointer; }
 .builder-dependencies label { display: flex; gap: .4rem; align-items: center; overflow-wrap: anywhere; font-weight: normal; }
 .builder-dependencies input { width: auto; min-height: 0; accent-color: var(--accent); }
 .builder-graph { margin-block: .6rem; min-height: 20rem; max-height: max(20rem, min(38rem, 60vh)); overflow: auto; border: 1px solid var(--input-line); border-radius: var(--radius); background: var(--canvas); }
+.builder-graph.is-empty { display: grid; place-items: center; min-height: 7rem; border-style: dashed; }
+.builder-graph.is-empty p { margin: 0; text-align: center; }
 .builder-graph svg { display: block; margin-inline: auto; }
 .builder-graph .graph-edge { stroke: var(--dim); stroke-width: 1.5; fill: none; }
 .builder-graph .graph-arrow { fill: var(--dim); }
@@ -368,12 +386,11 @@ summary { cursor: pointer; }
 .builder-graph .graph-kind.approval { fill: var(--waiting); }
 .builder-graph > p { padding: .8rem; }
 .builder-grid button:disabled, #builder-save:disabled { opacity: .5; cursor: not-allowed; }
-#builder-json-preview { margin-top: .5rem; }
 /* Base the breakpoint on available editor width, not the browser viewport. */
 @container (width < 650px) {
-  .builder-grid, .builder-fields { grid-template-columns: minmax(0, 1fr); }
+  .builder-grid { grid-template-columns: minmax(0, 1fr); }
   .builder-topology { position: static; }
-  .builder-graph { min-height: 12rem; }
+  .builder-graph:not(.is-empty) { min-height: 12rem; }
 }
 
 

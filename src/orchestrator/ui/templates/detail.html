@@ -151,16 +151,33 @@
   const outputNode = document.getElementById("final-output");
   let pendingFlow;
 
+  function setFlowRowExpanded(button, expanded) {
+    const row = document.getElementById(button.getAttribute("aria-controls"));
+    if (!row) return;
+    row.hidden = !expanded;
+    button.setAttribute("aria-expanded", String(expanded));
+  }
+
+  flowNode?.addEventListener("click", event => {
+    const button = event.target.closest(".gantt-toggle");
+    if (button) setFlowRowExpanded(button, button.getAttribute("aria-expanded") !== "true");
+  });
+
   function updateFlow() {
     if (!pendingFlow || flowNode.contains(document.activeElement)) return;
-    const openRows = [...flowNode.querySelectorAll(".gantt-details[open]")].map(details => details.closest("tr").id);
+    const openRows = [...flowNode.querySelectorAll('.gantt-toggle[aria-expanded="true"]')].map(button => button.closest("tr").id);
+    const openDetails = [...flowNode.querySelectorAll(".gantt-io details[open]")].map(details => details.id);
     const scrollLeft = flowNode.querySelector(".gantt-scroll")?.scrollLeft || 0;
     flowNode.innerHTML = pendingFlow;
     pendingFlow = "";
     const scroll = flowNode.querySelector(".gantt-scroll");
     if (scroll) scroll.scrollLeft = scrollLeft;
     for (const rowId of openRows) {
-      const details = document.getElementById(rowId)?.querySelector(".gantt-details");
+      const button = document.getElementById(rowId)?.querySelector(".gantt-toggle");
+      if (button) setFlowRowExpanded(button, true);
+    }
+    for (const id of openDetails) {
+      const details = document.getElementById(id);
       if (details) details.open = true;
     }
   }

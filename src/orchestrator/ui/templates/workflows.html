@@ -1,41 +1,36 @@
 {% extends "base.html" %}
 {% block title %}Workflows · Kestra Lite{% endblock %}
 {% block actions %}
-{% if create %}
+{% if create or workflow is defined %}
 <a class="button ghost" href="/workflows">取消</a>
 <button class="primary" id="builder-save" type="submit" form="workflow-form" disabled>保存</button>
 {% else %}
-<a class="button primary" href="/workflows?create=true">＋ 创建 Workflow</a>
+<a class="button primary" href="/workflows?create=true">创建 Workflow</a>
 {% endif %}
 {% endblock %}
 {% from "delete_messages.html" import workflow_effect %}
 {% block content %}
 <div class="content">
+  {% if create or workflow is defined %}
   <section class="page-heading">
-    <h1>{{ "创建 Workflow" if create else "Workflows" }}</h1>
+    <h1>{{ "编辑 Workflow" if workflow is defined else "创建 Workflow" }}</h1>
   </section>
 
-  {% if create %}
   <section class="surface workflow-builder" id="workflow-builder" aria-label="Workflow 编辑器">
-    <form action="/workflows" method="post" accept-charset="UTF-8" id="workflow-form">
+    <form action="/workflows{% if workflow is defined %}/{{ workflow.id }}/edit{% endif %}" method="post" accept-charset="UTF-8" id="workflow-form">
       <input type="hidden" name="token" value="{{ csrf }}">
-      <input type="hidden" name="tasks_json" id="workflow-tasks" value="[]">
+      <input type="hidden" name="tasks_json" id="workflow-tasks" value='{{ initial_tasks|default([])|tojson }}'>
       <fieldset id="builder-controls" class="builder-controls">
       <legend class="builder-sr-only">Workflow 配置</legend>
       <p id="builder-validation" role="status" class="error-text" hidden></p>
       <p id="builder-error" class="error-text" role="alert" hidden></p>
-      <div class="builder-fields">
-        <div class="field">
-          <label for="workflow-name">Workflow 名称</label>
-          <input id="workflow-name" name="name" maxlength="120" placeholder="例如：模块设计文档" required>
-        </div>
-        <div class="builder-actions">
-          <button type="button" id="builder-scan">刷新 Skill 列表</button>
-          <small id="builder-scan-status" role="status" class="muted" hidden></small>
-        </div>
-      </div>
+      <small id="builder-scan-status" role="status" class="muted" hidden></small>
       <div class="builder-grid">
         <section class="builder-editor" aria-labelledby="builder-task-title">
+          <div class="field builder-name">
+            <label for="workflow-name">Workflow 名称</label>
+            <input id="workflow-name" name="name" maxlength="120" placeholder="例如：模块设计文档" value="{{ workflow.name if workflow is defined else '' }}" required>
+          </div>
           <div class="section-heading"><h2 id="builder-task-title">Task 配置</h2></div>
           <div id="builder-cards" class="builder-cards"></div>
           <div class="builder-actions">
@@ -48,16 +43,11 @@
           <div class="builder-graph" id="builder-graph" tabindex="0" role="region" aria-label="工作流依赖拓扑"></div>
         </section>
       </div>
-      <details class="definition-help">
-        <summary>查看生成的 JSON Definition</summary>
-        <div class="builder-actions"><button type="button" id="builder-copy">复制 JSON</button><small id="builder-copy-status" role="status"></small></div>
-        <textarea id="builder-json-preview" rows="10" readonly spellcheck="false" aria-label="生成的 JSON Definition"></textarea>
-      </details>
       </fieldset>
       <noscript><p class="error-text">工作流定义编辑器需要启用 JavaScript。</p></noscript>
     </form>
   </section>
-  <script src="/static/workflow-builder.js" defer></script>
+  <script src="/static/workflow-builder.js?v=1955a81eb39d" defer></script>
   {% else %}
   <section class="surface execution-list">
     <div class="section-heading"><h2>Workflow 列表</h2><span class="muted">{{ workflows|length }} 个</span></div>
@@ -74,8 +64,9 @@
           <td>
             <form class="workflow-row-actions" method="post" action="/workflows/{{ item.id }}/executions">
               <input type="hidden" name="token" value="{{ csrf }}">
-              <button type="submit">{{ icon('play') }} 运行</button>
-              <a class="button ghost" href="/workflows/{{ item.id }}/delete" data-delete-title="删除 Workflow「{{ item.name }}」？" data-delete-effect="{{ workflow_effect() }}">删除</a>
+              <button class="ghost" type="submit">{{ icon('play') }} 运行</button>
+              <a class="button ghost" href="/workflows/{{ item.id }}/edit">{{ icon('edit') }} 编辑</a>
+              <a class="button ghost" href="/workflows/{{ item.id }}/delete" data-delete-title="删除 Workflow「{{ item.name }}」？" data-delete-effect="{{ workflow_effect() }}">{{ icon('trash') }} 删除</a>
             </form>
           </td>
         </tr>

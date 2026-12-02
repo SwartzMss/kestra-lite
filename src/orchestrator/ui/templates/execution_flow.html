@@ -1,6 +1,25 @@
 {% macro confirmation_label(task) -%}
 <span class="flow-gate{% if task.confirmation == 'approve' %} approved{% endif %}">{{ {'approve': '已确认', 'pending': '待确认', 'revise': '已退回修改'}.get(task.confirmation, '完成后需确认') }}</span>
 {%- endmacro %}
+{% macro task_io(title, view, panel_id) %}
+<section>
+  <h3>{{ title }}</h3>
+  {% if view.text is defined %}
+  <pre class="gantt-output-text" tabindex="0">{{ view.text }}</pre>
+  {% elif view.fields %}
+  <dl class="gantt-fields">
+    {% for field in view.fields %}
+    <div>
+      <dt>{{ field.label }}</dt>
+      <dd>{% if field.nested %}
+        <details id="{{ panel_id }}-field-{{ loop.index }}"><summary>展开内容</summary><pre tabindex="0">{{ field.text }}</pre></details>
+        {% else %}{{ field.text }}{% endif %}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% endif %}
+</section>
+{% endmacro %}
 {% set kinds = {'workflow_task': '任务', 'agent_step': '子步骤'} %}
 {% macro node(task, show_dependencies=true) %}
   {% set kind = '人工确认' if task.task_kind == 'approval' else kinds.get(task.task_type) %}
@@ -54,27 +73,37 @@
     {% for task in flow.rows %}
     <tr id="run-{{ task.id }}" data-task-run-id="{{ task.id }}" class="gantt-row {{ task.status }}">
       <th scope="row" style="--depth: {{ [task.depth, 4]|min }}">
-        <details class="gantt-details">
-          <summary>{{ task.name }}</summary>
-          {% if task.task_kind == "approval" %}<p>人工确认</p>{% elif kinds.get(task.task_type) %}<p>{{ kinds[task.task_type] }}</p>{% endif %}
-          {% if task.attempt > 1 %}<p>第 {{ task.attempt }} 次尝试</p>{% endif %}
-          {% if task.reused_from_task_run_id %}<p>复用历史结果 #{{ task.reused_from_task_run_id }}</p>{% endif %}
-          {% if task.started_at %}<p>开始于 {{ task.started_at|beijing_time }}</p>{% endif %}
-          {% if task.ended_at %}<p>结束于 {{ task.ended_at|beijing_time }}</p>{% endif %}
-          {% if task.error %}<p class="error-text">{{ task.error }}</p>{% endif %}
-          {% if task.input_json and task.input_json != '{}' %}<details><summary>输入</summary><pre>{{ task.input_json }}</pre></details>{% endif %}
-          {% if task.output_json and task.output_json != '{}' %}<details><summary>输出</summary><pre>{{ task.output_json }}</pre></details>{% endif %}
-          {% if execution.status == 'failed' and task.task_type == 'workflow_task' and task.attempt == flow.current_attempt and task.status == 'failed' %}
-          <form action="/executions/{{ execution.id }}/tasks/{{ task.id }}/retry" method="post" class="inline-form task-retry-form">
-            <input type="hidden" name="token" value="{{ csrf }}"><button class="primary" type="submit">重试此任务</button>
-          </form>
-          {% endif %}
-        </details>
+        <button type="button" class="gantt-toggle" aria-expanded="false" aria-controls="run-details-{{ task.id }}">{{ task.name }}</button>
         {% if task.confirm_after %}<small>{{ confirmation_label(task) }}</small>{% endif %}
       </th>
       <td><span class="state {{ task.status }}">{{ statuses.get(task.status, task.status) }}</span></td>
       <td class="mono">{{ task.duration_label }}</td>
       <td>{% if task.duration is not none %}<div class="gantt-track" title="第 {{ task.offset_label }} 开始，耗时 {{ task.duration_label }}"><span class="visually-hidden">第 {{ task.offset_label }} 开始</span><span class="gantt-bar" aria-hidden="true" style="--offset: {{ task.offset }}%; --width: {{ task.width }}%"></span></div>{% else %}—{% endif %}</td>
+    </tr>
+    <tr id="run-details-{{ task.id }}" class="gantt-detail-row" hidden>
+      <td colspan="4">
+        <div class="gantt-detail-body">
+          <div class="gantt-meta muted">
+          {% if task.task_kind == "approval" %}<span>人工确认</span>{% elif kinds.get(task.task_type) %}<span>{{ kinds[task.task_type] }}</span>{% endif %}
+          {% if task.attempt > 1 %}<span>第 {{ task.attempt }} 次尝试</span>{% endif %}
+          {% if task.reused_from_task_run_id %}<span>复用历史结果 #{{ task.reused_from_task_run_id }}</span>{% endif %}
+          {% if task.started_at %}<span>开始于 {{ task.started_at|beijing_time }}</span>{% endif %}
+          {% if task.ended_at %}<span>结束于 {{ task.ended_at|beijing_time }}</span>{% endif %}
+          </div>
+          {% if task.error %}<p class="error-text">{{ task.error }}</p>{% endif %}
+          {% if task.input_view or task.output_view %}
+          <div class="gantt-io">
+            {% if task.input_view %}{{ task_io('输入', task.input_view, 'run-input-' ~ task.id) }}{% endif %}
+            {% if task.output_view %}{{ task_io('输出', task.output_view, 'run-output-' ~ task.id) }}{% endif %}
+          </div>
+          {% endif %}
+          {% if execution.status == 'failed' and task.task_type == 'workflow_task' and task.attempt == flow.current_attempt and task.status == 'failed' %}
+          <form action="/executions/{{ execution.id }}/tasks/{{ task.id }}/retry" method="post" class="inline-form task-retry-form">
+            <input type="hidden" name="token" value="{{ csrf }}"><button class="primary" type="submit">重试此任务</button>
+          </form>
+          {% endif %}
+        </div>
+      </td>
     </tr>
     {% endfor %}
     </tbody>
