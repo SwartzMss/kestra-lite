@@ -59,8 +59,8 @@
           {% if kinds.get(task.task_type) %}<p>{{ kinds[task.task_type] }}</p>{% endif %}
           {% if task.attempt > 1 %}<p>第 {{ task.attempt }} 次尝试</p>{% endif %}
           {% if task.reused_from_task_run_id %}<p>复用历史结果 #{{ task.reused_from_task_run_id }}</p>{% endif %}
-          {% if task.started_at %}<p>开始于 {{ task.started_at|beijing_time(true) }} 北京时间</p>{% endif %}
-          {% if task.ended_at %}<p>结束于 {{ task.ended_at|beijing_time(true) }} 北京时间</p>{% endif %}
+          {% if task.started_at %}<p>开始于 {{ task.started_at|beijing_time }}</p>{% endif %}
+          {% if task.ended_at %}<p>结束于 {{ task.ended_at|beijing_time }}</p>{% endif %}
           {% if task.error %}<p class="error-text">{{ task.error }}</p>{% endif %}
           {% if task.input_json and task.input_json != '{}' %}<details><summary>输入</summary><pre>{{ task.input_json }}</pre></details>{% endif %}
           {% if task.output_json and task.output_json != '{}' %}<details><summary>输出</summary><pre>{{ task.output_json }}</pre></details>{% endif %}

@@ -83,7 +83,7 @@ def protect(token):
 
 
 def redirect_execution(execution_id):
-    return RedirectResponse(f"/executions/{execution_id}", status_code=303)
+    return RedirectResponse(f"/executions/{execution_id}?tab=flow", status_code=303)
 
 
 def _resolve_workspace(workspace):

@@ -16,20 +16,22 @@ def _timestamp(value):
     return time.replace(tzinfo=time.tzinfo or timezone.utc).timestamp()
 
 
-def beijing_time(value, milliseconds=False):
+def beijing_time(value):
     timestamp = _timestamp(value)
     if timestamp is None:
         return value or "—"
-    time = datetime.fromtimestamp(timestamp, BEIJING_TIME)
-    display = time.strftime("%Y-%m-%d %H:%M:%S")
-    return f"{display}.{time.microsecond // 1000:03d}" if milliseconds and "." in value else display
+    return datetime.fromtimestamp(timestamp, BEIJING_TIME).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _duration_text(seconds):
-    milliseconds = round(seconds * 1000)
-    if milliseconds < 1000:
-        return f"{milliseconds} ms" if milliseconds else "< 1 ms"
-    return f"{milliseconds / 1000:.3f}".rstrip("0").rstrip(".") + " s"
+    if 0 < seconds < 1:
+        return "< 1s"
+    hours, remainder = divmod(max(0, int(seconds)), 3600)
+    minutes, seconds = divmod(remainder, 60)
+    parts = [f"{value}{unit}" for value, unit in (
+        (hours, "h"), (minutes, "m"), (seconds, "s"),
+    ) if value]
+    return " ".join(parts) or "0s"
 
 
 def flow_view(execution, task_runs, confirmations=None):
@@ -74,7 +76,7 @@ def flow_view(execution, task_runs, confirmations=None):
             duration_label = "—"
             if duration is not None:
                 if ended is not None and duration == 0 and ("." not in started_at or "." not in ended_at):
-                    duration_label = "< 1 s"
+                    duration_label = "< 1s"
                 else:
                     duration_label = _duration_text(duration)
             rows.append({
@@ -104,14 +106,14 @@ def flow_view(execution, task_runs, confirmations=None):
             if row["start_time"] is not None and start is not None else 0
         )
         row["offset"] = min(100, 100 * offset / scale)
-        row["offset_label"] = _duration_text(offset) if offset else "0 s"
+        row["offset_label"] = _duration_text(offset) if offset else "0s"
         row["width"] = min(100, 100 * (row["duration"] or 0) / scale)
     return {
         "rows": rows,
         "phase_chain": phase_chain,
         "has_timed_phases": any(row["task_type"] == "skill_phase" and row["duration"] is not None for row in rows),
-        "ticks": [(round(100 * index / 4), _duration_text(span * index / 4) if index else "0 s")
-                  for index in range(5)] if span > 0 else [(0, "0 s")],
+        "ticks": [(round(100 * index / 4), _duration_text(span * index / 4) if index else "0s")
+                  for index in range(5)] if span > 0 else [(0, "0s")],
         "current_attempt": max((task["attempt"] for task in roots.values()), default=1),
     }
 
@@ -146,8 +148,10 @@ def execution_overview(execution, task_runs):
     end = _timestamp(execution["ended_at"])
     if start is not None and end is None:
         end = datetime.now(timezone.utc).timestamp()
+    elapsed = max(0, end - start) if start is not None else None
     return {
-        "elapsed_seconds": round(max(0, end - start)) if start is not None else None,
+        "elapsed_seconds": round(elapsed) if elapsed is not None else None,
+        "elapsed_label": _duration_text(elapsed) if elapsed is not None else None,
         "kind": "阶段" if phases else "任务",
         "total": len(steps),
         "completed": sum(step["status"] == "succeeded" for step in steps),

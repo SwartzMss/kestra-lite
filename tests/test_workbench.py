@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import urlsplit
 import json
 import io
 import os
@@ -14,6 +15,7 @@ from unittest.mock import call, patch
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.trae import TraeAdapter
 from orchestrator.api.web import UI_DIR, app
+from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
 from orchestrator.api import web as web_module
 from orchestrator.storage import store
 from orchestrator.worker import execute, main as worker_main
@@ -1460,7 +1462,8 @@ class WorkbenchStoreTests(unittest.TestCase):
             token=web_module.CSRF, skill_name="code-review",
             prompt="", workspace=str(self.data_dir),
         )
-        execution_id = int(response.headers["location"].rsplit("/", 1)[-1])
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        self.assertEqual(response.headers["location"], f"/executions/{execution_id}?tab=flow")
         execution = store.claim()
         self.assertEqual(execution["id"], execution_id)
         self.assertEqual(execution["sandbox_mode"], "workspace-write")
@@ -1490,7 +1493,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             token=web_module.CSRF, skill_name="code-review", prompt="Test notification",
             workspace=str(self.data_dir), workspace_mode="new",
         )
-        run = int(response.headers["location"].rsplit("/", 1)[-1])
+        run = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
         test = self
 
         class TextAgent:
@@ -1627,6 +1630,41 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertTrue(
             all(row["status"] == "cancelled" for row in store.get_task_runs(execution["id"]))
         )
+
+    def test_duration_display_uses_whole_hours_minutes_and_seconds(self):
+        for value, expected in (
+            (0, "0s"), (0.325, "< 1s"), (5.381, "5s"),
+            (59.999, "59s"), (84.227, "1m 24s"), (120, "2m"),
+            (185.721, "3m 5s"), (3600, "1h"), (3725.123, "1h 2m 5s"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(_duration_text(value), expected)
+
+    def test_execution_view_preserves_precision_but_formats_display(self):
+        execution = {
+            "status": "succeeded",
+            "started_at": "2026-12-02 01:39:59.735",
+            "ended_at": "2026-12-02 01:41:23.962",
+        }
+        task = {
+            "id": 1, "parent_id": None, "task_type": "workflow_task",
+            "external_id": "workflow:run", "attempt": 1,
+            "input_json": "{}", "status": "succeeded",
+            "started_at": execution["started_at"], "ended_at": execution["ended_at"],
+        }
+        self.assertEqual(beijing_time(execution["started_at"]), "2026-12-02 09:39:59")
+        self.assertEqual(beijing_time(execution["ended_at"]), "2026-12-02 09:41:23")
+        self.assertEqual(execution_overview(execution, [task])["elapsed_label"], "1m 24s")
+        flow = flow_view(execution, [task])
+        self.assertAlmostEqual(flow["rows"][0]["duration"], 84.227, places=5)
+        self.assertEqual(flow["rows"][0]["duration_label"], "1m 24s")
+        self.assertEqual(flow["ticks"][-1][1], "1m 24s")
+        self.assertIsNone(execution_overview({"status": "queued", "started_at": None, "ended_at": None}, [])["elapsed_label"])
+
+    def test_execution_actions_redirect_to_flow(self):
+        response = web_module.redirect_execution(42)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/executions/42?tab=flow")
 
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())
