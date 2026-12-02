@@ -175,13 +175,19 @@ def create_workflow(
     token: str = Form(max_length=128),
     name: str = Form(max_length=120),
     tasks_json: str = Form(max_length=30000),
+    source_workspace: str = Form(min_length=1, max_length=2000),
 ):
     protect(token)
     try:
-        tasks = json.loads(tasks_json)
-        store.create_workflow(name, tasks)
+        tasks = store.validate_workflow_tasks(json.loads(tasks_json))
+        source = _resolve_workspace(source_workspace)
+        for skill_name in {task["skill"] for task in tasks if task["type"] == "skill"}:
+            resolve_skill(source, skill_name)
+        store.create_workflow(name, tasks, source_workspace=source)
     except json.JSONDecodeError as error:
         raise HTTPException(422, f"Task JSON 格式错误：{error.msg}") from error
+    except SkillNotFound as error:
+        raise HTTPException(422, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return RedirectResponse("/workflows", status_code=303)
@@ -191,13 +197,12 @@ def create_workflow(
 def create_workflow_execution(
     workflow_id: int,
     token: str = Form(max_length=128),
-    workspace: str = Form(max_length=2000),
-    workspace_mode: Annotated[str, Form()] = "read-only",
+    workspace: Annotated[str, Form(max_length=2000)] = "",
+    workspace_mode: Annotated[str, Form()] = "new",
 ):
     protect(token)
-    if workspace_mode != "new" and workspace_mode not in store.SANDBOX_MODES:
-        raise HTTPException(422, "不支持的工作区权限。")
-    working_dir = _resolve_workspace(workspace)
+    if workspace_mode not in {"new", "current"}:
+        raise HTTPException(422, "请选择新建工作区或当前目录。")
     workflow = store.get_workflow(workflow_id)
     if workflow is None or workflow["agent"] != "workflow":
         raise HTTPException(404, "Workflow 不存在。")
@@ -205,6 +210,11 @@ def create_workflow_execution(
     execution_id = None
     try:
         definition = json.loads(workflow["definition_json"])
+        saved_source = definition.get("source_workspace")
+        if not saved_source and not workspace.strip():
+            raise HTTPException(422, "此 Workflow 尚未设置 Skill 来源目录。")
+        source = _resolve_workspace(saved_source or workspace)
+        working_dir = source
         tasks = store.validate_workflow_tasks(definition.get("tasks"))
         # Resolve every distinct Skill before preparing a workspace or creating an Execution.
         skills = {}
@@ -216,8 +226,9 @@ def create_workflow_execution(
             working_dir = str(managed)
         execution_id = store.create_workflow_execution(
             workflow_id, working_dir,
-            sandbox_mode="workspace-write" if managed else workspace_mode,
+            sandbox_mode="workspace-write",
             managed_workspace=managed is not None,
+            source_workspace=source,
         )
     except store.Conflict as error:
         raise HTTPException(404, str(error)) from error

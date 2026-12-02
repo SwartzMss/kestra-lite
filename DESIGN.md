@@ -137,7 +137,7 @@ Worker 重启后独立审批仍保持 awaiting_input；异常退出留下的 run
 - Agent event API 只接受当前运行中的 Execution 的有效 token；进入 cancelling 后立即拒绝新的 Agent event。
 - Agent event 必须关联当前正在运行的 Workflow Task。
 - Artifact 只允许从本次 Execution 的工作目录内登记，拒绝越界路径，单文件限制 50 MiB，并按所属 Task Run / Attempt 展示。
-- TRAE CLI Adapter 始终显式传入 `--ask-for-approval never`。非 Windows 平台保留执行指定的 `read-only` / `workspace-write` 沙箱模式；Windows 在 Adapter 层统一覆盖为 `danger-full-access`，不修改持久化的执行定义或用户 CLI 配置。Workflow 默认在已有目录运行（read-only），可显式选择 workspace-write 或新建工作区；新建工作区复制所有不同的所需 Skill，使用 workspace-write。Windows 的新建工作区仅提供目录组织上的隔离，不是安全边界，Agent 可访问 Worker 用户权限范围内的其他文件。Worker 可独立保存最终文本产物。
+- TRAE CLI Adapter 始终显式传入 `--ask-for-approval never`。非 Windows 平台保留执行指定的 `read-only` / `workspace-write` 沙箱模式；Windows 在 Adapter 层统一覆盖为 `danger-full-access`，不修改持久化的执行定义或用户 CLI 配置。Workflow 定义保存 Skill 来源目录，运行弹窗仅提供新建工作区（默认）和当前目录两种模式；两者均请求 workspace-write。旧定义首次成功运行时补填并持久化来源目录。新建工作区复制所有不同的所需 Skill。Windows 的新建工作区仅提供目录组织上的隔离，不是安全边界，Agent 可访问 Worker 用户权限范围内的其他文件。Worker 可独立保存最终文本产物。
 - 每个 Execution 最多保留最近 10,000 条 Event；详情页按游标分页读取事件。
 - SQLite 保存业务状态和事件；Artifact 文件存放在本地数据目录。
 

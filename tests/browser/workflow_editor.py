@@ -169,6 +169,7 @@ def run_test():
                 assert request.headers["content-type"].lower() == "application/x-www-form-urlencoded;charset=utf-8"
                 fields = parse_qs(request.post_data or "", encoding="utf-8", errors="strict")
                 assert fields["name"] == [workflow_name], fields
+                assert fields["source_workspace"] == [str(workspace)]
                 definition = json.loads(fields["tasks_json"][0])
                 assert definition[0]["name"] == "收集资料"
                 assert definition[0]["prompt"] == "收集"
@@ -182,17 +183,31 @@ def run_test():
                 with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
                     saved_name, saved_json = db.execute("SELECT name, definition_json FROM workflows WHERE name = ?", (workflow_name,)).fetchone()
                     assert saved_name == workflow_name
+                    assert json.loads(saved_json)["source_workspace"] == str(workspace.resolve())
                     saved_tasks = json.loads(saved_json)["tasks"]
                     assert saved_tasks[0]["name"] == "收集资料"
                     assert saved_tasks[0]["prompt"] == "收集"
                     assert saved_tasks[1]["prompt"] == "写作"
-                row.get_by_role("textbox", name="工作目录").fill(str(workspace))
-                row.get_by_role("combobox", name="工作区模式").select_option("workspace-write")
+                expect(row.get_by_role("textbox")).to_have_count(0)
+                expect(row.get_by_role("combobox")).to_have_count(0)
+                row.get_by_role("button", name="运行").click()
+                dialog = page.locator("#workflow-run-dialog")
+                expect(dialog).to_be_visible()
+                expect(dialog.get_by_role("radio")).to_have_count(2)
+                expect(dialog.get_by_role("radio", name="新建工作区")).to_be_checked()
+                expect(page.locator("#run-source-field")).to_be_hidden()
+                dialog.get_by_role("button", name="取消").click()
+                expect(dialog).to_be_hidden()
+                row.get_by_role("button", name="运行").click()
+                dialog.get_by_role("radio", name="当前目录").check()
                 with page.expect_response(lambda response: "/executions/" in response.url and response.request.method == "GET" and response.request.is_navigation_request()) as navigation:
-                    row.get_by_role("button", name="运行").click()
+                    dialog.get_by_role("button", name="运行").click()
                 assert navigation.value.status == 200
                 expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
                 expect(page.locator("#execution-title")).to_contain_text(workflow_name)
+                with sqlite3.connect(root / "data" / "workbench.sqlite3") as db:
+                    actual_workspace, managed = db.execute("SELECT workspace, managed_workspace FROM executions ORDER BY id DESC LIMIT 1").fetchone()
+                    assert actual_workspace == str(workspace.resolve()) and not managed
                 assert not errors, errors
                 browser.close()
         finally:

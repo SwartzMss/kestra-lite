@@ -1597,12 +1597,13 @@ class WorkbenchStoreTests(unittest.TestCase):
             {"id": "task-3", "type": "skill", "name": "Write", "skill": "skill-b",
              "prompt": "Write", "depends_on": ["task-2"], "timeout_seconds": 60},
         ]
-        response = web_module.create_workflow(web_module.CSRF, "Visual workflow", json.dumps(tasks))
+        response = web_module.create_workflow(web_module.CSRF, "Visual workflow", json.dumps(tasks), str(self.data_dir))
         self.assertEqual(response.status_code, 303)
         workflow = next(row for row in store.list_workflows() if row["name"] == "Visual workflow")
         saved = json.loads(store.get_workflow(workflow["id"])["definition_json"])["tasks"]
         self.assertEqual(saved, store.validate_workflow_tasks(tasks))
-        launch = web_module.create_workflow_execution(workflow["id"], web_module.CSRF, str(self.data_dir))
+        self.assertEqual(workflow["source_workspace"], str(self.data_dir.resolve()))
+        launch = web_module.create_workflow_execution(workflow["id"], web_module.CSRF, workspace_mode="current")
         self.assertEqual(launch.status_code, 303)
         self.assertTrue(launch.headers["location"].endswith("?tab=flow"))
 
@@ -1628,14 +1629,27 @@ class WorkbenchStoreTests(unittest.TestCase):
         workflow_id = store.create_workflow("Modes", [
             {"id": "run", "skill": "code-review", "prompt": "Run"},
         ])
-        for mode in ("read-only", "workspace-write"):
-            result = web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode=mode)
+        with self.assertRaises(HTTPException):
+            web_module.create_workflow_execution(workflow_id, web_module.CSRF, workspace_mode="current")
+        for mode in ("current", "new"):
+            result = web_module.create_workflow_execution(workflow_id, web_module.CSRF,
+                str(self.data_dir) if mode == "current" else "", workspace_mode=mode)
             execution_id = int(urlsplit(result.headers["location"]).path.rsplit("/", 1)[-1])
             execution = store.get_execution(execution_id)
-            self.assertEqual(execution["sandbox_mode"], mode)
-            self.assertFalse(execution["managed_workspace"])
+            self.assertEqual(execution["sandbox_mode"], "workspace-write")
+            self.assertEqual(bool(execution["managed_workspace"]), mode == "new")
+            if mode == "current":
+                self.assertEqual(execution["workspace"], str(self.data_dir.resolve()))
+            else:
+                self.assertTrue((Path(execution["workspace"]) / ".trae" / "skills" / "code-review" / "SKILL.md").is_file())
+        saved = json.loads(store.get_workflow(workflow_id)["definition_json"])
+        self.assertEqual(saved["source_workspace"], str(self.data_dir.resolve()))
+        # A caller cannot silently replace an already configured source.
+        response = web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir / "missing"), workspace_mode="current")
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        self.assertEqual(store.get_execution(execution_id)["workspace"], str(self.data_dir.resolve()))
         with self.assertRaises(HTTPException):
-            web_module.create_workflow_execution(workflow_id, web_module.CSRF, str(self.data_dir), workspace_mode="unknown")
+            web_module.create_workflow_execution(workflow_id, web_module.CSRF, workspace_mode="unknown")
 
     def test_web_assets_and_workflow_routes_exist(self):
         self.assertTrue((UI_DIR / "templates" / "index.html").is_file())

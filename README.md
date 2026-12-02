@@ -54,7 +54,7 @@ Linux / macOS 将 Python 路径替换为 .venv/bin/python。
 
 打开 http://127.0.0.1:8000：
 
-- Workflows：创建一个或多个 Skill Task，配置依赖关系，指定工作目录与工作区模式后运行。
+- Workflows：创建一个或多个 Skill Task，配置依赖关系，创建时记录 Skill 来源目录，运行时仅选择工作区模式。
 - 执行记录：查看、取消、重试或删除已有 Execution。
 
 ## Workflow 定义
@@ -64,9 +64,9 @@ Workflow 页面使用可视化定义编辑器，不需要手写 JSON 或 YAML：
 1. 点击 Workflows 页右上角「创建 Workflow」，输入名称及 Skill 来源目录，扫描可用 Skill。
 2. 添加 Skill Task 或人工确认节点，填写名称、Skill、Prompt、可选超时和依赖。
 3. 查看实时 Topology 及只读 JSON 预览，确认无误后点击右上角「保存」，或点击「取消」返回列表。
-4. 在 Workflow 列表中指定运行工作目录并启动。
+4. 在 Workflow 列表点击「运行」，选择「新建工作区」（默认）或「当前目录」。
 
-Task ID 自动生成；调整卡片顺序不改变依赖，但会影响同时就绪节点的执行先后；未填写展示名称时默认使用 Skill 名或 Task ID。新增节点默认依赖上一节点（审批仅可依赖一个 Skill）；被引用的节点须解除依赖后才能删除。来源目录仅供扫描，不绑定 Workflow；运行目录仍在启动时选择。已有 Workflow 暂不支持编辑。底层仍是同一个 JSON Task Definition，示例如下。CI 额外运行 Node 数据模型测试和 Chromium 浏览器交互测试；Playwright 仅为测试依赖，不进入运行时。
+Task ID 自动生成；调整卡片顺序不改变依赖，但会影响同时就绪节点的执行先后；未填写展示名称时默认使用 Skill 名或 Task ID。新增节点默认依赖上一节点（审批仅可依赖一个 Skill）；被引用的节点须解除依赖后才能删除。来源目录随 Workflow 定义保存；当前目录指该来源目录，不是 Web 服务启动目录。旧 Workflow 未记录来源目录时，首次成功运行前需补填一次。已有 Workflow 暂不支持编辑。底层仍是同一个 JSON Task Definition，示例如下。CI 额外运行 Node 数据模型测试和 Chromium 浏览器交互测试；Playwright 仅为测试依赖，不进入运行时。
 
 ~~~json
 [
@@ -138,7 +138,7 @@ Skill 按以下顺序查找，使用第一个找到的文件：
 
 ### 执行权限与输出
 
-Workflow 运行时默认使用来源目录（read-only），也可显式选择来源目录（workspace-write）或新建工作区。新建工作区复制本 Workflow 所需的所有不同 Skill，不复制原项目其他文件，使用 workspace-write 模式。审批策略始终为 never。删除执行会清理本次自动新建的工作区；用户选择的已有目录会保留。
+Workflow 运行时默认新建工作区，也可选择当前目录（创建时保存的 Skill 来源目录）。两种模式均请求 workspace-write。新建工作区复制本 Workflow 所需的所有不同 Skill，不复制原项目其他文件，使用 workspace-write 模式。审批策略始终为 never。删除执行会清理本次自动新建的工作区；用户选择的已有目录会保留。
 
 **Windows 兼容策略：** 为规避 TRAE CLI 文件系统沙箱在 Windows 下的兼容问题，Adapter 对所有执行显式使用 `--sandbox danger-full-access --ask-for-approval never`，包括原本为 `read-only` 的 Workflow。新建工作区与使用来源目录仅决定启动工作目录，不构成文件系统安全边界；Agent 可读写 Worker 用户有权限访问的其他文件。此模式不会提升操作系统权限，也不修改用户的 `traecli.toml`。仅应在可信的本地环境执行可信 Skill。Linux / macOS 等非 Windows 平台仍使用原本的沙箱模式。
 

@@ -445,7 +445,7 @@ def validate_workflow_tasks(tasks):
     return normalized
 
 
-def create_workflow(name, tasks):
+def create_workflow(name, tasks, *, source_workspace=None):
     name = str(name).strip()
     if not name or len(name) > 120:
         raise ValueError("Workflow 名称长度必须为 1 到 120。")
@@ -456,6 +456,8 @@ def create_workflow(name, tasks):
         "version": 1,
         "tasks": tasks,
     }
+    if source_workspace:
+        definition["source_workspace"] = str(source_workspace)
     with connection(write=True) as db:
         workflow_id = db.execute(
             """INSERT INTO workflows (name, skill_name, agent, definition_json)
@@ -517,7 +519,7 @@ def get_workflow(workflow_id):
         ).fetchone()
 
 
-def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only", managed_workspace=False):
+def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only", managed_workspace=False, source_workspace=None):
     if sandbox_mode not in SANDBOX_MODES:
         raise ValueError("不支持的工作区权限。")
     if managed_workspace and sandbox_mode != "workspace-write":
@@ -531,6 +533,14 @@ def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only
             raise Conflict("Workflow 不存在。")
         definition = json.loads(workflow["definition_json"])
         tasks = validate_workflow_tasks(definition.get("tasks"))
+        if source_workspace:
+            saved = definition.get("source_workspace")
+            if saved and Path(saved).resolve() != Path(source_workspace).resolve():
+                raise Conflict("Skill 来源目录已变更，请刷新后重新运行。")
+            if not saved:
+                definition["source_workspace"] = str(source_workspace)
+                db.execute("UPDATE workflows SET definition_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                           (json.dumps(definition, ensure_ascii=False), workflow_id))
         prompt = f"执行 Workflow：{workflow['name']}"
         return _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode, managed_workspace)
 
@@ -1668,8 +1678,10 @@ def list_workflows():
         try:
             definition = json.loads(item["definition_json"])
             item["task_count"] = len(definition.get("tasks", [])) or 1
-        except (TypeError, ValueError):
+            item["source_workspace"] = definition.get("source_workspace", "")
+        except (TypeError, ValueError, AttributeError):
             item["task_count"] = 1
+            item["source_workspace"] = ""
         result.append(item)
     return result
 
