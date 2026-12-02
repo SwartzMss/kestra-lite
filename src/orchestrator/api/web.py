@@ -1,11 +1,9 @@
 import hmac
 import json
-import mimetypes
 import re
 import secrets
 import shutil
 import tempfile
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from orchestrator import output_files
 from orchestrator.config import workspace_root
 from orchestrator.skills import SkillNotFound, list_skill_names, resolve_skill
 from orchestrator.api.execution_view import beijing_time, completed_duration, execution_overview, flow_view, phase_reporting_incomplete
@@ -322,36 +321,24 @@ def receive_agent_event(
                 execution_id, event.task_run_id
             ) is None:
                 raise HTTPException(409, "Artifact 必须关联当前运行中的 Workflow Task。")
+            root = Path(execution["workspace"]).resolve()
             source = Path(event.path or "").expanduser()
             if not source.is_absolute():
                 source = Path(execution["workspace"]) / source
             try:
                 source = source.resolve(strict=True)
-                source.relative_to(Path(execution["workspace"]).resolve())
+                source.relative_to(root)
             except (OSError, RuntimeError, ValueError) as error:
                 raise HTTPException(400, "Artifact 必须是工作目录内已存在的文件。") from error
             if not source.is_file():
                 raise HTTPException(400, "Artifact 路径不是文件。")
-            if source.stat().st_size > 50 * 1024 * 1024:
-                raise HTTPException(413, "单个 Artifact 不能超过 50 MiB。")
             display_name = Path(event.name or source.name).name[:200]
             destination_dir = store.DATA / "artifacts" / str(execution_id)
-            destination_dir.mkdir(parents=True, exist_ok=True)
-            destination = destination_dir / f"{uuid.uuid4().hex[:10]}-{display_name}"
-            shutil.copy2(source, destination)
-            media_type = mimetypes.guess_type(display_name)[0] or "application/octet-stream"
             try:
-                artifact_id = store.add_artifact(
-                    execution_id,
-                    event.task_run_id,
-                    display_name,
-                    destination,
-                    media_type,
-                    destination.stat().st_size,
-                )
-            except Exception:
-                destination.unlink(missing_ok=True)
-                raise
+                with output_files.archive_file(root, source, destination_dir, display_name) as record:
+                    artifact_id = store.add_artifacts(execution_id, event.task_run_id, [record])[0]
+            except output_files.FileTooLarge as error:
+                raise HTTPException(413, str(error)) from error
             return {"accepted": True, "artifact_id": artifact_id}
         if event.event not in {
             "step_started", "step_completed", "step_failed",

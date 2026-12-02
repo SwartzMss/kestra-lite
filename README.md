@@ -82,7 +82,7 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 | 下载 Excel、图片等文件 | 在 Skill Task 的「输出文件」中每行填一个相对路径或文件名模式，如 `*.xlsx`、`reports/*.pdf`。Worker 在任务成功返回正文后归档本任务新增或内容有变化的匹配文件；同一路径匹配多条规则只收集一次。目录名需明确，文件名支持通配符。没有匹配文件时正常继续，单文件上限为 50 MiB。 |
 | 在「流程」中显示 Skill 内部进度 | 使用同一事件工具调用 `step-start`、`step-complete` 或 `step-fail`。普通 Skill 只返回最终消息也可以运行。 |
 
-归档文件可在「产物」页下载，依赖该任务的节点也会收到归档引用。已有 Skill 直接向工作区写文件即可。需要在任务运行中主动登记时，仍可调用平台注入的事件工具 `artifact --path report.csv`。
+归档文件可在「产物」页下载，依赖该任务的节点也会收到归档引用。已有 Skill 直接向工作区写文件即可。需要在任务运行中主动登记时，仍可调用平台注入的事件工具 `artifact --path report.csv`。同一次任务尝试中，主动上报和自动收集遇到路径、内容都相同的文件时，共用一个产物。若上报后内容发生变化，最终归档会保留更新后的文件，两份内容均可下载。
 
 要检验进度上报，安装并运行 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke)，Prompt 填「运行样例脚本」。最终消息应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`，同时在「流程」中应看到 `read`、`validate`、`summarize` 三个子步骤均成功。
 

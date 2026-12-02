@@ -94,6 +94,13 @@ CREATE TABLE IF NOT EXISTS artifacts (
     size INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS artifact_sources (
+    task_run_id INTEGER NOT NULL REFERENCES task_runs(id),
+    source_path TEXT NOT NULL,
+    digest BLOB NOT NULL,
+    artifact_id INTEGER NOT NULL UNIQUE REFERENCES artifacts(id) ON DELETE CASCADE,
+    PRIMARY KEY (task_run_id, source_path, digest)
+);
 CREATE INDEX IF NOT EXISTS idx_executions_status_created
     ON executions(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_runs_execution
@@ -1109,13 +1116,26 @@ def add_artifacts(execution_id, task_run_id, records):
         return [_insert_artifact(db, execution_id, task_run_id, *record) for record in records]
 
 
-def _insert_artifact(db, execution_id, task_run_id, name, path, media_type, size):
+def _insert_artifact(db, execution_id, task_run_id, name, path, media_type, size, source_path=None, digest=None):
+    if source_path is not None:
+        existing = db.execute(
+            "SELECT artifact_id FROM artifact_sources WHERE task_run_id = ? AND source_path = ? AND digest = ?",
+            (task_run_id, source_path, digest),
+        ).fetchone()
+        if existing:
+            Path(path).unlink(missing_ok=True)
+            return existing["artifact_id"]
     artifact_id = db.execute(
         """INSERT INTO artifacts
            (execution_id, task_run_id, name, path, media_type, size)
            VALUES (?, ?, ?, ?, ?, ?)""",
         (execution_id, task_run_id, name, str(path), media_type, size),
     ).lastrowid
+    if source_path is not None:
+        db.execute(
+            "INSERT INTO artifact_sources (task_run_id, source_path, digest, artifact_id) VALUES (?, ?, ?, ?)",
+            (task_run_id, source_path, digest, artifact_id),
+        )
     _event(db, execution_id, "artifact.created", {
         "artifact_id": artifact_id, "name": name, "size": size,
     }, task_run_id)
