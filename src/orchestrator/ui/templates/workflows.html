@@ -1,18 +1,28 @@
 {% extends "base.html" %}
 {% block title %}Workflows · Kestra Lite{% endblock %}
+{% block actions %}
+{% if create %}
+<a class="button ghost" href="/workflows">取消</a>
+<button class="primary" id="builder-save" type="submit" form="workflow-form" disabled>保存</button>
+{% else %}
+<a class="button primary" href="/workflows?create=true">＋ 创建 Workflow</a>
+{% endif %}
+{% endblock %}
 {% block content %}
 <div class="content">
   <section class="page-heading">
-    <h1>Workflows</h1>
+    <h1>{{ "创建 Workflow" if create else "Workflows" }}</h1>
   </section>
 
-  <details class="surface workflow-builder" id="workflow-builder">
-    <summary class="builder-summary"><strong>创建 Workflow</strong></summary>
+  {% if create %}
+  <section class="surface workflow-builder" id="workflow-builder" aria-label="Workflow 编辑器">
     <form action="/workflows" method="post" accept-charset="UTF-8" id="workflow-form">
       <input type="hidden" name="token" value="{{ csrf }}">
       <input type="hidden" name="tasks_json" id="workflow-tasks" value="[]">
       <fieldset id="builder-controls" class="builder-controls">
       <legend class="builder-sr-only">Workflow 配置</legend>
+      <p id="builder-validation" role="status" class="error-text" hidden></p>
+      <p id="builder-error" class="error-text" role="alert" hidden></p>
       <div class="builder-fields">
         <div class="field">
           <label for="workflow-name">Workflow 名称</label>
@@ -46,15 +56,12 @@
         <div class="builder-actions"><button type="button" id="builder-copy">复制 JSON</button><small id="builder-copy-status" role="status"></small></div>
         <textarea id="builder-json-preview" rows="10" readonly spellcheck="false" aria-label="生成的 JSON Definition"></textarea>
       </details>
-      <p id="builder-validation" role="status" class="error-text" hidden></p>
-      <p id="builder-error" class="error-text" role="alert" hidden></p>
-      <div class="builder-actions"><button class="primary" id="builder-save" type="submit" disabled>创建 Workflow</button></div>
       </fieldset>
       <noscript><p class="error-text">工作流定义编辑器需要启用 JavaScript。</p></noscript>
     </form>
-  </details>
+  </section>
   <script src="/static/workflow-builder.js" defer></script>
-
+  {% else %}
   <section class="surface execution-list">
     <div class="section-heading"><h2>Workflow 列表</h2><span class="muted">{{ workflows|length }} 个</span></div>
     <div class="table-scroll" role="region" aria-label="Workflow 列表" tabindex="0">
@@ -87,5 +94,6 @@
       </table>
     </div>
   </section>
+  {% endif %}
 </div>
 {% endblock %}

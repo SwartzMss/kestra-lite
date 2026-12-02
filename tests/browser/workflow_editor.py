@@ -51,7 +51,19 @@ def run_test():
                 page.goto(url + "/")
                 expect(page.get_by_role("link", name="运行 Skill")).to_have_count(0)
                 page.goto(url + "/workflows")
-                page.locator("#workflow-builder > summary").click()
+                expect(page.locator("#workflow-builder")).to_have_count(0)
+                expect(page.locator(".execution-list")).to_be_visible()
+                create = page.locator(".top-actions").get_by_role("link", name="创建 Workflow")
+                expect(create).to_be_visible()
+                create.click()
+                expect(page.locator("#workflow-builder")).to_be_visible()
+                expect(page.locator(".execution-list")).to_have_count(0)
+                expect(page.locator(".top-actions").get_by_role("button", name="保存")).to_be_visible()
+                page.locator(".top-actions").get_by_role("link", name="取消").click()
+                expect(page).to_have_url(url + "/workflows")
+                expect(page.locator("#workflow-builder")).to_have_count(0)
+                create.click()
+                expect(page.locator("#workflow-builder")).to_be_visible()
                 expect(page.locator("#builder-validation")).to_be_hidden()
                 expect(page.locator("#workflow-builder")).not_to_contain_text("只读预览")
                 expect(page.locator("#workflow-builder")).not_to_contain_text("可视化定义 · 最多 20 个 Task")
@@ -73,11 +85,11 @@ def run_test():
                     page.set_viewport_size({"width": width, "height": 900})
                     boxes = page.evaluate("""() => {
                         const rect = id => document.querySelector(id).getBoundingClientRect();
-                        const builder = rect("#workflow-builder"), list = rect(".execution-list");
+                        const builder = rect("#workflow-builder"), heading = rect(".page-heading");
                         const editor = rect(".builder-editor"), topology = rect(".builder-topology");
                         const name = rect("#workflow-name"), directory = rect("#builder-workspace");
                         const graph = document.querySelector("#builder-graph");
-                        return {builder: builder.width, list: list.width,
+                        return {builder: builder.width, list: heading.width,
                                 editorRight: editor.right, editorTop: editor.top, editorBottom: editor.bottom,
                                 topologyLeft: topology.left, topologyTop: topology.top,
                                 nameHeight: name.height, directoryHeight: directory.height,
@@ -162,6 +174,7 @@ def run_test():
                 assert definition[0]["prompt"] == "收集"
                 row = page.get_by_role("row").filter(has_text=workflow_name)
                 expect(row).to_be_visible()
+                expect(page.locator("#workflow-builder")).to_have_count(0)
                 # A page reload proves the displayed name is read from persistence,
                 # not a temporary client-side value.
                 page.reload()

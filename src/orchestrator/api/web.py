@@ -158,13 +158,14 @@ def skills_for_workspace(workspace: Annotated[str, Query(min_length=1, max_lengt
 
 
 @app.get("/workflows")
-def workflows(request: Request):
+def workflows(request: Request, create: bool = False):
     return templates.TemplateResponse(
         request=request,
         name="workflows.html",
         context={
-            "workflows": store.list_workflows(),
+            "workflows": [] if create else store.list_workflows(),
             "workspace_default": str(Path.cwd()),
+            "create": create,
         },
     )
 

@@ -291,7 +291,7 @@
     const status = get("builder-validation");
     status.textContent = validationRequested && !saving ? issue : "";
     status.hidden = !status.textContent;
-    save.textContent = saving ? "保存中…" : "创建 Workflow";
+    save.textContent = saving ? "保存中…" : "保存";
     save.disabled = saving;
     get("builder-add-skill").disabled = tasks.length >= MAX_TASKS;
     get("builder-add-skill").title = tasks.length >= MAX_TASKS ? "最多 20 个 Task" : "";
@@ -331,7 +331,6 @@
     request?.abort(); scanned=false; skills=[]; scanStatus.textContent=""; scanStatus.hidden=true; refresh();
   });
   get("builder-scan").addEventListener("click",scan);
-  get("workflow-builder").addEventListener("toggle",()=>{if(get("workflow-builder").open&&!scanned) scan();});
   name.addEventListener("input",updateViews);
   get("builder-add-skill").addEventListener("click",()=>add("skill"));
   get("builder-add-approval").addEventListener("click",()=>add("approval"));
@@ -345,7 +344,11 @@
     if (saving) return;
     validationRequested = true;
     errorNode.hidden = true;
-    if (validate(tasks,name.value,skills,scanned)) {updateViews(); return;}
+    if (validate(tasks,name.value,skills,scanned)) {
+      updateViews();
+      get("builder-validation").scrollIntoView({block:"center"});
+      return;
+    }
     validationRequested = false;
     saving=true; updateViews();
     // This form contains only text fields. Percent-encode UTF-8 explicitly instead
@@ -364,9 +367,10 @@
     } catch(err) {
       errorNode.textContent=err instanceof TypeError?"请求失败，请先检查 Workflow 列表，再决定是否重试。":err.message;
       errorNode.hidden=false;
+      errorNode.scrollIntoView({block:"center"});
       saving=false;controls.disabled=false;form.removeAttribute("aria-busy");updateViews();
     }
   });
   refresh();
-  if(get("workflow-builder").open) scan();
+  scan();
 })();
