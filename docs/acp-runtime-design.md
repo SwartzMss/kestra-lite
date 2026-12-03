@@ -77,3 +77,12 @@ P4：验收后删除旧 Exec/Resume、临时最终结果文件和旧测试；更
 - https://agentclientprotocol.github.io/python-sdk/quickstart/
 - https://agentclientprotocol.github.io/python-sdk/api-reference/
 - https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/protocol/v1/session-setup.mdx
+
+
+## 10. 当前实验分支实现
+
+已接入 ACP v1 单轮/轮次间多轮执行路径，注册表默认 ACP，无运行时 Exec fallback。旧实现保留用于 prompt 构建和既有回归测试，最终清理需在真实 CLI 验证后完成。SDK 固定 1.1.0。真实环境尚未验证 loadSession、权限隔离与输出稳定性。
+
+实验实现将 documented --sandbox 和 --permission-mode default 一并传入 CLI；workspace-write 下传入独立 Scratch 的 --add-dir；Windows 不自动扩大到 danger-full-access。默认拒绝额外权限请求，原生 elicitation 未声明/未实现。请在隔离环境验证，不应据此宣称操作系统沙箱已生效。普通 Task、独立 Approval 和产物沿用现有调度语义；交互结果严格校验单个 JSON，不自动续跑 in_progress。旧会话缺少 protocol=acp 时拒绝加载。
+
+自动化测试使用真实 SDK 与独立 Fake ACP Server，覆盖跨进程恢复/历史消息隔离、正常输出、缺少能力、错误停止、取消和超时等。CI 配置对本实验分支启用 push 测试。

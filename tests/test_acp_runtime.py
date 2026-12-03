@@ -1,0 +1,174 @@
+"""Run the official ACP client against a deterministic stdio test Agent."""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from orchestrator.adapters.agents import get_agent_adapter
+from orchestrator.adapters.agents.acp_client import run_turn
+from orchestrator.adapters.agents.base import AgentExecutionCancelled
+from orchestrator.adapters.agents.trae_acp import TraeAcpAdapter
+
+FAKE_AGENT = r'''
+import json
+import os
+import sys
+from pathlib import Path
+
+def send(value):
+    print(json.dumps(value), flush=True)
+
+def update(session, text):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": session, "update": {"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": text}}}})
+
+mode = sys.argv[1]
+for line in sys.stdin:
+    r = json.loads(line)
+    method = r.get("method")
+    p = r.get("params", {})
+    if method == "session/cancel":
+        Path("cancelled.txt").write_text("cancelled")
+        continue
+    if "id" not in r:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": mode != "unsupported"},
+                  "authMethods": []}
+    elif method == "session/new":
+        Path("saved-session.txt").write_text("session-123")
+        result = {"sessionId": "session-123"}
+    elif method == "session/load":
+        if not Path("saved-session.txt").is_file() or p["sessionId"] != "session-123":
+            send({"jsonrpc": "2.0", "id": r["id"], "error": {"code": -32602, "message": "missing session"}})
+            continue
+        update(p["sessionId"], "HISTORICAL TEXT")
+        result = {}
+    elif method == "session/prompt":
+        session = p["sessionId"]
+        if mode == "hang":
+            Path("started.txt").write_text("started")
+            continue
+        if mode == "exit":
+            sys.exit(3)
+        if mode == "wrong-session":
+            update("different-session", "wrong")
+        if mode == "stderr":
+            print("diagnostic line", file=sys.stderr, flush=True)
+        if mode != "empty":
+            update(session, "new ")
+            update(session, "output")
+        result = {"stopReason": "max_tokens" if mode == "tokens" else "end_turn"}
+    else:
+        send({"jsonrpc": "2.0", "id": r["id"], "error": {"code": -32601, "message": "unknown"}})
+        continue
+    send({"jsonrpc": "2.0", "id": r["id"], "result": result})
+'''
+
+
+class AcpTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.workspace = Path(self.tmp.name)
+        self.script = self.workspace / "fake_agent.py"
+        self.script.write_text(FAKE_AGENT, encoding="utf-8")
+        self.events = []
+
+    async def invoke(self, mode="ok", expected=None, interactive=False, timeout=10,
+                     should_cancel=lambda: False):
+        return await run_turn([sys.executable, str(self.script), mode],
+                              workspace=str(self.workspace), env=os.environ.copy(),
+                              prompt="test", expected_session=expected, interactive=interactive,
+                              should_cancel=should_cancel, timeout_seconds=timeout,
+                              on_output=lambda line: self.events.append(json.loads(line)))
+
+    async def test_one_turn(self):
+        self.assertEqual(await self.invoke(), ("new output", "session-123"))
+        self.assertIn("agent.turn.completed", [event["type"] for event in self.events])
+
+    async def test_cross_process_load_and_replay(self):
+        _, session = await self.invoke(interactive=True)
+        self.events.clear()
+        output, restored = await self.invoke(expected=session, interactive=True)
+        self.assertEqual((output, restored), ("new output", session))
+        self.assertNotIn("HISTORICAL TEXT", json.dumps(self.events))
+        self.assertIn("agent.session.loaded", [event["type"] for event in self.events])
+
+    async def test_no_load_capability_fails_before_task(self):
+        with self.assertRaisesRegex(RuntimeError, "loadSession"):
+            await self.invoke(mode="unsupported", interactive=True)
+        self.assertFalse((self.workspace / "saved-session.txt").exists())
+
+    async def test_missing_session_is_not_recreated(self):
+        with self.assertRaises(Exception):
+            await self.invoke(expected="session-123", interactive=True)
+        self.assertFalse((self.workspace / "saved-session.txt").exists())
+
+    async def test_stop_reasons_and_empty_output_fail(self):
+        for mode in ("tokens", "empty", "wrong-session", "exit"):
+            with self.subTest(mode=mode), self.assertRaises(Exception):
+                await self.invoke(mode=mode)
+
+    async def test_timeout_cancels_prompt(self):
+        with self.assertRaises(TimeoutError):
+            await self.invoke(mode="hang", timeout=2)
+        self.assertTrue((self.workspace / "cancelled.txt").exists())
+
+    async def test_cancel_during_prompt(self):
+        with self.assertRaises(AgentExecutionCancelled):
+            await self.invoke(mode="hang", should_cancel=lambda: (self.workspace / "started.txt").exists())
+        self.assertTrue((self.workspace / "cancelled.txt").exists())
+
+    async def test_stderr_does_not_corrupt_result(self):
+        self.assertEqual(await self.invoke(mode="stderr"), ("new output", "session-123"))
+        self.assertTrue(any("diagnostic line" in event.get("text", "")
+                            for event in self.events if event["type"] == "agent.log"))
+
+
+class AcpAdapterTests(unittest.TestCase):
+    def test_registry_defaults_to_acp(self):
+        self.assertIsInstance(get_agent_adapter("trae"), TraeAcpAdapter)
+
+    def test_business_turn_and_resume(self):
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "orchestrator.adapters.agents.trae_acp.shutil.which", return_value="traecli"
+        ), patch("orchestrator.adapters.agents.trae_acp.run_turn") as turn:
+            execution = {"workspace": workspace, "id": 1, "event_token": "test",
+                         "task_run_id": 2, "skill_name": "test", "prompt": "test",
+                         "interactive": True, "sandbox_mode": "workspace-write"}
+            turn.return_value = ('{"status":"awaiting_input","message":"confirm"}', "session-123")
+            first = TraeAcpAdapter().run(execution, lambda line: None)
+            self.assertEqual((first.status, first.protocol), ("awaiting_input", "acp"))
+            self.assertIn("acp", turn.call_args.args[0])
+            self.assertNotIn("exec", turn.call_args.args[0])
+            self.assertNotIn("danger-full-access", turn.call_args.args[0])
+            execution["interaction"] = {"session_id": first.session_id, "protocol": first.protocol,
+                                        "reply": "approved", "turn": 1}
+            turn.return_value = ('{"status":"completed","message":"done"}', "session-123")
+            self.assertEqual(TraeAcpAdapter().run(execution, lambda line: None).message, "done")
+            self.assertEqual(turn.call_args.kwargs["expected_session"], "session-123")
+            self.assertIn("approved", turn.call_args.kwargs["prompt"])
+            execution["interaction"].pop("protocol")
+            with self.assertRaisesRegex(RuntimeError, "旧 CLI Session"):
+                TraeAcpAdapter().run(execution, lambda line: None)
+
+    def test_invalid_business_output_does_not_guess_or_retry(self):
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "orchestrator.adapters.agents.trae_acp.shutil.which", return_value="traecli"
+        ), patch("orchestrator.adapters.agents.trae_acp.run_turn") as turn:
+            execution = {"workspace": workspace, "id": 1, "event_token": "test",
+                         "task_run_id": 2, "skill_name": "test", "prompt": "test",
+                         "interactive": True}
+            for raw in ('{"status":"in_progress","message":"working"}',
+                        'text {"status":"completed","message":"done"}'):
+                turn.reset_mock()
+                turn.return_value = (raw, "session-123")
+                with self.assertRaisesRegex(RuntimeError, "Invalid structured ACP"):
+                    TraeAcpAdapter().run(execution, lambda line: None)
+                turn.assert_awaited_once()

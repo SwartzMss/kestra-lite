@@ -201,12 +201,14 @@ async def run_turn(command, *, workspace, env, prompt, expected_session, interac
         try:
             if failed:
                 await _stop_process(proc)
-            if conn is not None:
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(conn.close(), 2)
+            try:
+                if conn is not None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(conn.close(), 2)
+            finally:
+                if not failed:
+                    await _stop_process(proc)
         finally:
-            # Never silently leave a live process, even on a successful turn.
-            await _stop_process(proc)
             stderr_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await stderr_task

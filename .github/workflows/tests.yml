@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main, refactor/workflow-task-model]
+    branches: [main, refactor/workflow-task-model, experiment/acp-runtime]
   pull_request:
 
 jobs:
