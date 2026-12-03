@@ -322,13 +322,17 @@ def run_test():
                     draft.write_text("# 收集结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 接口 | 完成 |", encoding="utf-8")
                     draft_id = store.add_artifact(run_id, task["id"], draft.name, draft, "text/markdown", draft.stat().st_size)
                     longer = root / "longer-artifact-filename-for-column-alignment.md"
-                    longer.write_text("# Another document", encoding="utf-8")
+                    longer.write_bytes(b"x" * 2048)
                     store.add_artifact(run_id, task["id"], longer.name, longer, "text/markdown", longer.stat().st_size)
                     store.pause_skill_interaction(run_id, task["id"], "browser-session", "第一轮问题", 1)
                     expect(page.locator("#overview-approval-hint")).to_be_visible()
                     page.locator('a[href="?tab=outputs"]').click()
                     rows = page.locator("#artifact-list .artifact-row")
                     expect(rows).to_have_count(2)
+                    expect(rows.nth(1).locator("small")).to_have_text("2 KB · 尝试 1")
+                    with page.expect_response(lambda response: "/snapshot?" in response.url):
+                        pass
+                    expect(rows.nth(1).locator("small")).to_have_text("2 KB · 尝试 1")
                     for selector in ("small", ".artifact-actions"):
                         boxes = rows.locator(selector).evaluate_all(
                             "(nodes) => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.left, r.right]; })"

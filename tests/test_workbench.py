@@ -648,6 +648,40 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(web_module.download_artifact(execution["id"], artifact).path.read_text(), "saved")
         store.complete_task_run(execution["id"], task["id"], "ok")
 
+    def test_artifact_size_label_uses_adaptive_units(self):
+        for size, label in (
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1024, "1 KB"),
+            (5607, "5.48 KB"),
+            (1024 ** 2 - 1, "1023.99 KB"),
+            (1024 ** 2, "1 MB"),
+            (1572864, "1.5 MB"),
+            (1024 ** 3, "1 GB"),
+            (1024 ** 4, "1 TB"),
+        ):
+            with self.subTest(size=size):
+                self.assertEqual(web_module._artifact_size_label(size), label)
+
+    def test_artifact_size_label_matches_initial_page_and_snapshot(self):
+        from starlette.requests import Request
+
+        execution, task = self.create_and_claim()
+        path = self.data_dir / "report.md"
+        path.write_bytes(b"x" * 5607)
+        artifact_id = store.add_artifact(
+            execution["id"], task["id"], path.name, path, "text/markdown", path.stat().st_size,
+        )
+        request = Request({"type": "http", "path": f"/executions/{execution['id']}", "headers": []})
+        page = web_module.execution_detail(request, execution["id"], tab="outputs").body.decode("utf-8")
+        self.assertIn("5.48 KB · 尝试 1", page)
+        self.assertNotIn("5607 bytes", page)
+        snapshot = json.loads(web_module.execution_snapshot(execution["id"]).body)
+        artifact = next(a for a in snapshot["artifacts"] if a["id"] == artifact_id)
+        self.assertEqual(artifact["size_label"], "5.48 KB")
+        self.assertEqual(artifact["size"], 5607)
+        self.assertEqual(store.get_artifact(execution["id"], artifact_id)["size"], 5607)
+
     def test_artifact_preview_renders_markdown_safely(self):
         execution, task = self.create_and_claim()
         path = self.data_dir / "report.md"

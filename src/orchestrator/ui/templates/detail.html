@@ -20,7 +20,7 @@
       <li data-artifact-id="{{ artifact.id }}">
         <div class="artifact-row">
           <span class="artifact-name">{{ icon('file') }} {{ '最终结果' if artifact.task_type == 'workflow' and artifact.name == 'Final output' else artifact.name }}</span>
-          {% if show_metadata %}<small class="muted">{{ artifact.size }} bytes · 尝试 {{ artifact.attempt or 1 }}</small>{% endif %}
+          {% if show_metadata %}<small class="muted">{{ artifact.size_label }} · 尝试 {{ artifact.attempt or 1 }}</small>{% endif %}
           <div class="artifact-actions">
             {% if artifact.preview_kind %}
             <button type="button" class="secondary artifact-preview-toggle" data-artifact-id="{{ artifact.id }}" data-preview-url="/api/executions/{{ execution.id }}/artifacts/{{ artifact.id }}/preview" aria-expanded="false" aria-controls="artifact-preview-{{ artifact.id }}">预览</button>
@@ -268,7 +268,7 @@
       row.className = "artifact-row";
       const name = artifact.task_type === "workflow" && artifact.name === "Final output" ? "最终结果" : artifact.name;
       addText(row, "span", "artifact-name", name);
-      addText(row, "small", "muted", artifact.size + " bytes · 尝试 " + (artifact.attempt || 1));
+      addText(row, "small", "muted", artifact.size_label + " · 尝试 " + (artifact.attempt || 1));
       const actions = document.createElement("div");
       actions.className = "artifact-actions";
       if (artifact.preview_kind) {

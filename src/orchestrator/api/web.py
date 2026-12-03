@@ -42,11 +42,29 @@ def _artifact_preview_kind(artifact):
     return None
 
 
+def _artifact_size_label(size):
+    """Human-readable file size, using 1024-byte unit steps."""
+    units = ("B", "KB", "MB", "GB", "TB", "PB", "EB")
+    unit = 0
+    value = size
+    while value >= 1024 and unit < len(units) - 1:
+        value /= 1024
+        unit += 1
+    if unit == 0:
+        return f"{size} B"
+    # Avoid rounding a value below the next unit threshold to 1024.
+    if unit < len(units) - 1 and round(value, 2) >= 1024:
+        value = 1023.99
+    label = f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"{label} {units[unit]}"
+
+
 def _artifacts_for_ui(artifacts):
     rows = []
     for artifact in artifacts:
         row = dict(artifact)
         row["preview_kind"] = _artifact_preview_kind(row)
+        row["size_label"] = _artifact_size_label(row["size"])
         rows.append(row)
     return rows
 STATUS = {
