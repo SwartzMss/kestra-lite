@@ -26,7 +26,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 ]
 ```
 
-所有新执行均来自显式 Workflow 定义；旧 Skill 快捷定义不再展示或启动，但历史 Execution 保留。历史阶段记录只读保留；旧版未完成的阶段确认在 Worker 恢复时标记失败。确认不依赖 Agent 事件；Task 仍须正常退出并返回非空文本。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
+所有新执行均来自显式 Workflow 定义；旧 Skill 快捷定义不再展示或启动，但历史 Execution 保留。历史阶段记录只读保留；旧版未完成的阶段确认在 Worker 恢复时标记失败。确认不依赖 Agent 事件；所有 ACP Skill Task 须正常结束并返回 status=completed 和非空 message 才成功；交互任务另允许 awaiting_input，普通任务不允许。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
 
 ## 核心模型
 
@@ -129,7 +129,7 @@ Task Run 状态：queued、blocked、running、waiting、succeeded、failed、ca
 
 人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。确认请求必须绑定具体审批 Task Run ID；旧页面提交被拒绝。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
 
-超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。交互模式要求明确业务结果；in_progress 和其他无效输出失败，不自动续跑。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
+超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。所有 ACP Task 要求明确业务结果；in_progress 和其他无效输出失败，不自动续跑。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
 
 重试支持两种粒度：
 

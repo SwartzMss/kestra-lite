@@ -78,13 +78,13 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 
 **脚本和资源随 Skill 安装，任务输出写入工作区。** Worker 将选中的 `SKILL.md` 绝对路径传给 TRAE CLI。例如，Skill 的 `scripts/collect.py` 可以按自身位置读取随附样例，再把 `report.csv` 写到当前工作目录。同一次 Execution 的节点、审批恢复和重试都使用这个工作区；再次点击「运行」会创建新的空目录。
 
-新建 Execution 同时分配独立的 `scratch/run-*`（位于数据目录下，与工作区分离）。平台在首轮、用户回复后恢复及自动续跑时注入目录约定和环境变量 `KESTRA_WORKSPACE`、`KESTRA_SCRATCH`。Git clone、源码副本和临时下载放在 Scratch，业务文档及声明产物写入 Workspace；不改变工作目录或系统 TEMP/TMP。Scratch 在等待回复、失败及重试期间保留，删除 Execution 时独立清理，失败在下次启动重试。已有执行记录不迁移临时文件或自动分配新 Scratch。ACP 请求执行指定的沙箱权限，不自动扩大 Windows 权限；workspace-write 请求添加 Scratch 可写目录。实际 ACP 参数支持和隔离效果尚需实机验证，失败时不回退到无沙箱模式。
+新建 Execution 同时分配独立的 `scratch/run-*`（位于数据目录下，与工作区分离）。平台在首轮和用户回复后恢复时注入目录约定和环境变量 `KESTRA_WORKSPACE`、`KESTRA_SCRATCH`。Git clone、源码副本和临时下载放在 Scratch，业务文档及声明产物写入 Workspace；不改变工作目录或系统 TEMP/TMP。Scratch 在等待回复、失败及重试期间保留，删除 Execution 时独立清理，失败在下次启动重试。已有执行记录不迁移临时文件或自动分配新 Scratch。ACP 请求执行指定的沙箱权限，不自动扩大 Windows 权限；workspace-write 请求添加 Scratch 可写目录。实际 ACP 参数支持和隔离效果尚需实机验证，失败时不回退到无沙箱模式。
 
 | 想得到的结果 | Skill 如何配合 |
 | --- | --- |
-| 自动保存最终文本 | 返回非空的最终消息。Worker 自动归档为 `<任务名> - 输出.md`，整次执行另有 `最终结果.md`。直接下游节点会收到上游文本和归档文件引用。 |
+| 自动保存最终文本 | 返回 status=completed 和非空 message（平台提示词统一要求，Skill 无需自行拼装）。Worker 自动归档为 `<任务名> - 输出.md`，整次执行另有 `最终结果.md`。直接下游节点会收到上游文本和归档文件引用。 |
 | 下载 Excel、图片等文件 | 在 Skill Task 的「输出文件」中每行填一个相对路径或文件名模式，如 `*.xlsx`、`reports/*.pdf`。Worker 在任务成功返回正文后归档本任务新增或内容有变化的匹配文件；同一路径匹配多条规则只收集一次。目录名需明确，文件名支持通配符。没有匹配文件时正常继续，单文件上限为 50 MiB。 |
-| 在「流程」中显示 Skill 内部进度 | 使用同一事件工具调用 `step-start`、`step-complete` 或 `step-fail`。普通 Skill 只返回最终消息也可以运行。 |
+| 在「流程」中显示 Skill 内部进度 | 使用同一事件工具调用 `step-start`、`step-complete` 或 `step-fail`。普通 Skill 不需要主动上报进度，由平台提示词要求最终结果契约。 |
 
 归档文件可在「产物」页下载。UTF-8 编码、大小不超过 2 MiB 的 Markdown 和纯文本还可在产物页或待回复面板直接预览。依赖该任务的节点也会收到归档引用。已有 Skill 直接向工作区写文件即可。需要在任务运行中主动登记时，仍可调用平台注入的事件工具 `artifact --path report.csv`。同一次任务尝试中，主动上报和自动收集遇到路径、内容都相同的文件时，共用一个产物。若上报后内容发生变化，最终归档会保留更新后的文件，两份内容均可下载。
 
@@ -92,7 +92,7 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 
 ## 实验功能：Skill 多轮交互
 
-本实验分支在 Skill Task 的「执行模式」中新增「多轮交互（实验）」。普通任务保持原有单轮执行，已有 Workflow 无需迁移。
+本实验分支在 Skill Task 的「执行模式」中新增「多轮交互（实验）」。普通任务保持单轮执行；所有 ACP Skill Task 都必须返回单个 status/message JSON。普通任务不允许 awaiting_input，只有 completed 才成功。输出文件匹配规则仍为可选归档规则，不代表必需交付物。已有 Workflow 无需修改定义。
 
 1. 安装 [kestra-interaction-smoke](examples/skills/kestra-interaction-smoke) 到用户级 Skill 目录。
 2. 创建只包含一个 Skill Task 的 Workflow，选择该 Skill，开启多轮交互，输出文件填入 `draft.md` 和 `final.md`（各占一行）。无需额外 Approval Task。

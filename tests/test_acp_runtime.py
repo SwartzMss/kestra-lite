@@ -17,6 +17,7 @@ FAKE_AGENT = r'''
 import json
 import os
 import sys
+import subprocess
 from pathlib import Path
 
 def send(value):
@@ -59,6 +60,12 @@ for line in sys.stdin:
             sys.exit(3)
         if mode == "wrong-session":
             update("different-session", "wrong")
+        if mode == "permission":
+            send({"jsonrpc":"2.0","id":987,"method":"session/request_permission","params":{
+                "sessionId":session,"toolCall":{"toolCallId":"t1","title":"write","status":"pending"},
+                "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}})
+            response = json.loads(sys.stdin.readline())
+            Path("permission.json").write_text(json.dumps(response))
         if mode == "stderr":
             print("diagnostic line", file=sys.stderr, flush=True)
         if mode != "empty":
@@ -74,6 +81,8 @@ for line in sys.stdin:
 # Persist only when the client closes stdin, like an agent flushing history.
 if pending_session:
     Path("saved-session.txt").write_text("session-123")
+if mode == "descendant":
+    subprocess.Popen([sys.executable, "-c", "import time; from pathlib import Path; time.sleep(3); Path('escaped.txt').write_text('escaped')"])
 '''
 
 
@@ -100,6 +109,23 @@ class AcpTransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_late_tool_update_preserves_final_text(self):
         self.assertEqual(await self.invoke(mode="late-tool"), ("new output", "session-123"))
+
+    async def test_permission_request_denied(self):
+        with self.assertRaisesRegex(RuntimeError, "额外工具授权"):
+            await self.invoke(mode="permission")
+        response = json.loads((self.workspace / "permission.json").read_text())
+        self.assertEqual(response["id"], 987)
+        self.assertEqual(response["result"]["outcome"]["outcome"], "cancelled")
+
+    async def test_turn_text_budget(self):
+        with patch("orchestrator.adapters.agents.acp_client.MAX_TURN_TEXT", 5):
+            with self.assertRaisesRegex(RuntimeError, "turn text exceeds"):
+                await self.invoke()
+
+    async def test_descendant_cannot_outlive_agent(self):
+        self.assertEqual(await self.invoke(mode="descendant"), ("new output", "session-123"))
+        await asyncio.sleep(3.2)
+        self.assertFalse((self.workspace / "escaped.txt").exists())
 
     async def test_cross_process_load_and_replay(self):
         _, session = await self.invoke(interactive=True)
@@ -167,6 +193,20 @@ class AcpAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "旧 CLI Session"):
                 TraeAcpAdapter().run(execution, lambda line: None)
 
+    def test_noninteractive_requires_completed_envelope(self):
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "orchestrator.adapters.agents.trae_acp.shutil.which", return_value="traecli"
+        ), patch("orchestrator.adapters.agents.trae_acp.run_turn") as turn:
+            execution = {"workspace": workspace, "id": 1, "event_token": "test",
+                         "task_run_id": 2, "skill_name": "test", "prompt": "test"}
+            turn.return_value = ('{"status":"completed","message":"done"}', "session-123")
+            self.assertEqual(TraeAcpAdapter().run(execution, lambda line: None), "done")
+            for raw in ('plain text', '{"status":"failed","message":"cannot write"}',
+                        '{"status":"awaiting_input","message":"confirm"}'):
+                turn.return_value = (raw, "session-123")
+                with self.assertRaisesRegex(RuntimeError, "Invalid structured ACP"):
+                    TraeAcpAdapter().run(execution, lambda line: None)
+
     def test_invalid_business_output_does_not_guess_or_retry(self):
         with tempfile.TemporaryDirectory() as workspace, patch(
             "orchestrator.adapters.agents.trae_acp.shutil.which", return_value="traecli"
@@ -210,3 +250,32 @@ class AcpEventSinkTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "event persistence failed"):
             with EventSink(broken) as sink:
                 sink.emit("event")
+
+
+class AcpCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_blocked_status_query_does_not_block_event_loop(self):
+        import threading
+        from orchestrator.adapters.agents.acp_events import CancelMonitor
+        entered, release = threading.Event(), threading.Event()
+
+        def blocked():
+            entered.set()
+            release.wait(2)
+            return True
+
+        with CancelMonitor(blocked) as monitor:
+            try:
+                for _ in range(50):
+                    if entered.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(entered.is_set())
+                self.assertFalse(monitor.check())
+                release.set()
+                for _ in range(50):
+                    if monitor.check():
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(monitor.check())
+            finally:
+                release.set()

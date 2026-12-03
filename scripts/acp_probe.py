@@ -1,8 +1,9 @@
-"""Standalone ACP v1 capability probe; does not change Kestra Lite runtime."""
+"""Probe the actual Kestra Lite ACP transport in an isolated temp directory."""
 import argparse
 import asyncio
 import importlib.metadata
 import json
+import os
 import platform
 import secrets
 import shutil
@@ -11,127 +12,60 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from acp import Client, spawn_agent_process
+from orchestrator.adapters.agents.acp_client import run_turn
 from orchestrator.adapters.agents.acp_launch import build_acp_command
-from acp.schema import DeniedOutcome, RequestPermissionResponse, TextContentBlock
+from orchestrator.adapters.agents.interaction import parse_acp_turn
 
 
 def report(event, **fields):
     print(json.dumps({"event": event, **fields}, ensure_ascii=False), flush=True)
 
 
-class ProbeClient(Client):
-    def __init__(self):
-        self.phase = "initialize"
-        self.session_id = None
-        self.text = []
-        self.counts = {}
-        self.foreign_updates = 0
-
-    async def request_permission(self, session_id, tool_call, options, **kwargs):
-        report("permission_denied", phase=self.phase)
-        return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-
-    async def session_update(self, session_id, update, **kwargs):
-        if self.session_id is not None and session_id != self.session_id:
-            self.foreign_updates += 1
-            return
-        data = update.model_dump(by_alias=True, exclude_none=True, mode="json")
-        kind = data.get("sessionUpdate", "unknown")
-        key = self.phase + ":" + kind
-        self.counts[key] = self.counts.get(key, 0) + 1
-        if self.phase == "prompt" and kind == "agent_message_chunk":
-            block = data.get("content", {})
-            if block.get("type") == "text":
-                self.text.append(block.get("text", ""))
-
-
-async def bounded(awaitable, timeout):
-    return await asyncio.wait_for(awaitable, timeout=timeout)
-
-
-async def initialize(conn, client, timeout):
-    result = await bounded(conn.initialize(protocol_version=1), timeout)
-    data = result.model_dump(by_alias=True, exclude_none=True, mode="json")
-    report("initialized", protocol_version=data.get("protocolVersion"),
-           agent_info=data.get("agentInfo"),
-           capabilities=data.get("agentCapabilities", {}),
-           auth_required=bool(data.get("authMethods")))
-    if data.get("protocolVersion") != 1:
-        raise RuntimeError("Agent did not negotiate ACP v1")
-    return data.get("agentCapabilities", {})
-
-
-async def prompt(conn, client, session_id, message, expected, timeout, label):
-    client.phase = "prompt"
-    client.text.clear()
-    try:
-        result = await bounded(
-            conn.prompt(session_id=session_id, prompt=[TextContentBlock(text=message)]),
-            timeout,
-        )
-    finally:
-        client.phase = "idle"
-    text = "".join(client.text).strip()
-    reason = result.stop_reason
-    passed = reason == "end_turn" and text == expected and not client.foreign_updates
-    report("turn", label=label, stop_reason=reason, exact_match=passed,
-           output_chars=len(text), events=dict(client.counts))
-    if not passed:
-        raise RuntimeError("Turn did not return the expected text or clean end_turn")
-
-
-async def probe(executable, workspace, timeout):
+async def probe(executable, workspace, scratch, timeout, sandbox, permission_mode):
     nonce = "KES_TRAE_" + secrets.token_hex(8)
-    client = ProbeClient()
-    args = build_acp_command(executable, "workspace-write")[1:]
-    async with spawn_agent_process(client, executable, *args, cwd=workspace) as (conn, proc):
-        capabilities = await initialize(conn, client, timeout)
-        client.phase = "new"
-        session = await bounded(conn.new_session(cwd=workspace, mcp_servers=[]), timeout)
-        session_id = session.session_id
-        if not session_id:
-            raise RuntimeError("Missing session ID")
-        client.session_id = session_id
-        report("session_created", pid=proc.pid)
-        await prompt(conn, client, session_id,
-                     "This is a pure text memory test. Do not use any tools. "
-                     "Remember this exact code for subsequent messages: " + nonce +
-                     ". Reply with only OK.",
-                     "OK", timeout, "initial")
-        await prompt(conn, client, session_id,
-                     "Without using tools, return only the exact code I asked you to remember.",
-                     nonce, timeout, "same_process")
-        if not capabilities.get("loadSession"):
-            raise RuntimeError("Agent does not advertise loadSession; durable pause/resume blocked")
-    report("first_connection_closed", return_code=proc.returncode)
-    if proc.returncode is None:
-        raise RuntimeError("First agent process did not exit; cannot verify cross-process load")
+    command = build_acp_command(executable, sandbox, scratch, permission_mode)
+    env = os.environ.copy()
+    # A probe must never publish events to an actual execution.
+    for key in ("KESTRA_LITE_EVENT_URL", "KESTRA_LITE_EVENT_TOKEN", "KESTRA_LITE_TASK_RUN_ID"):
+        env.pop(key, None)
+    env.update(KESTRA_WORKSPACE=workspace, KESTRA_SCRATCH=scratch)
+    report("launch", sandbox=sandbox, arguments=command[1:])
 
-    restored = ProbeClient()
-    restored.session_id = session_id
-    async with spawn_agent_process(restored, executable, *args, cwd=workspace) as (conn, proc):
-        capabilities = await initialize(conn, restored, timeout)
-        if not capabilities.get("loadSession"):
-            raise RuntimeError("New connection does not advertise loadSession")
-        restored.phase = "load"
-        await bounded(conn.load_session(cwd=workspace, session_id=session_id, mcp_servers=[]), timeout)
-        restored.phase = "idle"
-        report("session_loaded", replay_events=dict(restored.counts))
-        await prompt(conn, restored, session_id,
-                     "Again, without using tools, return only the exact code I originally asked you to remember.",
-                     nonce, timeout, "cross_process")
-    if proc.returncode is None:
-        raise RuntimeError("Restored agent process did not exit")
-    report("passed", scope="text turns and cross-process session load",
+    async def invoke(prompt, expected_session=None):
+        def on_output(line):
+            event = json.loads(line)
+            # Report capabilities and lifecycle without printing the model's transcript.
+            if event["type"] not in {"agent.message.delta", "agent.log"}:
+                report("runtime", detail=event)
+        raw, session = await run_turn(
+            command, workspace=workspace, env=env, prompt=prompt,
+            expected_session=expected_session, interactive=True,
+            should_cancel=lambda: False, timeout_seconds=timeout, on_output=on_output)
+        return parse_acp_turn(raw, session, interactive=True)
+
+    first = await invoke(
+        "Pure text memory test. Do not use tools or write files. Remember this exact code: "
+        + nonce + '. Return only {"status":"awaiting_input","message":"OK"} and wait.')
+    if first.status != "awaiting_input" or first.message != "OK":
+        raise RuntimeError("First turn failed the structured waiting contract")
+    report("first_turn_closed", status=first.status)
+    restored = await invoke(
+        'Continue the previous text-only test. Return only a JSON object with status "completed" '
+        'and message equal to the original exact code. Do not use tools.',
+        expected_session=first.session_id)
+    if (restored.session_id != first.session_id or restored.status != "completed"
+            or restored.message != nonce):
+        raise RuntimeError("Cross-process recovery or structured result failed")
+    report("passed", scope="production transport, graceful exit, cross-process load, structured result",
            unverified=["skill loading", "artifact writing", "sandbox enforcement",
-                       "cancellation", "elicitation", "process tree cleanup"])
+                       "actual TRAE tool permissions", "elicitation"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--timeout", type=float, default=120,
-                        help="Per ACP request timeout in seconds")
+    parser.add_argument("--timeout", type=float, default=120, help="Per-turn timeout in seconds")
+    parser.add_argument("--sandbox", choices=["read-only", "workspace-write"], default="workspace-write")
+    parser.add_argument("--permission-mode", choices=["default", "auto"], default="default")
     args = parser.parse_args()
     if not 0 < args.timeout <= 1800:
         parser.error("timeout must be in (0, 1800]")
@@ -147,7 +81,12 @@ def main():
            sdk=importlib.metadata.version("agent-client-protocol"), trae=version)
     try:
         with TemporaryDirectory(prefix="kestra-acp-probe-") as directory:
-            asyncio.run(probe(executable, str(Path(directory).resolve()), args.timeout))
+            root = Path(directory).resolve()
+            workspace, scratch = root / "workspace", root / "scratch"
+            workspace.mkdir()
+            scratch.mkdir()
+            asyncio.run(probe(executable, str(workspace), str(scratch), args.timeout,
+                              args.sandbox, args.permission_mode))
     except (Exception, KeyboardInterrupt) as error:
         report("failed", error_type=type(error).__name__, message=str(error))
         return 1

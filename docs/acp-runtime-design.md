@@ -31,7 +31,7 @@ Web -> Store/Scheduler -> Worker -> AgentAdapter -> Trae ACP Client -> traecli a
 
 ## 4. 业务契约和状态机
 
-协议 end_turn 不等于业务 completed。普通任务正常结束且非空结果并通过现有产物约束才成功；交互任务暂保留 status/message（completed/awaiting_input/failed），严谨校验且不把自然语言或工具日志猜测为业务状态。ACP 不保证 Exec 的 output-schema；必须验证结构化输出可靠性，失败显式报告，不盲目续跑，不伪造用户确认。
+协议 end_turn 不等于业务 completed。普通和交互任务统一采用 status/message（completed/awaiting_input/failed）；普通任务不允许 awaiting_input，严谨校验且不把自然语言或工具日志猜测为业务状态。ACP 不保证 Exec 的 output-schema；必须验证结构化输出可靠性，失败显式报告，不盲目续跑，不伪造用户确认。
 
 end_turn -> 业务结果；max_tokens/max_turn_requests/refusal/RPC 错误 -> failed；cancelled -> 根据平台取消状态收敛；取消优先发 session/cancel，超时杀进程树。终态不可被迟到事件覆盖。
 
@@ -49,7 +49,7 @@ TRAE ACP 官方启动方式需本机验证；采用 default 权限模式进行�
 
 ## 7. 实施阶段
 
-P0：独立探针，验证 initialize、new/prompt、消息、同连接多轮、跨进程 load；额外实测 Skill 加载/产物、权限隔离、取消、Elicitation、进程退出和离线安装。记录 CLI/SDK 版本、OS、能力、实际结果。真实环境通过之前不替换 Worker。
+P0：独立探针，验证 initialize、new/prompt、消息、跨进程 load；额外实测 Skill 加载/产物、权限隔离、取消、Elicitation、进程退出和离线安装。记录 CLI/SDK 版本、OS、能力、实际结果。真实环境通过之前不替换 Worker。
 P1：ACP adapter + fake ACP server 测试；普通 Skill、事件、归档、取消/超时。
 P2：多轮交互、session 持久化和恢复；真实 Skill 全流程；验证结构化业务结果。
 P3：前端复用现有确认 UI，按需展示会话/工具事件；故障、重启、重复回复、迁移测试。
@@ -70,7 +70,7 @@ P4：验收后删除旧 Exec/Resume、临时最终结果文件和旧测试；更
 
     python scripts/acp_probe.py
 
-默认生成临时工作区，发出纯文本记忆测试，拒绝工具权限请求，检查同进程多轮及跨进程恢复。不自动授予权限；仍需在可信隔离环境运行，CLI 的 default 模式并非只读保证。探针结果不代表 Skill 加载、安全隔离、取消或 Elicitation 已验证。
+默认生成临时工作区，发出纯文本记忆测试，拒绝工具权限请求，检查实际 Runtime 的跨进程恢复及业务 JSON。不自动授予权限；仍需在可信隔离环境运行，CLI 的 default 模式并非只读保证。探针结果不代表 Skill 加载、安全隔离、取消或 Elicitation 已验证。
 
 参考：
 - https://docs.trae.cn/cli_command-line-parameters
@@ -81,8 +81,17 @@ P4：验收后删除旧 Exec/Resume、临时最终结果文件和旧测试；更
 
 ## 10. 当前实验分支实现
 
-已接入 ACP v1 单轮/轮次间多轮执行路径，注册表默认 ACP，无运行时 Exec fallback。旧实现保留用于 prompt 构建和既有回归测试，最终清理需在真实 CLI 验证后完成。SDK 固定 1.1.0。真实环境尚未验证 loadSession、权限隔离与输出稳定性。
+已接入 ACP v1 单轮/轮次间多轮执行路径，注册表默认 ACP，无运行时 Exec fallback。旧实现仅保留用于既有回归测试，最终清理需在真实 CLI 验证后完成。SDK 固定 1.1.0。真实环境尚未验证 loadSession、权限隔离与输出稳定性。
 
-实验实现将 documented --sandbox 和 --permission-mode default 一并传入 CLI；workspace-write 下传入独立 Scratch 的 --add-dir；Windows 不自动扩大到 danger-full-access。默认拒绝额外权限请求，原生 elicitation 未声明/未实现。请在隔离环境验证，不应据此宣称操作系统沙箱已生效。普通 Task、独立 Approval 和产物沿用现有调度语义；交互结果严格校验单个 JSON，不自动续跑 in_progress。旧会话缺少 protocol=acp 时拒绝加载。
+实验实现将 documented --sandbox 和 --permission-mode default 一并传入 CLI；workspace-write 下传入独立 Scratch 的 --add-dir；Windows 不自动扩大到 danger-full-access。默认拒绝额外权限请求，原生 elicitation 未声明/未实现。请在隔离环境验证，不应据此宣称操作系统沙箱已生效。普通 Task、独立 Approval 和产物沿用现有调度语义；所有 Skill 结果严格校验单个 JSON，不自动续跑 in_progress。旧会话缺少 protocol=acp 时拒绝加载。
 
 自动化测试使用真实 SDK 与独立 Fake ACP Server，覆盖跨进程恢复/历史消息隔离、正常输出、缺少能力、错误停止、取消和超时等。CI 配置对本实验分支启用 push 测试。
+
+
+## 11. 第二轮 Review 修复
+
+取消状态使用独立轮询线程和有限 SQLite 查询等待，ACP 循环只读取线程安全标志；事件使用最多 32 条批量写入。队列饱和时可省略高频诊断并记录计数，生命周期事件不得静默丢失。单轮 Agent 文本上限 2 Mi 字符，超限明确失败并建议文件产物；不截断最终业务结果。正常关闭 stdin 后单独观察主进程退出（最多 10 秒），再清理进程组/Job Object 后代。
+
+普通与交互任务都要求 completed 才成功，failed、无效 JSON、普通任务 awaiting_input 均失败。既有 output_files 是可选归档匹配规则，不能直接变成必需交付物校验，否则会改变现有 Workflow 语义。必需产物契约不在此次修复范围内。
+
+探针直接复用 run_turn、ACP 命令构建、进程管理及业务解析，在临时 Workspace/Scratch 中验证两轮跨进程恢复。它不验证真实 Skill、工具写入或沙箱隔离，必须另外实测。ACP 专用参数支持仍是验收阻塞项，不静默回退。
