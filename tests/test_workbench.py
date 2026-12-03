@@ -872,6 +872,34 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIn("以该 SKILL.md 所在目录为基准解析", prompt)
         self.assertIn("不要改用其他目录中的同名 Skill", prompt)
 
+    def test_prompt_platform_context_is_shared_across_turns(self):
+        execution = {
+            "skill_name": "skill-a", "skill_path": "/skills/skill-a/SKILL.md",
+            "prompt": "original business request", "interactive": True,
+            "workspace": "/workspaces/run-1", "scratch_path": "/scratch/run-1",
+            "interaction": {"reply": "A) 确认", "session_id": "session-1"},
+            "dependency_outputs": [{"task_id": "source", "name": "source", "text": "large source data"}],
+        }
+        helper = "python event_cli.py"
+        initial = _build_prompt(execution, helper)
+        resumed = _build_prompt(execution, helper, resume=True)
+        marker = "### 平台执行约束（每轮适用）"
+        self.assertEqual(initial.split(marker, 1)[1], resumed.split(marker, 1)[1])
+        for prompt in (initial, resumed):
+            for value in ("/workspaces/run-1", "/scratch/run-1", helper, "awaiting_input",
+                          "不要执行后续 Task", "不虚构阶段"):
+                self.assertIn(value, prompt)
+            self.assertEqual(prompt.count(helper), 1)
+            self.assertEqual(prompt.count("### 平台结果契约"), 1)
+        self.assertIn("original business request", initial)
+        self.assertIn("large source data", initial)
+        self.assertIn("A) 确认", resumed)
+        self.assertNotIn("original business request", resumed)
+        self.assertNotIn("large source data", resumed)
+        ordinary = _build_prompt(dict(execution, interactive=False), helper)
+        self.assertIn("当前任务不允许内部人工等待", ordinary)
+        self.assertNotIn('"awaiting_input"', ordinary)
+
     def test_trae_prompt_includes_dependency_outputs(self):
         prompt = _build_prompt({
             "task_name": "生成模块文档",

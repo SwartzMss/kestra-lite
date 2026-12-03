@@ -230,15 +230,35 @@ class AcpAdapterTests(unittest.TestCase):
             turn.return_value = ('收集完成。\nA) 确认\n```json\n{"status":"awaiting_input","message":"confirm"}\n```', "session-123")
             first = TraeAcpAdapter().run(execution, lambda line: None)
             self.assertEqual((first.status, first.protocol), ("awaiting_input", "acp"))
+            first_prompt = turn.call_args.kwargs["prompt"]
+            first_env = turn.call_args.kwargs["env"]
+            self.assertIsNone(turn.call_args.kwargs["expected_session"])
             self.assertIn("acp", turn.call_args.args[0])
             self.assertNotIn("exec", turn.call_args.args[0])
             self.assertNotIn("danger-full-access", turn.call_args.args[0])
+            execution["event_token"] = "fresh-token"
             execution["interaction"] = {"session_id": first.session_id, "protocol": first.protocol,
                                         "reply": "approved", "turn": 1}
             turn.return_value = ('{"status":"completed","message":"done"}', "session-123")
             self.assertEqual(TraeAcpAdapter().run(execution, lambda line: None).message, "done")
             self.assertEqual(turn.call_args.kwargs["expected_session"], "session-123")
-            self.assertIn("approved", turn.call_args.kwargs["prompt"])
+            resumed_prompt = turn.call_args.kwargs["prompt"]
+            resumed_env = turn.call_args.kwargs["env"]
+            self.assertIn("approved", resumed_prompt)
+            marker = "### 平台执行约束（每轮适用）"
+            self.assertEqual(first_prompt.count(marker), 1)
+            self.assertEqual(resumed_prompt.count(marker), 1)
+            self.assertEqual(first_prompt.split(marker, 1)[1], resumed_prompt.split(marker, 1)[1])
+            for instruction in ("step-start", "step-complete", "step-fail", "artifact --path",
+                                "log --message", "event_cli.py", "不重复启动或上报已完成阶段",
+                                "不是任务成功的必要条件"):
+                self.assertIn(instruction, first_prompt)
+                self.assertIn(instruction, resumed_prompt)
+            self.assertEqual(first_env["KESTRA_LITE_EVENT_TOKEN"], "test")
+            self.assertEqual(resumed_env["KESTRA_LITE_EVENT_TOKEN"], "fresh-token")
+            self.assertEqual(first_env["KESTRA_LITE_TASK_RUN_ID"], resumed_env["KESTRA_LITE_TASK_RUN_ID"])
+            self.assertNotIn("用户任务：", resumed_prompt)
+            self.assertNotIn("上游 Task 输出：", resumed_prompt)
             self.assertIn("message 字符串原样封装", turn.call_args.kwargs["prompt"])
             self.assertIn("唯一一个 ```json 围栏", turn.call_args.kwargs["prompt"])
             execution["interaction"].pop("protocol")
