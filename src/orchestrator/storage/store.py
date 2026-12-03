@@ -811,7 +811,7 @@ def task_file_versions(task_run_id):
 
 def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *,
                            active_artifact_ids=None, active_seconds=None, turn_artifact_id=None, protocol=None):
-    """Suspend a Skill Task between CLI invocations, not between Workflow nodes."""
+    """Suspend a Skill Task between ACP prompt turns, not between Workflow nodes."""
     from orchestrator.adapters.agents.interaction import validate_session_id
 
     validate_session_id(session_id)

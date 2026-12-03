@@ -1,14 +1,16 @@
 """Bounded bridges between ACP callbacks and synchronous platform I/O."""
 import json
 import queue
+import sqlite3
 import threading
 
 
 class CancelMonitor:
     """Never query SQLite on the ACP event-loop thread."""
-    def __init__(self, callback, interval=0.2):
+    def __init__(self, callback, interval=0.2, max_busy_attempts=5):
         self.callback = callback or (lambda: False)
         self.interval = interval
+        self.max_busy_attempts = max_busy_attempts
         self.closed = threading.Event()
         self.cancelled = threading.Event()
         self.error = None
@@ -16,8 +18,20 @@ class CancelMonitor:
 
     def _poll(self):
         try:
+            busy_attempts = 0
             while not self.closed.is_set():
-                if self.callback():
+                try:
+                    cancelled = self.callback()
+                except sqlite3.OperationalError as error:
+                    message = str(error).lower()
+                    busy_attempts += 1
+                    if (("locked" not in message and "busy" not in message)
+                            or busy_attempts >= self.max_busy_attempts):
+                        raise
+                    self.closed.wait(self.interval)
+                    continue
+                busy_attempts = 0
+                if cancelled:
                     self.cancelled.set()
                     return
                 self.closed.wait(self.interval)

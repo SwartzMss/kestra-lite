@@ -41,7 +41,7 @@ def _build_prompt(execution, helper_command):
     skill_path = str(execution.get("skill_path", "")).strip()
     skill_source = (
         f"平台已解析到本次执行使用的 Skill 文件：{skill_path}\n"
-        "开始工作前必须先读取这个 SKILL.md，并严格遵循其中的流程、约束和输出要求。"
+        "开始工作前必须先读取这个 SKILL.md，并严格遵循其中的业务流程、约束和内容要求。Skill 所要求的最终正文应放入平台结果对象的 message 字段；平台只规定外层通信格式，不改变业务正文或交付文件。"
         "如果它引用 scripts/、references/ 或其他相对路径资源，必须以该 SKILL.md 所在目录为基准解析。运行脚本时保持本次 Execution 的工作目录，将任务输出写入工作区。"
         "不要只根据 Skill 名称推测其内容，也不要改用其他目录中的同名 Skill。"
         if skill_path else

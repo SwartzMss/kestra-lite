@@ -197,6 +197,7 @@ class AcpAdapterTests(unittest.TestCase):
             self.assertEqual(TraeAcpAdapter().run(execution, lambda line: None).message, "done")
             self.assertEqual(turn.call_args.kwargs["expected_session"], "session-123")
             self.assertIn("approved", turn.call_args.kwargs["prompt"])
+            self.assertIn("message 字符串原样封装", turn.call_args.kwargs["prompt"])
             execution["interaction"].pop("protocol")
             with self.assertRaisesRegex(RuntimeError, "旧 CLI Session"):
                 TraeAcpAdapter().run(execution, lambda line: None)
@@ -287,3 +288,46 @@ class AcpCancellationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(monitor.check())
             finally:
                 release.set()
+
+
+    async def test_transient_sqlite_busy_recovers(self):
+        import sqlite3
+        import threading
+        from orchestrator.adapters.agents.acp_events import CancelMonitor
+        attempts = []
+        ready = threading.Event()
+
+        def query():
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise sqlite3.OperationalError("database is locked")
+            ready.set()
+            return True
+
+        with CancelMonitor(query, interval=0.01) as monitor:
+            for _ in range(100):
+                if monitor.check():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(ready.is_set())
+            self.assertTrue(monitor.check())
+        self.assertEqual(len(attempts), 3)
+
+    async def test_persistent_busy_and_other_errors_are_bounded(self):
+        import sqlite3
+        from orchestrator.adapters.agents.acp_events import CancelMonitor
+        for message, count in (("database is locked", 3), ("no such table", 1)):
+            attempts = []
+
+            def query():
+                attempts.append(1)
+                raise sqlite3.OperationalError(message)
+
+            with CancelMonitor(query, interval=0.01, max_busy_attempts=3) as monitor:
+                for _ in range(100):
+                    if monitor.error is not None:
+                        break
+                    await asyncio.sleep(0.01)
+                with self.assertRaisesRegex(RuntimeError, "cancellation status query failed"):
+                    monitor.check()
+            self.assertEqual(len(attempts), count)

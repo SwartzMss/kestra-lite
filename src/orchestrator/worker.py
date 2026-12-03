@@ -208,14 +208,15 @@ def execute(execution):
             except Exception:
                 if turn_started is not None:
                     turn_seconds = time.monotonic() - turn_started
-                if task_execution["interactive"] and not store.is_execution_cancelling(execution_id):
-                    try:
+                try:
+                    if not store.is_execution_cancelling(execution_id, timeout=1):
                         collect_files()
-                    except Exception as archive_error:
-                        try:
-                            record_output(f"[Kestra Lite] 失败后归档文件异常：{archive_error}")
-                        except Exception:
-                            pass
+                except Exception as archive_error:
+                    # Best effort; preserve the original execution error.
+                    try:
+                        record_output(f"[Kestra Lite] 失败后归档文件异常：{archive_error}")
+                    except Exception:
+                        pass
                 raise
             if _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
@@ -226,9 +227,8 @@ def execute(execution):
                     f"finalize cancellation for Execution #{execution_id}",
                 )
                 return
-            if task_execution["interactive"]:
-                # Preserve files even if a structured result from an adapter is invalid.
-                collect_files()
+            # Preserve matching changes before validating either execution mode.
+            collect_files()
             interaction = None
             turn = None
             if task_execution["interactive"]:
@@ -248,14 +248,12 @@ def execute(execution):
                 waiting = False
             if not isinstance(output, str) or not output.strip():
                 raise RuntimeError(
-                    "TRAE CLI returned an empty final message; Task cannot succeed without output."
+                    "TRAE ACP returned an empty final message; Task cannot succeed without output."
                 )
             active = None
             if task_execution["interactive"]:
                 versions = _retry_sqlite_busy(lambda: store.task_file_versions(task_run_id), "read archived file versions")
                 active = output_files.active_artifact_ids(workspace, versions)
-            else:
-                collect_files()
             if waiting:
                 turn_artifact = _write_artifact(execution_id, task_run_id, f"{task['name']} - 第 {turn} 轮.md",
                                                 output, f"task-run-{task_run_id}-turn-{turn}.md")

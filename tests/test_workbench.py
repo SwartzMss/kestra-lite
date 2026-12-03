@@ -1525,6 +1525,29 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertFalse(scratch.exists())
         self.assertFalse(self_dir.exists())
 
+    def test_noninteractive_skill_failure_preserves_declared_files(self):
+        workflow_id = store.create_workflow("ordinary failure", [
+            {"id": "collect", "skill": "skill-a", "output_files": ["draft.md"]},
+            {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                (Path(execution["workspace"]) / "draft.md").write_text("recover me", encoding="utf-8")
+                raise RuntimeError("invalid final result")
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+        self.assertIn("invalid final result", store.get_execution(execution_id)["error"])
+        artifacts = store.get_artifacts(execution_id)
+        self.assertEqual([a["name"] for a in artifacts], ["draft.md"])
+        self.assertEqual(Path(artifacts[0]["path"]).read_text(encoding="utf-8"), "recover me")
+        downstream = next(row for row in store.get_task_runs(execution_id)
+                          if row["task_type"] == "workflow_task" and row["status"] == "cancelled")
+        self.assertIsNone(downstream["started_at"])
+
     def test_interactive_skill_failure_preserves_declared_files(self):
         from orchestrator.adapters.agents.interaction import parse_acp_turn
 

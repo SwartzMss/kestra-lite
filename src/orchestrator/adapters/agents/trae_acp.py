@@ -1,4 +1,4 @@
-"""TRAE ACP adapter. No exec/resume fallback."""
+"""TRAE ACP adapter."""
 import asyncio
 import os
 import shlex
@@ -17,7 +17,7 @@ from orchestrator.config import web_base_url
 
 
 class TraeAcpAdapter(AgentAdapter):
-    """Default ACP-only execution path."""
+    """Execute Skill Tasks through ACP."""
 
     def run(self, execution, on_output):
         executable = shutil.which("traecli")
@@ -60,7 +60,10 @@ class TraeAcpAdapter(AgentAdapter):
         else:
             prompt = _build_prompt(execution, helper)
         prompt += (
-            "\n\n最终回复只能是单个 JSON 对象，字段为 status 和 message。"
+            "\n\n### 平台结果契约（适用于本轮，独立于 Skill 的业务正文）\n"
+            "最终回复只能是单个 JSON 对象，字段为 status 和 message。"
+            "若 Skill 要求仅输出正文、原样文本、Markdown 或 JSON，将该业务结果作为 message 字符串原样封装；"
+            "不改变 Skill 要求的交付文件格式。进度通过工具或事件上报，不在最终 JSON 前后添加文字。"
             'status 仅可为 "completed"、"failed"'
             + (' 或 "awaiting_input"。需要用户回复时返回 awaiting_input。' if interactive
                else '。当前任务不允许内部人工等待；无法继续时返回 failed。')
