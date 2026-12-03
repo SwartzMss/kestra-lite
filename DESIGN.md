@@ -117,7 +117,7 @@ Workflow Task 是引擎控制的调度单元；Agent 子步骤是可选展示记
 
 ACP 通知映射为 agent.stream，日志前端识别消息、工具、计划及权限事件。Session ID 由 session/new 获取，session/load 历史重放不计入新轮次输出。业务阶段仍通过平台事件 helper 上报。
 
-Worker 将解析到的绝对 Skill 路径传给 Agent；不解析内部阶段，不强制上报，不限制产物为 Markdown。
+Worker 将解析到的绝对 Skill 路径传给 Agent。首轮与恢复轮统一注入平台约束（目录、进度及产物工具、结果契约）；恢复轮使用真实用户回复与原 Session 历史，不重复发送首轮业务上下文。业务阶段由 Skill 自主上报，平台不解析、不推断、不强制上报，不限制产物为 Markdown。
 
 ## 状态、重试与恢复
 

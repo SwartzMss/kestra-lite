@@ -119,7 +119,7 @@ message 是 Skill 所要求的业务正文，保持原格式；不改变交付�
 - Workspace（KESTRA_WORKSPACE）：业务文档和交付文件。输出文件配置使用相对路径，文件名可包含通配符，如 reports/*.pdf；不要求必须匹配文件。
 - Scratch（KESTRA_SCRATCH）：独立临时资源目录，Git clone、源码副本、下载放在这里。等待和重试期间保留，删除 Execution 时清理。
 - 最终 message 自动归档为 Markdown；直接下游收到文本及归档文件引用。新增或变更的匹配文件会被归档，非取消的失败也尽力保留匹配产物；单文件最大 50 MiB，UTF-8 Markdown / 文本预览最大 2 MiB。
-- 平台在 Prompt 中提供可选事件工具前缀；可调用 step-start、step-complete、step-fail、log 和 artifact。子步骤仅用于展示，不参与调度。可用 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke) 验证 read、validate、summarize 三个步骤和 KESTRA_MULTISTAGE_SMOKE_OK: 3 items。
+- 平台在每轮 Prompt（包括用户回复后的恢复轮）统一提供目录约定、结果契约及可选事件工具前缀；可调用 step-start、step-complete、step-fail、log 和 artifact。Skill 有明确业务阶段时建议按实际执行上报，恢复后继续上报新阶段，不重复启动已完成阶段；无明确阶段不必拆分。子步骤仅用于展示，不参与调度，不上报也不影响任务成功。可用 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke) 验证 read、validate、summarize 三个步骤和 KESTRA_MULTISTAGE_SMOKE_OK: 3 items。
 
 ## 配置与运行权限
 

@@ -18,7 +18,7 @@ Web → Store/Scheduler → Worker → TraeAcpAdapter → ACP Client → traecli
 | acp_client.py | initialize/new/load/prompt/cancel、消息聚合和协议事件 |
 | acp_process.py | 进程生命周期、进程组及 Windows Job Object |
 | acp_events.py | 有界事件队列、批量持久化和取消轮询 |
-| prompt.py | Skill 路径、任务、目录及上游上下文 |
+| prompt.py | 首轮/恢复轮业务上下文与统一平台约束（目录、事件工具、结果契约） |
 | interaction.py | 严格业务结果校验及 Session ID 校验 |
 | event_cli.py | 平台独立的业务步骤和产物上报 |
 
@@ -33,6 +33,14 @@ stdout 仅承载协议；stderr 独立收集。不保存 Agent 思考内容。�
 交互任务：当前 Prompt 结束并返回 awaiting_input → 优雅关闭进程 → 校验并归档本轮结果 → 持久化 Session ID、轮次和随机请求 ID → 释放 Worker → 用户回复 → 原 Task 重新排队 → initialize/session/load → session/prompt。必须声明 loadSession；加载失败不得静默创建新 Session。历史重放不计入本轮输出。
 
 独立 Approval 仍由平台处理，不启动 Agent。原生 Elicitation 暂未实现，不依赖未验证的可选能力。
+
+### 每轮 Prompt 组装
+
+`_build_prompt(execution, helper_command, resume=...)` 是统一入口：首轮 `_initial_context` 包含 Skill 路径、任务、上游文本与归档引用、退回意见；恢复轮 `_resume_context` 只包含真实用户回复与继续当前 Task 的要求，原业务上下文由 session/load 恢复。
+
+两条路径均追加同一 `_platform_context`，包含执行及人工交互约束、Workspace/Scratch 目录、`_progress_tools` 事件与产物工具、`_result_contract` 业务结果契约。每轮使用当前进程环境中的事件 Token 和 Task Run ID，不复用历史凭证。
+
+若 Skill 定义了业务阶段，建议按实际执行调用 step-start / step-complete / step-fail；恢复后继续上报新阶段，未结束阶段沿用原步骤 ID，不重复启动已完成阶段。无明确业务阶段时无需拆分。事件可选，缺少阶段上报不导致失败，不参与调度；平台不解析 SKILL.md 或 ACP Tool Call 来推断业务阶段。
 
 ## 4. 业务完成契约
 
