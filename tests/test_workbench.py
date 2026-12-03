@@ -648,6 +648,66 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(web_module.download_artifact(execution["id"], artifact).path.read_text(), "saved")
         store.complete_task_run(execution["id"], task["id"], "ok")
 
+    def test_artifact_preview_renders_markdown_safely(self):
+        execution, task = self.create_and_claim()
+        path = self.data_dir / "report.md"
+        path.write_text(
+            "# Report\n\n| Name | Status |\n| --- | --- |\n| API | ready |"
+            "\n\n~~~python\nprint('ok')\n~~~"
+            "\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))",
+            encoding="utf-8",
+        )
+        artifact_id = store.add_artifact(
+            execution["id"], task["id"], "report.md", path, "text/markdown", path.stat().st_size,
+        )
+        payload = json.loads(web_module.preview_artifact(execution["id"], artifact_id).body)
+        self.assertEqual(payload["kind"], "markdown")
+        self.assertIn("<h1>Report</h1>", payload["html"])
+        self.assertIn("<table>", payload["html"])
+        self.assertIn("<pre><code", payload["html"])
+        self.assertIn("&lt;script&gt;", payload["html"])
+        self.assertNotIn("<script>", payload["html"])
+        self.assertNotIn('href="javascript:', payload["html"])
+
+    def test_artifact_preview_returns_plain_text_and_rejects_unsupported_types(self):
+        execution, task = self.create_and_claim()
+        text_path = self.data_dir / "notes.txt"
+        text_path.write_text("line one\nline two", encoding="utf-8")
+        text_id = store.add_artifact(
+            execution["id"], task["id"], "notes.txt", text_path, "text/plain", text_path.stat().st_size,
+        )
+        payload = json.loads(web_module.preview_artifact(execution["id"], text_id).body)
+        self.assertEqual(payload, {"kind": "text", "content": "line one\nline two", "html": None})
+
+        csv_path = self.data_dir / "report.csv"
+        csv_path.write_text("a,b\n1,2", encoding="utf-8")
+        csv_id = store.add_artifact(
+            execution["id"], task["id"], "report.csv", csv_path, "text/csv", csv_path.stat().st_size,
+        )
+        with self.assertRaises(Exception) as error:
+            web_module.preview_artifact(execution["id"], csv_id)
+        self.assertEqual(error.exception.status_code, 415)
+
+    def test_artifact_preview_marks_supported_files_in_outputs_tab(self):
+        from starlette.requests import Request
+
+        execution, task = self.create_and_claim()
+        markdown_path = self.data_dir / "draft.md"
+        markdown_path.write_text("# Draft", encoding="utf-8")
+        store.add_artifact(execution["id"], task["id"], "draft.md", markdown_path, "text/markdown", 7)
+        csv_path = self.data_dir / "data.csv"
+        csv_path.write_text("a,b", encoding="utf-8")
+        store.add_artifact(execution["id"], task["id"], "data.csv", csv_path, "text/csv", 3)
+
+        request = Request({"type": "http", "path": f"/executions/{execution['id']}", "headers": []})
+        response = web_module.execution_detail(request, execution["id"], tab="outputs")
+        page = response.body.decode("utf-8")
+        self.assertIn("artifact-preview-toggle", page)
+        self.assertIn("data-preview-url=", page)
+        self.assertIn("draft.md", page)
+        self.assertIn("data.csv", page)
+        self.assertEqual(page.count("artifact-preview-toggle"), 1)
+
     def test_artifact_download_names(self):
         execution, task = self.create_and_claim()
         for archive, label, expected in (

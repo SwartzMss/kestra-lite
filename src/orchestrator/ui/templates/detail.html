@@ -116,7 +116,21 @@
     <div class="section-heading"><h2 id="artifact-title">可下载文件</h2><span class="muted" id="artifact-count">{{ artifacts|length }} 个文件</span></div>
     <ul class="artifact-list" id="artifact-list">
       {% for artifact in artifacts %}
-      <li><span>{{ icon('file') }} {{ '最终结果' if artifact.task_type == 'workflow' and artifact.name == 'Final output' else artifact.name }}</span><small class="muted">{{ artifact.size }} bytes · 尝试 {{ artifact.attempt or 1 }}</small><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a></li>
+      <li data-artifact-id="{{ artifact.id }}">
+        <div class="artifact-row">
+          <span class="artifact-name">{{ icon('file') }} {{ '最终结果' if artifact.task_type == 'workflow' and artifact.name == 'Final output' else artifact.name }}</span>
+          <small class="muted">{{ artifact.size }} bytes · 尝试 {{ artifact.attempt or 1 }}</small>
+          <div class="artifact-actions">
+            {% if artifact.preview_kind %}
+            <button type="button" class="secondary artifact-preview-toggle" data-artifact-id="{{ artifact.id }}" data-preview-url="/api/executions/{{ execution.id }}/artifacts/{{ artifact.id }}/preview" aria-expanded="false" aria-controls="artifact-preview-{{ artifact.id }}">预览</button>
+            {% endif %}
+            <a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a>
+          </div>
+        </div>
+        {% if artifact.preview_kind %}
+        <div class="artifact-preview" id="artifact-preview-{{ artifact.id }}" aria-live="polite" hidden></div>
+        {% endif %}
+      </li>
       {% else %}<li class="muted" id="no-artifacts">暂无产物。</li>{% endfor %}
     </ul>
   </section>
@@ -166,6 +180,7 @@
   const reportingNote = document.getElementById("phase-reporting-note");
   const executionError = document.getElementById("execution-error");
   const artifactList = document.getElementById("artifact-list");
+  const artifactPreviewCache = new Map();
   const outputNode = document.getElementById("final-output");
   let pendingFlow;
 
@@ -209,23 +224,108 @@
     return node;
   }
 
+  function renderArtifactPreview(panel, state) {
+    panel.replaceChildren();
+    if (state.error) {
+      addText(panel, "p", "error-text", state.error);
+    } else if (!state.loaded) {
+      addText(panel, "p", "muted", "正在加载预览…");
+    } else if (state.kind === "markdown") {
+      const content = document.createElement("div");
+      content.className = "markdown-preview";
+      // The server renderer disables raw HTML and rejects unsafe link protocols.
+      content.innerHTML = state.html || "";
+      panel.appendChild(content);
+    } else {
+      const content = document.createElement("pre");
+      content.className = "artifact-text-preview";
+      content.textContent = state.content || "";
+      panel.appendChild(content);
+    }
+  }
+
   function renderArtifacts(artifacts) {
     if (!artifactList) return;
     artifactList.replaceChildren();
     for (const artifact of artifacts) {
       const item = document.createElement("li");
+      item.dataset.artifactId = String(artifact.id);
+      const row = document.createElement("div");
+      row.className = "artifact-row";
       const name = artifact.task_type === "workflow" && artifact.name === "Final output" ? "最终结果" : artifact.name;
-      addText(item, "span", "", name);
-      addText(item, "small", "muted", artifact.size + " bytes · 尝试 " + (artifact.attempt || 1));
-      const link = addText(item, "a", "", "下载");
+      addText(row, "span", "artifact-name", name);
+      addText(row, "small", "muted", artifact.size + " bytes · 尝试 " + (artifact.attempt || 1));
+      const actions = document.createElement("div");
+      actions.className = "artifact-actions";
+      if (artifact.preview_kind) {
+        const state = artifactPreviewCache.get(String(artifact.id));
+        const button = addText(actions, "button", "secondary artifact-preview-toggle", state?.open ? "收起" : "预览");
+        button.type = "button";
+        button.dataset.artifactId = String(artifact.id);
+        button.dataset.previewUrl = "/api/executions/" + executionId + "/artifacts/" + artifact.id + "/preview";
+        button.setAttribute("aria-expanded", String(Boolean(state?.open)));
+        button.setAttribute("aria-controls", "artifact-preview-" + artifact.id);
+      }
+      const link = addText(actions, "a", "", "下载");
       link.href = "/executions/" + executionId + "/artifacts/" + artifact.id;
-      item.appendChild(link);
+      row.appendChild(actions);
+      item.appendChild(row);
+      if (artifact.preview_kind) {
+        const panel = document.createElement("div");
+        panel.className = "artifact-preview";
+        panel.id = "artifact-preview-" + artifact.id;
+        panel.hidden = !artifactPreviewCache.get(String(artifact.id))?.open;
+        panel.setAttribute("aria-live", "polite");
+        const state = artifactPreviewCache.get(String(artifact.id));
+        if (state?.open) renderArtifactPreview(panel, state);
+        item.appendChild(panel);
+      }
       artifactList.appendChild(item);
     }
     const count = document.getElementById("artifact-count");
     if (count) count.textContent = artifacts.length + " 个文件";
     if (!artifacts.length) addText(artifactList, "li", "muted", "暂无产物。");
   }
+
+  artifactList?.addEventListener("click", async event => {
+    const button = event.target.closest(".artifact-preview-toggle");
+    if (!button) return;
+    const id = button.dataset.artifactId;
+    const state = artifactPreviewCache.get(id) || {open: false, loaded: false, loading: false};
+    state.open = !state.open;
+    artifactPreviewCache.set(id, state);
+    const item = [...artifactList.children].find(node => node.dataset.artifactId === id);
+    const panel = item?.querySelector(".artifact-preview");
+    if (!panel) return;
+    panel.hidden = !state.open;
+    button.textContent = state.open ? "收起" : "预览";
+    button.setAttribute("aria-expanded", String(state.open));
+    if (!state.open) return;
+    if (state.loaded || state.error) {
+      renderArtifactPreview(panel, state);
+      return;
+    }
+    if (state.loading) return;
+    state.loading = true;
+    renderArtifactPreview(panel, state);
+    try {
+      const response = await fetch(button.dataset.previewUrl, {cache: "no-store"});
+      if (!response.ok) throw new Error(response.status === 413 ? "文件过大，请下载后查看。" : "预览加载失败，请稍后重试。");
+      const data = await response.json();
+      state.kind = data.kind;
+      state.content = data.content;
+      state.html = data.html;
+      state.loaded = true;
+    } catch (error) {
+      state.error = error.message || "预览加载失败，请下载后查看。";
+    } finally {
+      state.loading = false;
+      artifactPreviewCache.set(id, state);
+      const currentItem = [...artifactList.children].find(node => node.dataset.artifactId === id);
+      const currentPanel = currentItem?.querySelector(".artifact-preview");
+      if (currentPanel && state.open) renderArtifactPreview(currentPanel, state);
+    }
+  });
 
   async function poll() {
     try {

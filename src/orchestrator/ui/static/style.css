@@ -309,8 +309,29 @@ summary { cursor: pointer; }
 .task-run-heading .state { font-size: .78rem; }
 .event-stream { min-height: 10rem; max-height: 38rem; overflow: auto; white-space: pre-wrap; }
 .artifact-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
-.artifact-list li { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
-.artifact-list li small { margin-inline-start: auto; }
+.artifact-list li { display: grid; gap: .65rem; min-width: 0; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
+.artifact-row { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; min-width: 0; }
+.artifact-name { min-width: 0; overflow-wrap: anywhere; }
+.artifact-row > small { margin-inline-start: auto; }
+.artifact-actions { display: flex; align-items: center; gap: .7rem; }
+.artifact-actions button { min-height: 1.9rem; padding: .15rem .55rem; font-size: .84rem; }
+.artifact-preview { min-width: 0; max-width: 100%; padding: .9rem; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); background: var(--canvas); overflow: auto; }
+.artifact-preview[hidden] { display: none; }
+.markdown-preview { min-width: 0; color: var(--text); line-height: 1.7; overflow-wrap: anywhere; }
+.markdown-preview > :first-child { margin-top: 0; }
+.markdown-preview > :last-child { margin-bottom: 0; }
+.markdown-preview h1, .markdown-preview h2, .markdown-preview h3,
+.markdown-preview h4, .markdown-preview h5, .markdown-preview h6 { margin: 1.15em 0 .5em; line-height: 1.35; }
+.markdown-preview p, .markdown-preview ul, .markdown-preview ol { margin-block: .65em; }
+.markdown-preview ul, .markdown-preview ol { padding-inline-start: 1.5rem; }
+.markdown-preview blockquote { margin: .8rem 0; padding: .2rem .9rem; border-inline-start: 3px solid var(--input-line); color: var(--muted); }
+.markdown-preview pre { max-width: 100%; overflow: auto; white-space: pre; }
+.markdown-preview code:not(pre code) { padding: .12rem .3rem; border-radius: .25rem; background: var(--raised); font-family: var(--mono); }
+.markdown-preview table { display: block; max-width: 100%; overflow-x: auto; white-space: normal; }
+.markdown-preview th, .markdown-preview td { white-space: normal; }
+.markdown-preview img { max-width: 100%; height: auto; }
+.markdown-preview a { overflow-wrap: anywhere; }
+.artifact-text-preview { max-height: 32rem; overflow: auto; }
 .state.queued .state-dot { background: #8986a2; }
 .state.running .state-dot { background: #6563f3; }
 .state.succeeded .state-dot { background: var(--success); }
