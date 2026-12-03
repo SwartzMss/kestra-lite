@@ -5,6 +5,7 @@ import secrets
 import shutil
 import tempfile
 from contextlib import asynccontextmanager
+from io import StringIO
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Header, HTTPException, Request
@@ -25,6 +26,15 @@ from orchestrator.storage import store
 UI_DIR = Path(__file__).resolve().parents[1] / "ui"
 CSRF = secrets.token_urlsafe(32)
 ARTIFACT_PREVIEW_LIMIT = 2 * 1024 * 1024
+TEXT_PREVIEW_SUFFIXES = {
+    ".txt", ".text", ".jsonl", ".ndjson", ".csv", ".tsv",
+    ".yaml", ".yml", ".toml", ".xml", ".ini", ".log",
+}
+TEXT_PREVIEW_MEDIA_TYPES = {
+    "application/jsonl", "application/ndjson", "application/x-ndjson",
+    "application/toml", "application/xml", "application/yaml", "application/x-yaml",
+}
+JSON_PREVIEW_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[{}\[\],:]|[^\s{}\[\],:"]+')
 MARKDOWN_RENDERER = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
 
 
@@ -37,9 +47,42 @@ def _artifact_preview_kind(artifact):
     media_type = str(row.get("media_type") or "").split(";", 1)[0].strip().lower()
     if suffixes & {".md", ".markdown"} or media_type == "text/markdown":
         return "markdown"
-    if suffixes & {".txt", ".text"} or media_type == "text/plain":
+    if ".json" in suffixes or media_type == "application/json" or media_type.endswith("+json"):
+        return "json"
+    if (suffixes & TEXT_PREVIEW_SUFFIXES or media_type.startswith("text/")
+        or media_type in TEXT_PREVIEW_MEDIA_TYPES):
         return "text"
     return None
+
+
+def _format_json_preview(content):
+    try:
+        json.loads(content, parse_int=str, parse_float=str)
+    except (ValueError, RecursionError):
+        return content
+
+    # Keep the original tokens so numbers, escapes, and duplicate keys stay intact.
+    output = StringIO()
+    depth = 0
+    previous = ""
+    for match in JSON_PREVIEW_TOKEN.finditer(content):
+        token = match.group()
+        if token in ("}", "]"):
+            depth -= 1
+            if previous not in ("{", "["):
+                output.write("\n" + "  " * depth)
+        elif previous in ("{", "[", ","):
+            output.write("\n" + "  " * depth)
+        elif previous == ":":
+            output.write(" ")
+        output.write(token)
+        if output.tell() > ARTIFACT_PREVIEW_LIMIT:
+            return content
+        if token in ("{", "["):
+            depth += 1
+        previous = token
+    formatted = output.getvalue()
+    return formatted if len(formatted.encode("utf-8")) <= ARTIFACT_PREVIEW_LIMIT else content
 
 
 def _artifact_size_label(size):
@@ -427,6 +470,8 @@ def preview_artifact(execution_id: int, artifact_id: int):
         content = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError as error:
         raise HTTPException(415, "文件不是有效的 UTF-8 文本，无法在线预览。") from error
+    if kind == "json":
+        content = _format_json_preview(content)
     rendered = MARKDOWN_RENDERER.render(content) if kind == "markdown" else None
     return JSONResponse({"kind": kind, "content": content, "html": rendered})
 

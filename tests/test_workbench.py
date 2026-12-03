@@ -719,13 +719,30 @@ class WorkbenchStoreTests(unittest.TestCase):
         payload = json.loads(web_module.preview_artifact(execution["id"], text_id).body)
         self.assertEqual(payload, {"kind": "text", "content": "line one\nline two", "html": None})
 
-        csv_path = self.data_dir / "report.csv"
-        csv_path.write_text("a,b\n1,2", encoding="utf-8")
-        csv_id = store.add_artifact(
-            execution["id"], task["id"], "report.csv", csv_path, "text/csv", csv_path.stat().st_size,
+        json_path = self.data_dir / "search-results.json"
+        json_content = '{"snippet":"<script>alert(1)</script>","id":9007199254740993,"score":0.12345678901234567890}'
+        json_path.write_text(json_content, encoding="utf-8")
+        json_id = store.add_artifact(
+            execution["id"], task["id"], json_path.name, json_path, "application/octet-stream", json_path.stat().st_size,
+        )
+        payload = json.loads(web_module.preview_artifact(execution["id"], json_id).body)
+        self.assertEqual(payload, {
+            "kind": "json",
+            "content": '{\n  "snippet": "<script>alert(1)</script>",\n  "id": 9007199254740993,\n'
+                       '  "score": 0.12345678901234567890\n}',
+            "html": None,
+        })
+        json_path.write_text('{"unfinished":', encoding="utf-8")
+        payload = json.loads(web_module.preview_artifact(execution["id"], json_id).body)
+        self.assertEqual(payload["content"], '{"unfinished":')
+
+        archive_path = self.data_dir / "report.zip"
+        archive_path.write_bytes(b"PK\x03\x04")
+        archive_id = store.add_artifact(
+            execution["id"], task["id"], archive_path.name, archive_path, "application/zip", archive_path.stat().st_size,
         )
         with self.assertRaises(Exception) as error:
-            web_module.preview_artifact(execution["id"], csv_id)
+            web_module.preview_artifact(execution["id"], archive_id)
         self.assertEqual(error.exception.status_code, 415)
 
     def test_artifact_preview_marks_supported_files_in_outputs_tab(self):
@@ -746,7 +763,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIn("data-preview-url=", page)
         self.assertIn("draft.md", page)
         self.assertIn("data.csv", page)
-        self.assertEqual(page.count('class="secondary artifact-preview-toggle"'), 1)
+        self.assertEqual(page.count('class="secondary artifact-preview-toggle"'), 2)
 
     def test_artifact_download_names(self):
         execution, task = self.create_and_claim()
@@ -1650,11 +1667,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             url = f"/executions/{execution_id}/artifacts/{artifact['id']}"
             self.assertNotIn(f'href="{url}"', overview)
             self.assertIn(f'href="{url}"', outputs)
-            if artifact["name"] == "data.csv":
-                self.assertNotIn(f'data-preview-url="/api{url}/preview"', overview)
-                self.assertIn("不支持在线预览", overview)
-            else:
-                self.assertIn(f'data-preview-url="/api{url}/preview"', overview)
+            self.assertIn(f'data-preview-url="/api{url}/preview"', overview)
         self.assertIn("draft.md", overview)
         self.assertIn("data.csv", overview)
 
