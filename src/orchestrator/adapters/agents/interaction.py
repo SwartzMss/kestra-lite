@@ -75,7 +75,7 @@ def _skip_quoted_string(raw, start, decoder):
 
     index = start + 1
     while index < len(raw):
-        if opening == '"' and raw[index] == "\\\\":
+        if opening == '"' and raw[index] == "\\":
             index += 2
         elif raw.startswith(closing, index):
             return index + len(closing)
