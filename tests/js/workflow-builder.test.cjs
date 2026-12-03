@@ -18,6 +18,16 @@ test("new tasks link by stable id and approval has no agent fields",()=>{
   assert.equal(saved[0].agent,"trae");
   assert.deepEqual(saved,JSON.parse(serialize(tasks,true)));
 });
+test("interactive mode is opt-in and never changes approval definitions",()=>{
+  const tasks=example();
+  assert.equal(JSON.parse(serialize(tasks))[0].interactive,undefined);
+  tasks[0].interactive=true;
+  tasks[1].interactive=true;
+  const saved=JSON.parse(serialize(tasks));
+  assert.equal(saved[0].interactive,true);
+  assert.equal(saved[1].interactive,undefined);
+  assert.equal(saved[2].interactive,undefined);
+});
 test("move preserves ids and edges; referenced nodes cannot be removed",()=>{
   const tasks=example(), edges=new Map(tasks.map(t=>[t.id,t.depends_on]));
   assert.equal(moveTask(tasks,2,-1),true);

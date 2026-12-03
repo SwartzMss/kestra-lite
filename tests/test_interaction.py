@@ -1,0 +1,82 @@
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from orchestrator.adapters.agents.interaction import SkillTurn, parse_turn, resume_arguments, session_from_event
+from orchestrator.adapters.agents.trae import TraeAdapter
+
+
+class InteractionTests(unittest.TestCase):
+    def test_structured_result_and_session_validation(self):
+        self.assertEqual(session_from_event('{"type":"thread.started","thread_id":"session-1"}'), "session-1")
+        self.assertEqual(session_from_event('{"type":"session.started","session_id":"session-2"}'), "session-2")
+        self.assertIsNone(session_from_event('{"type":"turn.completed"}'))
+        self.assertIsNone(session_from_event("plain log"))
+        self.assertEqual(parse_turn('{"status":"awaiting_input","message":"confirm"}', "session-1"),
+                         SkillTurn("awaiting_input", "confirm", "session-1"))
+        for raw, sid in [('not json', "session-1"), ('{"status":"unknown","message":"x"}', "session-1"),
+                         ('{"status":"completed","message":"x"}', None),
+                         ('{"status":"failed","message":"failed"}', "session-1")]:
+            with self.subTest(raw=raw, sid=sid), self.assertRaises((ValueError, RuntimeError)):
+                parse_turn(raw, sid)
+
+    def test_resume_syntax_requires_explicit_help_support(self):
+        self.assertEqual(resume_arguments("Commands:\n  resume   Resume a session", "session-1"),
+                         ["resume", "session-1"])
+        self.assertEqual(resume_arguments("Options:\n  --resume <SESSION_ID>", "session-1"),
+                         ["--resume=session-1"])
+        with self.assertRaises(RuntimeError):
+            resume_arguments("Options:\n  --json   Output JSONL", "session-1")
+
+    def test_adapter_invokes_structured_first_and_resumed_turn(self):
+        class Stdin(io.StringIO):
+            def close(self):
+                self.sent = self.getvalue()
+                super().close()
+
+        class Process:
+            pid = 12345
+            def __init__(self):
+                self.stdin = Stdin()
+                self.stdout = io.StringIO('{"type":"thread.started","thread_id":"session-1"}\n')
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def poll(self):
+                return 0
+            def wait(self, timeout=None):
+                return 0
+
+        calls = []
+        def popen(command, **kwargs):
+            schema = json.loads(Path(command[command.index("--output-schema") + 1]).read_text(encoding="utf-8"))
+            self.assertIn("awaiting_input", schema["properties"]["status"]["enum"])
+            resumed = "--resume=session-1" in command
+            output = {"status": "completed" if resumed else "awaiting_input",
+                      "message": "done" if resumed else "question"}
+            Path(command[command.index("--output-last-message") + 1]).write_text(json.dumps(output), encoding="utf-8")
+            process = Process()
+            calls.append((command, process))
+            return process
+
+        with tempfile.TemporaryDirectory() as workspace, (
+            patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli")
+        ), patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=popen), patch(
+            "orchestrator.adapters.agents.trae.subprocess.run",
+            return_value=SimpleNamespace(stdout="Options:\n  --resume <SESSION_ID>", stderr="")
+        ):
+            execution = {"id": 1, "event_token": "token", "task_run_id": 2, "workspace": workspace,
+                         "skill_name": "test", "prompt": "work", "interactive": True}
+            first = TraeAdapter().run(execution, lambda line: None)
+            self.assertEqual(first.status, "awaiting_input")
+            execution["interaction"] = {"session_id": first.session_id, "turn": 1, "reply": "yes"}
+            second = TraeAdapter().run(execution, lambda line: None)
+        self.assertEqual(second, SkillTurn("completed", "done", "session-1"))
+        self.assertNotIn("--resume=session-1", calls[0][0])
+        self.assertIn("--resume=session-1", calls[1][0])
+        self.assertIn("yes", calls[1][1].stdin.sent)

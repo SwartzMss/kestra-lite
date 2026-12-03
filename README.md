@@ -86,6 +86,17 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 
 要检验进度上报，安装并运行 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke)，Prompt 填「运行样例脚本」。最终消息应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`，同时在「流程」中应看到 `read`、`validate`、`summarize` 三个子步骤均成功。
 
+## 实验功能：Skill 多轮交互
+
+本实验分支在 Skill Task 的「执行模式」中新增「多轮交互（实验）」。普通任务保持原有单轮执行，已有 Workflow 无需迁移。
+
+1. 安装 [kestra-interaction-smoke](examples/skills/kestra-interaction-smoke) 到用户级 Skill 目录。
+2. 创建只包含一个 Skill Task 的 Workflow，选择该 Skill，开启多轮交互，输出文件填入 `draft.md` 和 `final.md`（各占一行）。无需额外 Approval Task。
+3. 运行后应在概览显示第 1 轮 Skill 请求，并可下载草稿。填写确认或修改意见并提交。若 Skill 再次提问，继续回复。
+4. 最终应归档 `final.md`，同一个 Task Run 成功，下游才开始。
+
+实验限制：TRAE CLI 官方文档明确支持 `exec --output-schema`，但未保证非交互式会话恢复语法。Adapter 仅使用本机 `traecli exec --help` 声明的 `resume` 子命令或 `--resume` 选项，不自动开启新会话。JSONL Session ID 目前只识别 `thread.started/thread_id` 与 `session.started/session_id` 两种候选格式，实际 CLI 输出及恢复命令尚需验证。若恢复不受支持或 Session ID 缺失/不一致，Task 会明确失败；日志和已归档文件仍可查阅。等待状态可跨 Worker 重启，恢复运行中途异常退出仍按现有失败重试机制处理。超时按单轮 CLI 调用计算。
+
 ## 配置与运行记录
 
 从仓库根目录启动即可使用随附的 [kestra-lite.toml](kestra-lite.toml)。以下设置按需修改。两个目录设置的相对路径均以配置文件所在目录为基准。

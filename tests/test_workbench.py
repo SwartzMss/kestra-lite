@@ -1604,6 +1604,91 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(calls[-1]["dependency_outputs"][0]["artifacts"][0]["id"], gate["artifacts"][0]["id"])
         self.assertTrue(all("skill_phases" not in call for call in calls))
 
+    def test_interactive_skill_multi_turn_keeps_task_and_artifacts(self):
+        from starlette.requests import Request
+        from orchestrator.adapters.agents.interaction import SkillTurn
+
+        workflow_id = store.create_workflow("interactive", [
+            {"id": "collect", "skill": "skill-a", "interactive": True,
+             "output_files": ["draft.md", "final.md"]},
+            {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        calls = []
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                calls.append(execution)
+                if not execution["interactive"]:
+                    return "downstream result"
+                previous = execution["interaction"]
+                turn = previous.get("turn", 0) + 1
+                if turn < 3:
+                    (self_dir / "draft.md").write_text(f"draft {turn}", encoding="utf-8")
+                    return SkillTurn("awaiting_input", f"question {turn}", "session-123")
+                (self_dir / "final.md").write_text("final", encoding="utf-8")
+                return SkillTurn("completed", "final result", "session-123")
+        self_dir = self.data_dir
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+            first = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            self.assertEqual(first["kind"], "skill_interaction")
+            self.assertEqual(first["turn"], 1)
+            self.assertEqual(len(first["artifacts"]), 2)
+            task_id = first["task_run_id"]
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
+            overview = web_module.execution_detail(request, execution_id).body.decode("utf-8")
+            self.assertIn("回复 Skill", overview)
+            self.assertIn(first["request_id"], overview)
+            self.assertIn("question 1", overview)
+            flow = web_module.execution_detail(request, execution_id, tab="flow").body.decode("utf-8")
+            self.assertNotIn('id="skill-response"', flow)
+            with self.assertRaises(store.Conflict):
+                store.resume_execution(execution_id, "approve", gate_task_run_id=task_id)
+            with self.assertRaises(ValueError):
+                store.reply_skill_interaction(execution_id, task_id, first["request_id"], " ")
+            store.recover_worker()
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            response = web_module.reply_skill(execution_id, web_module.CSRF, task_id, first["request_id"], "修改")
+            self.assertEqual(response.status_code, 303)
+            with self.assertRaises(store.Conflict):
+                store.reply_skill_interaction(execution_id, task_id, first["request_id"], "duplicate")
+            execute(store.claim())
+            second = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            self.assertEqual(second["task_run_id"], task_id)
+            self.assertEqual(second["turn"], 2)
+            self.assertNotEqual(first["request_id"], second["request_id"])
+            self.assertEqual(len(second["artifacts"]), 4)
+            with self.assertRaises(store.Conflict):
+                store.reply_skill_interaction(execution_id, task_id, first["request_id"], "stale")
+            store.reply_skill_interaction(execution_id, task_id, second["request_id"], "确认")
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual([item["task_run_id"] for item in calls[:3]], [task_id] * 3)
+        self.assertEqual(calls[1]["interaction"]["reply"], "修改")
+        self.assertEqual(calls[2]["interaction"]["reply"], "确认")
+        self.assertEqual(calls[2]["interaction"]["session_id"], "session-123")
+        self.assertEqual(calls[3]["dependency_outputs"][0]["text"], "final result")
+        self.assertIn("final.md", [a["name"] for a in calls[3]["dependency_outputs"][0]["artifacts"]])
+        task = next(row for row in store.get_task_runs(execution_id) if row["id"] == task_id)
+        self.assertEqual(json.loads(task["output_json"])["interaction"], {"session_id": "session-123", "turn": 3})
+        self.assertEqual(task["attempt"], 1)
+
+    def test_interactive_skill_waiting_can_be_cancelled(self):
+        workflow_id = store.create_workflow("interactive cancellation", [
+            {"id": "collect", "skill": "skill-a", "interactive": True},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        store.claim()
+        task = store.claim_next_task(execution_id)
+        store.pause_skill_interaction(execution_id, task["id"], "session-1", "question", 1)
+        pending = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        self.assertEqual(store.request_cancel_execution(execution_id), "cancelled")
+        with self.assertRaises(store.Conflict):
+            store.reply_skill_interaction(execution_id, task["id"], pending["request_id"], "continue")
+        self.assertIsNone(store.claim())
+
     def test_execution_tabs_keep_header_and_approval_only_in_overview(self):
         from starlette.requests import Request
 
