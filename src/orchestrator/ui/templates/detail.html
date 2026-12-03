@@ -35,7 +35,22 @@
 
   {% if execution.status == 'awaiting_input' and pending_input %}
   <section class="surface panel approval-panel">
-    <div class="section-heading"><h2>等待人工确认</h2><span class="state awaiting_input">暂停中</span></div>
+    <div class="section-heading"><h2>{{ "等待 Skill 回复" if pending_input.kind == "skill_interaction" else "等待人工确认" }}</h2><span class="state awaiting_input">暂停中</span></div>
+    {% if pending_input.kind == "skill_interaction" %}
+    <p class="muted">当前任务：{{ pending_input.phase_name }} · 第 {{ pending_input.turn }} 轮</p>
+    <pre>{{ pending_input.message }}</pre>
+    {% for artifact in pending_input.artifacts %}<p><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载 {{ artifact.name }}</a></p>{% endfor %}
+    <form id="confirmation-form" action="/executions/{{ execution.id }}/reply" method="post">
+      <input type="hidden" name="token" value="{{ csrf }}">
+      <input type="hidden" name="gate_task_run_id" value="{{ pending_input.task_run_id }}">
+      <input type="hidden" name="request_id" value="{{ pending_input.request_id }}">
+      <div class="field">
+        <label for="skill-response">回复 Skill</label>
+        <textarea id="skill-response" name="response" rows="3" maxlength="8000" required placeholder="例如：确认，继续执行。"></textarea>
+      </div>
+      <button class="primary" type="submit">提交回复并继续</button>
+    </form>
+    {% else %}
     <p>{{ pending_input.message }}</p>
     <p class="muted">{{ "确认节点" if pending_input.kind == "approval" else "阶段" }}：{{ pending_input.phase_name }}（{{ pending_input.phase_id }}）</p>
     {% if pending_input.kind == "approval" %}
@@ -63,6 +78,7 @@
         <button class="secondary" type="submit" name="decision" value="revise">{{ "退回上游任务修改" if pending_input.kind == "approval" else "退回当前阶段修改" }}</button>
       </div>
     </form>
+    {% endif %}
   </section>
   {% endif %}
   {% endif %}
@@ -111,7 +127,7 @@
   const root = document.getElementById("execution-live");
   if (!root) return;
   const confirmation = document.getElementById("confirmation-form");
-  if (confirmation) {
+  if (confirmation && document.getElementById("revision-feedback-error")) {
     const feedback = confirmation.elements.namedItem("response");
     const error = document.getElementById("revision-feedback-error");
     confirmation.addEventListener("submit", event => {
@@ -221,7 +237,9 @@
       if (overviewNode) {
         const gate = document.querySelector('#confirmation-form [name="gate_task_run_id"]');
         const pending = execution.status === "awaiting_input" ? JSON.parse(execution.pending_input_json || "{}") : null;
-        if (String(gate?.value || "") !== String(pending?.task_run_id || "")) {
+        const request = document.querySelector('#confirmation-form [name="request_id"]');
+        if (String(gate?.value || "") !== String(pending?.task_run_id || "") ||
+            String(request?.value || "") !== String(pending?.request_id || "")) {
           window.location.reload();
           return;
         }

@@ -1,3 +1,4 @@
+import json
 import os
 import queue
 import shlex
@@ -15,6 +16,7 @@ from orchestrator.adapters.agents.base import (
     AgentExecutionCancelled,
 )
 from orchestrator.config import web_base_url
+from orchestrator.adapters.agents.interaction import TURN_SCHEMA, parse_turn, session_from_event, resume_arguments
 
 
 POST_EXIT_DRAIN_SECONDS = 1.0
@@ -44,7 +46,23 @@ class TraeAdapter(AgentAdapter):
             if os.name == "nt"
             else " ".join(shlex.quote(part) for part in (sys.executable, str(event_helper)))
         )
+        interactive = execution.get("interactive", False)
+        state = execution.get("interaction", {}) if interactive else {}
+        expected_session = state.get("session_id")
+        session_id = None
         prompt = self._build_prompt(execution, helper_command)
+        if interactive:
+            if expected_session:
+                prompt = "用户对上一轮请求的真实回复：\n" + state["reply"] + "\n请在原会话中按 Skill 说明继续，仅完成当前 Task。"
+            prompt += "\n\n每轮返回符合 JSON Schema 的结果：需要用户回复时 status=awaiting_input，真正完成时 status=completed，失败时 status=failed；message 为用户可读正文。不得自行代替用户确认，不得将等待确认标记为完成。"
+        resume_args = []
+        if expected_session:
+            try:
+                help_result = subprocess.run([executable, "exec", "--help"], capture_output=True, text=True,
+                                             encoding="utf-8", errors="replace", timeout=15, check=True)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise RuntimeError("无法验证 TRAE CLI 非交互式恢复能力。") from error
+            resume_args = resume_arguments(help_result.stdout + "\n" + help_result.stderr, expected_session)
 
         with TemporaryDirectory(prefix="kestra-lite-") as directory:
             output_path = Path(directory) / "last-message.md"
@@ -55,12 +73,17 @@ class TraeAdapter(AgentAdapter):
                 "--ask-for-approval",
                 "never",
                 "exec",
+                *resume_args,
                 "--json",
                 "--skip-git-repo-check",
                 "--output-last-message",
                 str(output_path),
                 "-",
             ]
+            if interactive:
+                schema_path = Path(directory) / "turn-schema.json"
+                schema_path.write_text(json.dumps(TURN_SCHEMA), encoding="utf-8")
+                command[-1:-1] = ["--output-schema", str(schema_path)]
             env = os.environ.copy()
             base_url = web_base_url()
             env["KESTRA_LITE_EVENT_URL"] = (
@@ -135,7 +158,14 @@ class TraeAdapter(AgentAdapter):
                         elif item is not ...:
                             if isinstance(item, BaseException):
                                 raise item
-                            on_output(item.rstrip("\r\n"))
+                            line = item.rstrip("\r\n")
+                            on_output(line)
+                            if interactive:
+                                observed = session_from_event(line)
+                                if observed:
+                                    if (expected_session and observed != expected_session) or (session_id and observed != session_id):
+                                        raise RuntimeError("TRAE CLI returned an unexpected session ID; stopped.")
+                                    session_id = observed
 
                         process_return_code = process.poll()
                         if process_return_code is not None and reader.is_alive():
@@ -165,6 +195,8 @@ class TraeAdapter(AgentAdapter):
             output = output_path.read_text(encoding="utf-8").strip()
             if not output:
                 raise RuntimeError("TRAE CLI 返回了空的最终消息。")
+            if interactive:
+                return parse_turn(output, session_id)
             return output
 
     @staticmethod
@@ -252,8 +284,8 @@ Skill：{execution['skill_name']}
 {revision_files}
 
 归档文件是已保存的上游结果，仅在现有沙箱权限允许时读取，不修改归档文件。
-只完成当前 Task 的目标并返回非空最终结果。工作流调度和人工确认由平台负责；
-不要自行等待人工输入或执行后续 Task。可以按 Skill 需要使用可用工具。
+只完成当前 Task 的目标并返回非空最终结果。工作流调度由平台负责；
+{("遵循 Skill 自身的人工确认要求，需要回复时暂停本轮并返回结构化等待状态。" if execution.get("interactive") else "人工确认由平台负责；不要自行等待人工输入。")}不要执行后续 Task。可以按 Skill 需要使用可用工具。
 可选的进度和产物登记工具前缀：{helper_command}
 - step-start --id <步骤 ID> --name <名称>，可带 --parent 和 --input-json
 - step-complete --id <步骤 ID>，可带 --output-json

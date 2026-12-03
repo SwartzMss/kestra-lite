@@ -389,6 +389,20 @@ def confirm_execution(
     return redirect_execution(execution_id)
 
 
+@app.post("/executions/{execution_id}/reply")
+def reply_skill(execution_id: int, token: str = Form(max_length=128),
+                gate_task_run_id: int = Form(gt=0), request_id: str = Form(max_length=128),
+                response: str = Form(max_length=8000)):
+    protect(token)
+    try:
+        store.reply_skill_interaction(execution_id, gate_task_run_id, request_id, response)
+    except store.Conflict as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return redirect_execution(execution_id)
+
+
 @app.post("/executions/{execution_id}/cancel")
 def cancel_execution(
     execution_id: int,
