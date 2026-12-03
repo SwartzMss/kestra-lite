@@ -48,7 +48,6 @@ small { font-size: .85rem; }
 .crumbs a { color: var(--muted); text-decoration: none; flex: 0 0 auto; }
 .crumbs strong { display: flex; align-items: center; gap: .45rem; color: var(--text); white-space: nowrap; }
 .crumb-divider { color: var(--input-line); }
-.crumb-topic { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-actions { margin-inline-start: auto; flex: 0 0 auto; }
 .workspace { display: grid; grid-template-columns: 13.6rem minmax(0, 1fr); min-height: calc(100vh - 3.9rem); }
 .sidebar { border-inline-end: 1px solid var(--line); background: var(--sidebar); padding: 2.5rem .9rem 1rem; }
@@ -269,7 +268,6 @@ summary { cursor: pointer; }
 }
 @media (max-width: 43rem) {
   .topbar { gap: .65rem; padding-inline: .65rem; }
-  .crumb-topic, .crumbs > .crumb-detail { display: none; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .sidebar { padding: .35rem .65rem; border-inline-end: 0; border-bottom: 1px solid var(--line); }
   .sidebar nav { display: flex; gap: .25rem; }

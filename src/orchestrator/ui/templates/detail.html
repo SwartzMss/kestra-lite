@@ -16,7 +16,7 @@
 {% endif %}
 {% endblock %}
 {% block content %}
-{% macro artifact_row(artifact, show_metadata=true) %}
+{% macro artifact_row(artifact, show_metadata=true, show_download=true) %}
       <li id="artifact-row-{{ artifact.id }}" data-artifact-id="{{ artifact.id }}">
         <div class="artifact-row">
           <span class="artifact-name">{{ icon('file') }} {{ '最终结果' if artifact.task_type == 'workflow' and artifact.name == 'Final output' else artifact.name }}</span>
@@ -25,7 +25,7 @@
             {% if artifact.preview_kind %}
             <button type="button" class="secondary artifact-preview-toggle" data-artifact-id="{{ artifact.id }}" data-preview-url="/api/executions/{{ execution.id }}/artifacts/{{ artifact.id }}/preview" aria-expanded="false" aria-controls="artifact-preview-{{ artifact.id }}">预览</button>
             {% endif %}
-            <a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a>
+            {% if show_download %}<a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a>{% elif not artifact.preview_kind %}<small class="muted">不支持在线预览</small>{% endif %}
           </div>
         </div>
         {% if artifact.preview_kind %}
@@ -60,7 +60,7 @@
     {% set business_artifacts = pending_input.artifacts | rejectattr('id', 'equalto', pending_input.turn_artifact_id) | list %}
     {% if business_artifacts %}
     <ul class="artifact-list pending-artifacts">
-      {% for artifact in business_artifacts %}{{ artifact_row(artifact_by_id.get(artifact.id, artifact), false) }}{% endfor %}
+      {% for artifact in business_artifacts %}{{ artifact_row(artifact_by_id.get(artifact.id, artifact), show_metadata=false, show_download=false) }}{% endfor %}
     </ul>
     {% endif %}
     <form id="confirmation-form" action="/executions/{{ execution.id }}/reply" method="post">
@@ -80,14 +80,13 @@
     <details open><summary>上游任务结果</summary><pre>{{ pending_input.output.text }}</pre></details>
     {% if pending_input.artifacts %}
     <ul class="artifact-list pending-artifacts">
-      {% for artifact in pending_input.artifacts %}{{ artifact_row(artifact_by_id.get(artifact.id, artifact), false) }}{% endfor %}
+      {% for artifact in pending_input.artifacts %}{{ artifact_row(artifact_by_id.get(artifact.id, artifact), show_metadata=false, show_download=false) }}{% endfor %}
     </ul>
     {% endif %}
     {% elif pending_input.output is mapping and pending_input.output.markdown is defined %}
     <details open>
       <summary>阶段正文</summary>
       <pre>{{ pending_input.output.markdown }}</pre>
-      <a href="/executions/{{ execution.id }}/artifacts/{{ pending_input.output.artifact_id }}">下载 {{ pending_input.output.file }}</a>
     </details>
     {% else %}
     <details open><summary>阶段结果</summary><pre>{{ pending_input.output|tojson(indent=2) }}</pre></details>
@@ -325,14 +324,14 @@
     renderArtifactPreview(panel, state);
     try {
       const response = await fetch(button.dataset.previewUrl, {cache: "no-store"});
-      if (!response.ok) throw new Error(response.status === 413 ? "文件过大，请下载后查看。" : "预览加载失败，请稍后重试。");
+      if (!response.ok) throw new Error(response.status === 413 ? "文件过大，请在产物页查看。" : "预览加载失败，请稍后重试。");
       const data = await response.json();
       state.kind = data.kind;
       state.content = data.content;
       state.html = data.html;
       state.loaded = true;
     } catch (error) {
-      state.error = error.message || "预览加载失败，请下载后查看。";
+      state.error = error.message || "预览加载失败，请稍后重试。";
     } finally {
       state.loading = false;
       artifactPreviewCache.set(id, state);

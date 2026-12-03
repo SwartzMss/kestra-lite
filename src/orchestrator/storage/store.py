@@ -119,8 +119,8 @@ class Conflict(Exception):
 
 
 @contextmanager
-def connection(write=False):
-    db = sqlite3.connect(DB, timeout=15)
+def connection(write=False, *, timeout=15):
+    db = sqlite3.connect(DB, timeout=timeout)
     db.row_factory = sqlite3.Row
     try:
         db.execute("PRAGMA foreign_keys = ON")
@@ -810,8 +810,8 @@ def task_file_versions(task_run_id):
 
 
 def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *,
-                           active_artifact_ids=None, active_seconds=None, turn_artifact_id=None):
-    """Suspend a Skill Task between CLI invocations, not between Workflow nodes."""
+                           active_artifact_ids=None, active_seconds=None, turn_artifact_id=None, protocol=None):
+    """Suspend a Skill Task between ACP prompt turns, not between Workflow nodes."""
     from orchestrator.adapters.agents.interaction import validate_session_id
 
     validate_session_id(session_id)
@@ -835,6 +835,8 @@ def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn
         if turn != previous.get("turn", 0) + 1 or previous.get("session_id", session_id) != session_id:
             raise Conflict("Skill session or turn has changed.")
         state = {"session_id": session_id, "turn": turn}
+        if protocol:
+            state["protocol"] = protocol
         if active_seconds is not None:
             state["active_seconds"] = active_seconds
         pending = {"kind": "skill_interaction", "task_run_id": task_run_id,
@@ -1212,15 +1214,41 @@ def record_agent_event(execution_id, event):
 
 
 
-def append_output(execution_id, task_run_id, line):
-    line = line[:20000]
+def _bounded_output_line(line):
+    # Keep a structured ACP event valid even when it exceeds the log budget.
+    if len(line) > 20000:
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and str(payload.get("type", "")).startswith("agent."):
+            line = json.dumps({"type": payload["type"], "truncated": True,
+                               "text": line[:4000]}, ensure_ascii=False)
+        else:
+            line = line[:20000]
+    return line
+
+
+def append_output(execution_id, task_run_id, line, *, event_token=None):
+    return append_outputs(execution_id, task_run_id, [line], event_token=event_token)
+
+
+def append_outputs(execution_id, task_run_id, lines, *, event_token=None):
+    lines = [_bounded_output_line(line) for line in lines]
     with connection(write=True) as db:
         execution = db.execute(
-            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+            "SELECT status, event_token_hash FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
         if execution is None or execution["status"] != "running":
             return False
-        _event(db, execution_id, "agent.stream", {"line": line}, task_run_id)
+        if event_token is not None and execution["event_token_hash"] != _hash_token(event_token):
+            return False
+        task = db.execute("SELECT status FROM task_runs WHERE id = ? AND execution_id = ?",
+                          (task_run_id, execution_id)).fetchone()
+        if not task or task["status"] != "running":
+            return False
+        for line in lines:
+            _event(db, execution_id, "agent.stream", {"line": line}, task_run_id)
         return True
 
 
@@ -1374,8 +1402,8 @@ def request_cancel_execution(execution_id):
 
 
 
-def is_execution_cancelling(execution_id):
-    with connection() as db:
+def is_execution_cancelling(execution_id, *, timeout=15):
+    with connection(timeout=timeout) as db:
         row = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
@@ -1559,13 +1587,25 @@ def recover_worker():
                                    WHERE p.execution_id = ? AND p.task_type = 'skill_phase'
                                    AND root.status IN ('queued', 'waiting') LIMIT 1""",
                                 (execution["id"],)).fetchone()
-            if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") not in {"approval", "skill_interaction"})) or legacy:
-                error = "旧版 Skill 阶段执行已停止；请创建独立 Task Workflow 后重新执行。"
-                db.execute("""UPDATE task_runs SET status = CASE WHEN status IN ('running', 'waiting') OR task_type = 'workflow'
+            old_session_task = None
+            for task in db.execute("""SELECT id, output_json FROM task_runs
+                    WHERE execution_id = ? AND task_type = 'workflow_task'
+                    AND status IN ('queued', 'waiting')""", (execution["id"],)):
+                try:
+                    state = json.loads(task["output_json"] or "{}").get("interaction", {})
+                except (ValueError, AttributeError):
+                    continue
+                if isinstance(state, dict) and state.get("session_id") and state.get("protocol") != "acp":
+                    old_session_task = task["id"]
+                    break
+            if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") not in {"approval", "skill_interaction"})) or legacy or old_session_task is not None:
+                error = ("旧 CLI 会话无法安全迁移至 ACP；请重试该 Task。" if old_session_task is not None
+                         else "旧版 Skill 阶段执行已停止；请创建独立 Task Workflow 后重新执行。")
+                db.execute("""UPDATE task_runs SET status = CASE WHEN status IN ('running', 'waiting') OR task_type = 'workflow' OR id = ?
                            THEN 'failed' ELSE 'cancelled' END, error = ?,
                            ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                            WHERE execution_id = ? AND status IN ('queued', 'blocked', 'running', 'waiting')""",
-                           (error, execution["id"]))
+                           (old_session_task, error, execution["id"]))
                 db.execute("""UPDATE executions SET status = 'failed', error = ?, pending_input_json = '',
                            event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                            (error, execution["id"]))

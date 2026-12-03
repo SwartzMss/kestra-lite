@@ -35,8 +35,7 @@
     <span class="crumb-divider" aria-hidden="true">/</span>
     {% if execution is defined %}
     <a href="/">{{ icon('play') }} 执行记录</a>
-    <span class="crumb-divider crumb-detail" aria-hidden="true">/</span><span class="crumb-topic">{{ execution.skill_name }}</span>
-    <span class="crumb-divider crumb-detail" aria-hidden="true">/</span><strong aria-current="page">#{{ execution.id }}</strong>
+    <span class="crumb-divider" aria-hidden="true">/</span><strong aria-current="page">#{{ execution.id }}</strong>
     {% elif request.url.path == '/workflows' or request.url.path.startswith('/workflows/') %}
     <strong aria-current="page">{{ icon('workflow') }} Workflows</strong>
     {% else %}

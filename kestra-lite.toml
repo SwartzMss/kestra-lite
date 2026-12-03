@@ -10,3 +10,9 @@ root = ".kestra-lite"
 [web]
 # TRAE 事件上报使用的 Web 地址，端口应与启动 Web 时一致。
 base_url = "http://127.0.0.1:8765"
+
+# ACP 权限模式由 Worker 环境变量 KESTRA_ACP_PERMISSION_MODE 指定。
+# workspace-write 默认 bypass_permissions，可覆盖为 default / auto / bypass_permissions。
+# auto / bypass_permissions 自动批准当前 Session 的工具请求，仅适用于可信内部隔离环境。
+# read-only 始终使用 default，拒绝额外授权。
+# ACP 沙箱参数及实际隔离效果需在目标 TRAE 版本中实测。
