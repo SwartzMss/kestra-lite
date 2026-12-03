@@ -1604,6 +1604,47 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(calls[-1]["dependency_outputs"][0]["artifacts"][0]["id"], gate["artifacts"][0]["id"])
         self.assertTrue(all("skill_phases" not in call for call in calls))
 
+    def test_execution_tabs_keep_header_and_approval_only_in_overview(self):
+        from starlette.requests import Request
+
+        workflow_id = store.create_workflow("tab-approval", [
+            {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
+
+        def assert_tabs(waiting):
+            for tab, expected in (
+                ("overview", 'id="overview-summary"'),
+                ("flow", 'id="flow-timeline"'),
+                ("logs", 'id="stage-logs"'),
+                ("outputs", 'id="artifact-list"'),
+            ):
+                with self.subTest(tab=tab, waiting=waiting):
+                    html = web_module.execution_detail(request, execution_id, tab=tab).body.decode("utf-8")
+                    self.assertIn(expected, html)
+                    if tab == "overview":
+                        self.assertIn('id="execution-title"', html)
+                        self.assertNotIn('id="overview-approval-hint"', html)
+                        if waiting:
+                            self.assertIn('id="confirmation-form"', html)
+                        else:
+                            self.assertNotIn('id="confirmation-form"', html)
+                    else:
+                        self.assertNotIn('id="execution-title"', html)
+                        self.assertNotIn('id="confirmation-form"', html)
+                        self.assertNotIn('class="surface panel approval-panel"', html)
+                        self.assertIn('id="overview-approval-hint"' + (">" if waiting else " hidden>"), html)
+
+        assert_tabs(False)
+        store.claim()
+        upstream = store.claim_next_task(execution_id)
+        store.complete_task_run(execution_id, upstream["id"], "draft")
+        gate = store.claim_next_task(execution_id)
+        store.pause_approval(execution_id, gate["id"])
+        assert_tabs(True)
+
     def test_approval_revision_creates_new_attempt_and_keeps_history(self):
         workflow = store.create_workflow("revision", [
             {"id": "collect", "type": "skill", "skill": "skill-a", "prompt": "Collect"},

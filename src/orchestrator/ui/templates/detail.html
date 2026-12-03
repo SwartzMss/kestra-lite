@@ -17,9 +17,12 @@
 {% endblock %}
 {% block content %}
 <nav class="section-tabs execution-tabs" aria-label="Execution 详情">
-  {% for key, label in tabs.items() %}<a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  {% for key, label in tabs.items() %}
+  <a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}{% if key == 'overview' and tab != 'overview' %} <span id="overview-approval-hint"{% if execution.status != 'awaiting_input' %} hidden{% endif %}><span class="state awaiting_input">待确认</span></span>{% endif %}</a>
+  {% endfor %}
 </nav>
 <div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-status="{{ execution.status }}" data-initial-event-id="{{ initial_event_id }}" data-has-more-events="{{ 'true' if initial_has_more_events else 'false' }}">
+  {% if tab == 'overview' %}
   <section class="surface execution-header" aria-labelledby="execution-title">
     <div class="execution-main">
       <span id="execution-status" class="state {{ 'not_reported' if reporting_incomplete else execution.status }}">{{ '阶段未验证' if reporting_incomplete else statuses[execution.status] }}</span>
@@ -61,6 +64,7 @@
       </div>
     </form>
   </section>
+  {% endif %}
   {% endif %}
 
   {% if tab == 'flow' %}
@@ -130,6 +134,7 @@
   const terminal = new Set(["succeeded", "failed", "cancelled"]);
   const statusLabels = {{ statuses|tojson }};
   const statusNode = document.getElementById("execution-status");
+  const approvalHint = document.getElementById("overview-approval-hint");
   const flowNode = document.getElementById("execution-flow");
   const overviewNode = document.getElementById("execution-overview");
   {% if tab == 'logs' %}
@@ -213,14 +218,19 @@
       if (!response.ok) return;
       const data = await response.json();
       const execution = data.execution;
-      const gate = document.querySelector('#confirmation-form [name="gate_task_run_id"]');
-      const pending = execution.status === "awaiting_input" ? JSON.parse(execution.pending_input_json || "{}") : null;
-      if (String(gate?.value || "") !== String(pending?.task_run_id || "")) {
-        window.location.reload();
-        return;
+      if (overviewNode) {
+        const gate = document.querySelector('#confirmation-form [name="gate_task_run_id"]');
+        const pending = execution.status === "awaiting_input" ? JSON.parse(execution.pending_input_json || "{}") : null;
+        if (String(gate?.value || "") !== String(pending?.task_run_id || "")) {
+          window.location.reload();
+          return;
+        }
       }
-      statusNode.className = "state " + (data.reporting_incomplete ? "not_reported" : execution.status);
-      statusNode.textContent = data.reporting_incomplete ? "阶段未验证" : statusLabels[execution.status] || execution.status;
+      if (approvalHint) approvalHint.hidden = execution.status !== "awaiting_input";
+      if (statusNode) {
+        statusNode.className = "state " + (data.reporting_incomplete ? "not_reported" : execution.status);
+        statusNode.textContent = data.reporting_incomplete ? "阶段未验证" : statusLabels[execution.status] || execution.status;
+      }
       if (reportingNote) reportingNote.hidden = !data.reporting_incomplete;
       if (executionError) {
         executionError.hidden = !execution.error;
