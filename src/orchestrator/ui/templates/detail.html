@@ -113,7 +113,7 @@
 
   {% if tab == 'outputs' %}
   <section class="surface panel" aria-labelledby="artifact-title">
-    <div class="section-heading"><h2 id="artifact-title">可下载文件</h2><span class="muted" id="artifact-count">{{ artifacts|length }} 个文件</span></div>
+    <div class="section-heading"><h2 id="artifact-title">产物文件</h2><span class="muted" id="artifact-count">{{ artifacts|length }} 个文件</span></div>
     <ul class="artifact-list" id="artifact-list">
       {% for artifact in artifacts %}
       <li data-artifact-id="{{ artifact.id }}">
