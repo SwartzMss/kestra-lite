@@ -84,7 +84,12 @@ class AgentProcess:
     @classmethod
     async def start(cls, command, *, cwd, env):
         windows = os.name == "nt"
-        args = [sys.executable, "-c", _WINDOWS_LAUNCHER, *command] if windows else command
+        args = command
+        if windows:
+            # A venv's python.exe can spawn the real interpreter before the
+            # redirector is assigned to the Job. Gate the real interpreter.
+            interpreter = getattr(sys, "_base_executable", None) or sys.executable
+            args = [interpreter, "-I", "-S", "-c", _WINDOWS_LAUNCHER, *command]
         options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if windows else {"start_new_session": True}
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
