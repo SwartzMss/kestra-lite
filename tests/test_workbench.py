@@ -1794,6 +1794,26 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(calls[-1]["dependency_outputs"][0]["artifacts"][0]["id"], gate["artifacts"][0]["id"])
         self.assertTrue(all("skill_phases" not in call for call in calls))
 
+    def test_acp_migration_rejects_old_waiting_and_queued_sessions(self):
+        for resume_before_restart in (False, True):
+            with self.subTest(resume_before_restart=resume_before_restart):
+                workflow_id = store.create_workflow("legacy session", [
+                    {"id": "collect", "name": "收集", "skill": "skill-a", "interactive": True},
+                ])
+                response = web_module.create_workflow_execution(workflow_id, web_module.CSRF)
+                execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+                store.claim()
+                task = store.claim_next_task(execution_id)
+                store.pause_skill_interaction(execution_id, task["id"], "legacy-1", "question", 1)
+                pending = json.loads(store.get_execution(execution_id)["pending_input_json"])
+                if resume_before_restart:
+                    store.reply_skill_interaction(execution_id, task["id"], pending["request_id"], "continue")
+                store.recover_worker()
+                self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+                self.assertIn("旧 CLI", store.get_execution(execution_id)["error"])
+                self.assertEqual(next(run for run in store.get_task_runs(execution_id)
+                                      if run["id"] == task["id"])["status"], "failed")
+
     def test_interactive_skill_multi_turn_keeps_task_and_artifacts(self):
         from starlette.requests import Request
         from orchestrator.adapters.agents.interaction import SkillTurn

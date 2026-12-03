@@ -8,12 +8,13 @@ class EventSink:
         self.callback = callback
         self.queue = queue.Queue(maxsize=capacity)
         self.closed = threading.Event()
+        self.abort = threading.Event()
         self.error = None
         self.thread = threading.Thread(target=self._write, daemon=True, name="kestra-acp-events")
 
     def _write(self):
         try:
-            while not self.closed.is_set() or not self.queue.empty():
+            while not self.abort.is_set() and (not self.closed.is_set() or not self.queue.empty()):
                 try:
                     line = self.queue.get(timeout=0.1)
                 except queue.Empty:
@@ -44,6 +45,7 @@ class EventSink:
         self.closed.set()
         self.thread.join(20)
         if self.thread.is_alive():
+            self.abort.set()
             if exc_type is None:
                 raise RuntimeError("ACP event persistence did not finish before deadline")
         elif exc_type is None:

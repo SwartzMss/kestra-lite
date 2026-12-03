@@ -1214,7 +1214,7 @@ def record_agent_event(execution_id, event):
 
 
 
-def append_output(execution_id, task_run_id, line):
+def append_output(execution_id, task_run_id, line, *, event_token=None):
     # Keep a structured ACP event valid even when it exceeds the log budget.
     if len(line) > 20000:
         try:
@@ -1228,9 +1228,11 @@ def append_output(execution_id, task_run_id, line):
             line = line[:20000]
     with connection(write=True) as db:
         execution = db.execute(
-            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+            "SELECT status, event_token_hash FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
         if execution is None or execution["status"] != "running":
+            return False
+        if event_token is not None and execution["event_token_hash"] != _hash_token(event_token):
             return False
         task = db.execute("SELECT status FROM task_runs WHERE id = ? AND execution_id = ?",
                           (task_run_id, execution_id)).fetchone()
@@ -1583,7 +1585,7 @@ def recover_worker():
                     state = json.loads(task["output_json"] or "{}").get("interaction", {})
                 except (ValueError, AttributeError):
                     continue
-                if state.get("session_id") and state.get("protocol") != "acp":
+                if isinstance(state, dict) and state.get("session_id") and state.get("protocol") != "acp":
                     old_session_task = task["id"]
                     break
             if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") not in {"approval", "skill_interaction"})) or legacy or old_session_task is not None:
@@ -1593,7 +1595,7 @@ def recover_worker():
                            THEN 'failed' ELSE 'cancelled' END, error = ?,
                            ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                            WHERE execution_id = ? AND status IN ('queued', 'blocked', 'running', 'waiting')""",
-                           (error, execution["id"]))
+                           (old_session_task, error, execution["id"]))
                 db.execute("""UPDATE executions SET status = 'failed', error = ?, pending_input_json = '',
                            event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
                            (error, execution["id"]))

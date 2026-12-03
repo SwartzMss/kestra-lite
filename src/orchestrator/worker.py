@@ -177,7 +177,7 @@ def execute(execution):
         def record_output(line):
             # ACP drains logs in a bounded writer thread. The SQLite connection's
             # busy timeout is finite; do not retry indefinitely on that thread.
-            store.append_output(execution_id, task_run_id, line)
+            store.append_output(execution_id, task_run_id, line, event_token=execution['event_token'])
 
         turn_seconds = None
         try:
