@@ -60,10 +60,17 @@ for line in sys.stdin:
             sys.exit(3)
         if mode == "wrong-session":
             update("different-session", "wrong")
-        if mode == "permission":
+        if mode.startswith("permission"):
+            options = [{"optionId":"always","name":"Always","kind":"allow_always"},
+                       {"optionId":"allow","name":"Allow","kind":"allow_once"}]
+            if mode == "permission-always":
+                options = options[:1]
+            elif mode == "permission-no-allow":
+                options = [{"optionId":"deny","name":"Reject","kind":"reject_once"}]
             send({"jsonrpc":"2.0","id":987,"method":"session/request_permission","params":{
-                "sessionId":session,"toolCall":{"toolCallId":"t1","title":"write","status":"pending"},
-                "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}})
+                "sessionId":"different-session" if mode == "permission-foreign" else session,
+                "toolCall":{"toolCallId":"t1","title":"write","status":"pending"},
+                "options":options}})
             response = json.loads(sys.stdin.readline())
             Path("permission.json").write_text(json.dumps(response))
         if mode == "stderr":
@@ -96,12 +103,13 @@ class AcpTransportTests(unittest.IsolatedAsyncioTestCase):
         self.events = []
 
     async def invoke(self, mode="ok", expected=None, interactive=False, timeout=10,
-                     should_cancel=lambda: False):
+                     should_cancel=lambda: False, sandbox="read-only", permission_mode="default"):
         return await run_turn([sys.executable, str(self.script), mode],
                               workspace=str(self.workspace), env=os.environ.copy(),
                               prompt="test", expected_session=expected, interactive=interactive,
                               should_cancel=should_cancel, timeout_seconds=timeout,
-                              on_output=lambda line: self.events.append(json.loads(line)))
+                              on_output=lambda line: self.events.append(json.loads(line)),
+                              sandbox=sandbox, permission_mode=permission_mode)
 
     async def test_one_turn(self):
         self.assertEqual(await self.invoke(), ("new output", "session-123"))
@@ -110,12 +118,46 @@ class AcpTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_late_tool_update_preserves_final_text(self):
         self.assertEqual(await self.invoke(mode="late-tool"), ("new output", "session-123"))
 
-    async def test_permission_request_denied(self):
-        with self.assertRaisesRegex(RuntimeError, "额外工具授权"):
-            await self.invoke(mode="permission")
+    async def test_permission_policy_denies_readonly_and_default(self):
+        for sandbox, mode in (("read-only", "default"), ("read-only", "auto"),
+                              ("read-only", "bypass_permissions"), ("workspace-write", "default")):
+            with self.subTest(sandbox=sandbox, mode=mode):
+                with self.assertRaisesRegex(RuntimeError, "额外工具授权"):
+                    await self.invoke(mode="permission", sandbox=sandbox, permission_mode=mode)
+                response = json.loads((self.workspace / "permission.json").read_text())
+                self.assertEqual(response["id"], 987)
+                self.assertEqual(response["result"]["outcome"]["outcome"], "cancelled")
+
+    async def test_permission_request_granted_with_allow_once_preferred(self):
+        for mode in ("auto", "bypass_permissions"):
+            with self.subTest(mode=mode):
+                self.assertEqual(await self.invoke(mode="permission", sandbox="workspace-write",
+                                                   permission_mode=mode),
+                                 ("new output", "session-123"))
+                response = json.loads((self.workspace / "permission.json").read_text())
+                self.assertEqual(response["result"]["outcome"],
+                                 {"outcome": "selected", "optionId": "allow"})
+        self.assertTrue(any(e["type"] == "agent.permission.granted" for e in self.events))
+
+    async def test_permission_fallback_and_no_allow(self):
+        self.assertEqual(await self.invoke(mode="permission-always", sandbox="workspace-write",
+                                           permission_mode="bypass_permissions"),
+                         ("new output", "session-123"))
         response = json.loads((self.workspace / "permission.json").read_text())
-        self.assertEqual(response["id"], 987)
+        self.assertEqual(response["result"]["outcome"],
+                         {"outcome": "selected", "optionId": "always"})
+        with self.assertRaisesRegex(RuntimeError, "额外工具授权"):
+            await self.invoke(mode="permission-no-allow", sandbox="workspace-write",
+                              permission_mode="bypass_permissions")
+        response = json.loads((self.workspace / "permission.json").read_text())
         self.assertEqual(response["result"]["outcome"]["outcome"], "cancelled")
+
+    async def test_permission_foreign_session_is_never_approved(self):
+        with self.assertRaisesRegex(RuntimeError, "different or unknown session"):
+            await self.invoke(mode="permission-foreign", sandbox="workspace-write",
+                              permission_mode="bypass_permissions")
+        self.assertFalse(any(e["type"] == "agent.permission.granted" for e in self.events))
+        self.assertTrue(any(e["type"] == "agent.permission.denied" for e in self.events))
 
     async def test_turn_text_budget(self):
         with patch("orchestrator.adapters.agents.acp_client.MAX_TURN_TEXT", 5):
@@ -185,7 +227,7 @@ class AcpAdapterTests(unittest.TestCase):
             execution = {"workspace": workspace, "id": 1, "event_token": "test",
                          "task_run_id": 2, "skill_name": "test", "prompt": "test",
                          "interactive": True, "sandbox_mode": "workspace-write"}
-            turn.return_value = ('{"status":"awaiting_input","message":"confirm"}', "session-123")
+            turn.return_value = ('收集完成。\nA) 确认\n```json\n{"status":"awaiting_input","message":"confirm"}\n```', "session-123")
             first = TraeAcpAdapter().run(execution, lambda line: None)
             self.assertEqual((first.status, first.protocol), ("awaiting_input", "acp"))
             self.assertIn("acp", turn.call_args.args[0])
@@ -198,9 +240,34 @@ class AcpAdapterTests(unittest.TestCase):
             self.assertEqual(turn.call_args.kwargs["expected_session"], "session-123")
             self.assertIn("approved", turn.call_args.kwargs["prompt"])
             self.assertIn("message 字符串原样封装", turn.call_args.kwargs["prompt"])
+            self.assertIn("唯一一个 ```json 围栏", turn.call_args.kwargs["prompt"])
             execution["interaction"].pop("protocol")
             with self.assertRaisesRegex(RuntimeError, "旧 CLI Session"):
                 TraeAcpAdapter().run(execution, lambda line: None)
+
+    def test_adapter_passes_effective_policy_to_transport(self):
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "orchestrator.adapters.agents.trae_acp.shutil.which", return_value="traecli"
+        ), patch("orchestrator.adapters.agents.trae_acp.run_turn") as turn:
+            for sandbox, requested, effective in (
+                ("workspace-write", "bypass_permissions", "bypass_permissions"),
+                ("workspace-write", "auto", "auto"),
+                ("workspace-write", "default", "default"),
+                ("read-only", "bypass_permissions", "default"),
+                ("read-only", "auto", "default"),
+            ):
+                with self.subTest(sandbox=sandbox, requested=requested), patch.dict(
+                    os.environ, {"KESTRA_ACP_PERMISSION_MODE": requested}
+                ):
+                    execution = {"workspace": workspace, "id": 1, "event_token": "test",
+                                 "task_run_id": 2, "skill_name": "test", "prompt": "test",
+                                 "sandbox_mode": sandbox}
+                    turn.return_value = ('{"status":"completed","message":"done"}', "session-123")
+                    TraeAcpAdapter().run(execution, lambda line: None)
+                    command = turn.call_args.args[0]
+                    self.assertEqual(command[command.index("--permission-mode") + 1], effective)
+                    self.assertEqual(turn.call_args.kwargs["permission_mode"], effective)
+                    self.assertEqual(turn.call_args.kwargs["sandbox"], sandbox)
 
     def test_noninteractive_requires_completed_envelope(self):
         with tempfile.TemporaryDirectory() as workspace, patch(
@@ -241,8 +308,18 @@ class AcpLaunchTests(unittest.TestCase):
         readonly = build_acp_command("traecli", "read-only", "/scratch", "auto")
         self.assertNotIn("--add-dir", readonly)
         self.assertIn("default", readonly)
+        bypass = build_acp_command("traecli", "workspace-write", "/scratch", "bypass_permissions")
+        self.assertIn("bypass_permissions", bypass)
+        readonly_bypass = build_acp_command("traecli", "read-only", "/scratch", "bypass_permissions")
+        self.assertIn("default", readonly_bypass)
+        self.assertNotIn("bypass_permissions", readonly_bypass)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIn("bypass_permissions", build_acp_command("traecli", "workspace-write"))
+            self.assertIn("default", build_acp_command("traecli", "read-only"))
+        with patch.dict(os.environ, {"KESTRA_ACP_PERMISSION_MODE": "default"}):
+            self.assertIn("default", build_acp_command("traecli", "workspace-write"))
         with self.assertRaises(ValueError):
-            build_acp_command("traecli", "workspace-write", permission_mode="bypass_permissions")
+            build_acp_command("traecli", "workspace-write", permission_mode="nonsense")
 
 
 class AcpEventSinkTests(unittest.TestCase):

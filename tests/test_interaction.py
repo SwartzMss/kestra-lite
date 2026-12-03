@@ -13,16 +13,50 @@ class InteractionTests(unittest.TestCase):
                                        "session-2", interactive=True),
                          SkillTurn("awaiting_input", "确认？", "session-2"))
 
+    def test_accepts_terminal_json_fence(self):
+        valid = '{"status":"awaiting_input","message":"确认？"}'
+        for prefix in ("", "收集完成。\n\nA) 确认\nB) 修改\n", "普通花括号 {name}\n"):
+            for newline in ("\n", "\r\n"):
+                raw = prefix + newline.join(("```json", valid, "```", "  "))
+                with self.subTest(raw=raw):
+                    self.assertEqual(parse_acp_turn(raw, "session-2", interactive=True),
+                                     SkillTurn("awaiting_input", "确认？", "session-2"))
+
+    def test_fenced_result_preserves_message_content(self):
+        import json
+        message = "正文\n```python\nprint(1)\n```\n" + '{"example":1}'
+        raw = "完成。\n```json\n" + json.dumps({"status": "completed", "message": message}) + "\n```"
+        self.assertEqual(parse_acp_turn(raw, "session-1", interactive=False).message, message)
+
+
     def test_rejects_waiting_in_noninteractive_mode(self):
         with self.assertRaisesRegex(RuntimeError, "Non-interactive"):
             parse_acp_turn('{"status":"awaiting_input","message":"confirm"}',
+                           "session-1", interactive=False)
+        with self.assertRaisesRegex(RuntimeError, "Non-interactive"):
+            parse_acp_turn('```json\n{"status":"awaiting_input","message":"confirm"}\n```',
                            "session-1", interactive=False)
 
     def test_rejects_invalid_or_ambiguous_results(self):
         valid = '{"status":"completed","message":"done"}'
         invalid = [
             '', 'not json', 'prefix ' + valid, valid + ' suffix',
-            '```json\n' + valid + '\n```', valid + valid,
+            valid + valid,
+            "```json\n" + valid + "\n```\n" + "```json\n" + valid + "\n```",
+            "```python\n" + valid + "\n```",
+            "```\n" + valid + "\n```",
+            "```json\n" + valid + "\n```\n尾随正文",
+            valid + "\n```json\n" + valid + "\n```",
+            "示例：" + valid + "\n```json\n" + valid + "\n```",
+            "```text\nexample\n```\n```json\n" + valid + "\n```",
+            "~~~text\nexample\n~~~\n```json\n" + valid + "\n```",
+            "```json\n" + valid + "\n" + valid + "\n```",
+            "```json\n" + valid,
+            "```json\n" + valid + "\n``` extra",
+            "```json\nnot json\n```",
+            "```json\n" + '{"status":"unknown","message":"x"}' + "\n```",
+            "```json\n" + '{"status":"completed","status":"awaiting_input","message":"x"}' + "\n```",
+            "```json\n" + '{"status":"completed","message":NaN}' + "\n```",
             '[' + valid + ']', '{"metadata":' + valid + '}',
             '{"status":"completed"}', '{"status":"completed","message":""}',
             '{"status":"completed","message":"  "}',
