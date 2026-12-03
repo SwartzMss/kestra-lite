@@ -199,3 +199,18 @@ def resume_command(mode, session_id):
 
 def has_exec_schema(help_text):
     return "--output-schema" in help_text and "--json" in help_text
+
+
+def parse_acp_turn(raw, session_id, *, interactive):
+    """Strict business envelope for every ACP task; no prose inference."""
+    try:
+        value = json.loads(raw, object_pairs_hook=_unique_object,
+                           parse_constant=_reject_json_constant)
+    except (TypeError, ValueError) as error:
+        raise RuntimeError("Expected one JSON result object.") from error
+    if not isinstance(value, dict):
+        raise RuntimeError("Expected one JSON result object.")
+    result = parse_turn(json.dumps(value, ensure_ascii=False), session_id)
+    if not interactive and result.status != "completed":
+        raise RuntimeError("Non-interactive Skill cannot await human input.")
+    return result

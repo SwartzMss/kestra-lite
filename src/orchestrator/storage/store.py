@@ -119,8 +119,8 @@ class Conflict(Exception):
 
 
 @contextmanager
-def connection(write=False):
-    db = sqlite3.connect(DB, timeout=15)
+def connection(write=False, *, timeout=15):
+    db = sqlite3.connect(DB, timeout=timeout)
     db.row_factory = sqlite3.Row
     try:
         db.execute("PRAGMA foreign_keys = ON")
@@ -1214,7 +1214,7 @@ def record_agent_event(execution_id, event):
 
 
 
-def append_output(execution_id, task_run_id, line, *, event_token=None):
+def _bounded_output_line(line):
     # Keep a structured ACP event valid even when it exceeds the log budget.
     if len(line) > 20000:
         try:
@@ -1226,6 +1226,15 @@ def append_output(execution_id, task_run_id, line, *, event_token=None):
                                "text": line[:4000]}, ensure_ascii=False)
         else:
             line = line[:20000]
+    return line
+
+
+def append_output(execution_id, task_run_id, line, *, event_token=None):
+    return append_outputs(execution_id, task_run_id, [line], event_token=event_token)
+
+
+def append_outputs(execution_id, task_run_id, lines, *, event_token=None):
+    lines = [_bounded_output_line(line) for line in lines]
     with connection(write=True) as db:
         execution = db.execute(
             "SELECT status, event_token_hash FROM executions WHERE id = ?", (execution_id,)
@@ -1238,7 +1247,8 @@ def append_output(execution_id, task_run_id, line, *, event_token=None):
                           (task_run_id, execution_id)).fetchone()
         if not task or task["status"] != "running":
             return False
-        _event(db, execution_id, "agent.stream", {"line": line}, task_run_id)
+        for line in lines:
+            _event(db, execution_id, "agent.stream", {"line": line}, task_run_id)
         return True
 
 
@@ -1392,8 +1402,8 @@ def request_cancel_execution(execution_id):
 
 
 
-def is_execution_cancelling(execution_id):
-    with connection() as db:
+def is_execution_cancelling(execution_id, *, timeout=15):
+    with connection(timeout=timeout) as db:
         row = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()

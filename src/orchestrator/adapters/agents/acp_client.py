@@ -12,12 +12,16 @@ from orchestrator.adapters.agents.acp_process import AgentProcess
 from orchestrator.adapters.agents.interaction import validate_session_id
 
 
+MAX_TURN_TEXT = 2 * 1024 * 1024  # characters, includes intermediate messages
+
+
 class KestraClient(Client):
     def __init__(self, on_output):
         self.on_output = on_output
         self.session_id = None
         self.phase = "setup"
         self.parts = []
+        self.text_size = 0
         self.final_start = 0
         self.permission_denied = False
         self.pending = []
@@ -53,6 +57,12 @@ class KestraClient(Client):
             block = data.get("content", {})
             if block.get("type") == "text":
                 text = block.get("text", "")
+                if not text:
+                    return
+                self.text_size += len(text)
+                if self.text_size > MAX_TURN_TEXT:
+                    self.protocol_error = "ACP turn text exceeds 2 Mi characters; use file artifacts."
+                    return
                 self.parts.append(text)
                 self.pending.append(text)
                 self.pending_size += len(text)
@@ -61,7 +71,8 @@ class KestraClient(Client):
         elif kind in ("tool_call", "tool_call_update"):
             self.flush()
             self.emit("agent.tool.started" if kind == "tool_call" else "agent.tool.updated",
-                      tool_call_id=data.get("toolCallId"), title=data.get("title"),
+                      tool_call_id=str(data.get("toolCallId") or "")[:500],
+                      title=str(data.get("title") or "")[:500],
                       status=data.get("status"))
             # Keep the transcript. A new tool call (not a late status update)
             # is a candidate boundary for the final result.
@@ -162,6 +173,8 @@ async def run_turn(command, *, workspace, env, prompt, expected_session, interac
                                session_id=client.session_id)
         client.phase = "idle"
         client.flush()
+        if should_cancel():
+            raise AgentExecutionCancelled("Execution cancelled by user.")
         if client.protocol_error:
             raise RuntimeError(client.protocol_error)
         client.emit("agent.turn.completed", stop_reason=result.stop_reason)

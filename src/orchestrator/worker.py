@@ -168,16 +168,16 @@ def execute(execution):
             "revision_artifacts": definition.get("revision_artifacts", []),
             "interactive": definition.get("interactive", False),
             "interaction": definition.get("interaction", {}),
-            "should_cancel": lambda: _retry_sqlite_busy(
-                lambda: store.is_execution_cancelling(execution_id),
-                f"check cancellation for Execution #{execution_id}",
-            ),
+            "should_cancel": lambda: store.is_execution_cancelling(execution_id, timeout=1),
         })
 
         def record_output(line):
             # ACP drains logs in a bounded writer thread. The SQLite connection's
             # busy timeout is finite; do not retry indefinitely on that thread.
             store.append_output(execution_id, task_run_id, line, event_token=execution['event_token'])
+
+        record_output.write_batch = lambda lines: store.append_outputs(
+            execution_id, task_run_id, lines, event_token=execution['event_token'])
 
         turn_seconds = None
         try:

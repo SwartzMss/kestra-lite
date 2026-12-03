@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 # Wait for the parent to assign this launcher to a Job Object before launching
 # TRAE. Read exactly one byte, without buffering or consuming ACP frames.
@@ -102,32 +103,33 @@ class AgentProcess:
 
     async def stop(self, graceful=False):
         proc = self.proc
-        # EOF permits the Agent to flush its session store. For a successful
-        # turn, require a clean exit, not an assumed persisted session.
-        if proc.stdin:
-            proc.stdin.close()
         clean = False
-        if graceful:
-            try:
-                await asyncio.wait_for(proc.wait(), 5)
-                clean = proc.returncode == 0
-            except asyncio.TimeoutError:
-                pass
         try:
-            if self.job is not None:
-                self.job.close()  # kills all remaining descendants even if leader exited
-            elif os.name != "nt":
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGTERM)
-                await asyncio.sleep(0.2)
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-            if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-            await asyncio.wait_for(proc.wait(), 5)
+            if proc.stdin:
+                proc.stdin.close()
+            if graceful:
+                # asyncio Process.wait may also wait for pipes held by descendants.
+                # Observe leader exit independently of pipe EOF.
+                deadline = time.monotonic() + 10
+                while proc.returncode is None and time.monotonic() < deadline:
+                    await asyncio.sleep(0.05)
+                clean = proc.returncode == 0
         finally:
-            if self.job is not None:
-                self.job.close()
+            try:
+                if self.job is not None:
+                    self.job.close()
+                elif os.name != "nt":
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    await asyncio.sleep(0.2)
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                if proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                await asyncio.wait_for(proc.wait(), 5)
+            finally:
+                if self.job is not None:
+                    self.job.close()
         if graceful and not clean:
             raise RuntimeError("TRAE ACP did not exit cleanly; session persistence is not guaranteed.")

@@ -1,6 +1,5 @@
 """TRAE ACP adapter. No exec/resume fallback."""
 import asyncio
-import json
 import os
 import shlex
 import shutil
@@ -11,9 +10,9 @@ from pathlib import Path
 from orchestrator.adapters.agents.base import AgentAdapter
 from orchestrator.adapters.agents.prompt import _directory_context, _build_prompt
 from orchestrator.adapters.agents.acp_launch import build_acp_command
-from orchestrator.adapters.agents.acp_events import EventSink
+from orchestrator.adapters.agents.acp_events import EventSink, CancelMonitor
 from orchestrator.adapters.agents.acp_client import run_turn
-from orchestrator.adapters.agents.interaction import SkillTurn, parse_turn, _unique_object, _reject_json_constant
+from orchestrator.adapters.agents.interaction import SkillTurn, parse_acp_turn
 from orchestrator.config import web_base_url
 
 
@@ -60,36 +59,31 @@ class TraeAcpAdapter(AgentAdapter):
                       + "\n在原会话中继续，仅完成当前 Task。" + _directory_context(execution))
         else:
             prompt = _build_prompt(execution, helper)
-        if interactive:
-            prompt += (
-                "\n\n最终回复只能是单个 JSON 对象，字段为 status 和 message。"
-                'status 仅可为 "completed"、"awaiting_input" 或 "failed"，'
-                "message 必须为非空字符串。需要用户回复时返回 awaiting_input；"
-                "真正完成当前 Skill 后返回 completed；失败返回 failed。"
-                "不要使用 Markdown 围栏或 in_progress 结束本轮，不代替用户确认。"
-            )
+        prompt += (
+            "\n\n最终回复只能是单个 JSON 对象，字段为 status 和 message。"
+            'status 仅可为 "completed"、"failed"'
+            + (' 或 "awaiting_input"。需要用户回复时返回 awaiting_input。' if interactive
+               else '。当前任务不允许内部人工等待；无法继续时返回 failed。')
+            + "message 必须为非空字符串。真正完成当前 Skill 后返回 completed；失败返回 failed。"
+            "不要使用 Markdown 围栏或 in_progress 结束本轮，不代替用户确认。"
+        )
         on_output("[Kestra Lite] ACP v1；请求沙箱 " + sandbox
                   + "，权限模式 " + command[command.index("--permission-mode") + 1]
                   + "，拒绝额外工具授权，实际隔离能力需在目标环境验证。")
-        with EventSink(on_output) as events:
+        with EventSink(on_output) as events, CancelMonitor(execution.get("should_cancel")) as cancel:
             def should_cancel():
                 events.check()
-                return bool(execution.get("should_cancel") and execution["should_cancel"]())
+                return cancel.check()
             output, session_id = asyncio.run(run_turn(
                 command, workspace=str(workspace), env=env, prompt=prompt,
                 expected_session=expected, interactive=interactive,
                 should_cancel=should_cancel,
                 timeout_seconds=execution.get("timeout_seconds"), on_output=events.emit))
-        if not interactive:
-            return output
         try:
-            # Do not guess which object in prose or an example is the result.
-            value = json.loads(output, object_pairs_hook=_unique_object,
-                               parse_constant=_reject_json_constant)
-            if not isinstance(value, dict):
-                raise ValueError("Expected a JSON object")
-            parsed = parse_turn(json.dumps(value, ensure_ascii=False), session_id)
+            parsed = parse_acp_turn(output, session_id, interactive=interactive)
         except (ValueError, RuntimeError) as error:
             on_output("[Kestra Lite] ACP 业务结果校验失败：" + output[:12000])
-            raise RuntimeError("Invalid structured ACP Skill output.") from error
+            raise RuntimeError("Invalid structured ACP Skill output: " + str(error)) from error
+        if not interactive:
+            return parsed.message
         return SkillTurn(parsed.status, parsed.message, parsed.session_id, protocol="acp")
