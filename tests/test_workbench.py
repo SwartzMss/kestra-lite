@@ -1678,6 +1678,12 @@ class WorkbenchStoreTests(unittest.TestCase):
                 with self.subTest(tab=tab, waiting=waiting):
                     html = web_module.execution_detail(request, execution_id, tab=tab).body.decode("utf-8")
                     self.assertIn(expected, html)
+                    breadcrumb = html.split('<nav class="crumbs"', 1)[1].split("</nav>", 1)[0]
+                    self.assertIn("执行记录", breadcrumb)
+                    self.assertIn(f'<strong aria-current="page">#{execution_id}</strong>', breadcrumb)
+                    self.assertNotIn("tab-approval", breadcrumb)
+                    self.assertNotIn("crumb-topic", breadcrumb)
+                    self.assertEqual(breadcrumb.count('class="crumb-divider"'), 2)
                     if tab == "overview":
                         self.assertIn('id="execution-title"', html)
                         self.assertNotIn('id="overview-approval-hint"', html)
