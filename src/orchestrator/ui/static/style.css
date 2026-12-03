@@ -132,7 +132,10 @@ fieldset label { margin-inline-end: .8rem; }
   border: 1px solid var(--input-line); border-inline-start: 3px solid var(--run-color);
   border-radius: var(--radius); background: var(--surface);
 }
-.flow-node-name { display: flex; align-items: center; gap: .55rem; color: var(--text); overflow-wrap: anywhere; }
+.flow-node-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .55rem; min-width: 0; }
+.flow-node-name { display: flex; align-items: center; gap: .55rem; min-width: 0; max-width: 100%; color: var(--text); overflow-wrap: anywhere; }
+.flow-node-name strong { min-width: 0; }
+.flow-node-kind { flex: 0 0 auto; color: var(--dim); border: 1px solid var(--input-line); border-radius: .3rem; padding: .08rem .4rem; font-size: .75rem; line-height: 1.4; white-space: nowrap; }
 .flow-topology.single-step .flow-node { background: var(--canvas); }
 .phase-flow { container-type: inline-size; }
 .phase-flow-label { margin-block: 0 .8rem; font-weight: 600; }

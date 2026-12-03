@@ -209,6 +209,17 @@ def run_test():
                 expect(page.locator("#execution-title")).to_have_count(0)
                 expect(page.locator("#execution-flow")).to_be_visible()
                 expect(page.locator("#overview-approval-hint")).to_be_hidden()
+                skill_node = page.locator(".flow-node").filter(has=page.locator(".flow-node-name", has_text="收集资料"))
+                expect(skill_node.locator(".flow-node-heading > .flow-node-kind")).to_have_text("Skill")
+                expect(skill_node.locator(".flow-node-meta")).to_have_count(0)
+                approval_node = page.locator(".flow-node").filter(has=page.locator(".flow-node-name", has_text="审核"))
+                expect(approval_node.locator(".flow-node-heading > .flow-node-kind")).to_have_text("人工确认")
+                expect(approval_node.locator(".flow-dependencies")).to_be_visible()
+                positions = skill_node.locator(".flow-node-heading > *").evaluate_all(
+                    "(nodes) => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom]; })"
+                )
+                assert len(positions) == 2 and positions[1][0] >= positions[0][1] - 1, positions
+                assert positions[0][2] < positions[1][3] and positions[1][2] < positions[0][3], positions
                 with closing(sqlite3.connect(root / "data" / "workbench.sqlite3")) as db:
                     actual_workspace, managed = db.execute("SELECT workspace, managed_workspace FROM executions ORDER BY id DESC LIMIT 1").fetchone()
                     assert Path(actual_workspace).parent == root / "data" / "workspaces" and managed

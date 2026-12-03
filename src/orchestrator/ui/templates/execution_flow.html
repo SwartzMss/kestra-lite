@@ -20,17 +20,19 @@
   {% endif %}
 </section>
 {% endmacro %}
-{% set kinds = {'workflow_task': '任务', 'agent_step': '子步骤'} %}
+{% set kinds = {'workflow_task': 'Skill', 'agent_step': '子步骤'} %}
 {% macro node(task, show_dependencies=true) %}
   {% set kind = '人工确认' if task.task_kind == 'approval' else kinds.get(task.task_type) %}
   <li class="flow-node {{ task.status }}" style="--depth: {{ [task.depth, 4]|min }}" data-task-run-id="{{ task.id }}">
-    <a href="#run-{{ task.id }}" class="flow-node-name">
-      <span class="flow-node-dot" aria-hidden="true"></span><strong>{{ task.name }}</strong>
-    </a>
+    <div class="flow-node-heading">
+      <a href="#run-{{ task.id }}" class="flow-node-name">
+        <span class="flow-node-dot" aria-hidden="true"></span><strong>{{ task.name }}</strong>
+      </a>
+      {% if kind %}<span class="flow-node-kind">{{ kind }}</span>{% endif %}
+    </div>
     <span class="state {{ task.status }}">{{ statuses.get(task.status, task.status) }}</span>
-    {% if kind or task.attempt > 1 or task.confirm_after or (show_dependencies and task.prerequisites) %}
+    {% if task.attempt > 1 or task.confirm_after or (show_dependencies and task.prerequisites) %}
     <div class="flow-node-meta">
-      {% if kind %}<span>{{ kind }}</span>{% endif %}
       {% if task.attempt > 1 %}<span>第 {{ task.attempt }} 次尝试</span>{% endif %}
       {% if task.confirm_after %}{{ confirmation_label(task) }}{% endif %}
       {% if show_dependencies and task.prerequisites %}

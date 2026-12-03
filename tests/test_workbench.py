@@ -242,6 +242,13 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(by_external_id[f"agent:{task_id}:inspect"]["parent_id"], parent_id)
         self.assertEqual(by_external_id[f"workflow:run"]["status"], "succeeded")
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        from starlette.requests import Request
+
+        request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
+        flow_html = web_module.execution_detail(request, execution_id, tab="flow").body.decode("utf-8")
+        self.assertEqual(flow_html.count('<span class="flow-node-kind">子步骤</span>'), 2)
+        self.assertEqual(flow_html.count('<span class="flow-node-kind">Skill</span>'), 1)
+        self.assertNotIn('<div class="flow-node-meta">', flow_html)
 
     def test_event_token_is_rejected_after_execution_finishes(self):
         execution, task = self.create_and_claim()
@@ -1608,6 +1615,8 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIn("<h3>输入</h3>", flow_html)
         self.assertIn("<dt>Prompt</dt>", flow_html)
         self.assertIn("<dd>A</dd>", flow_html)
+        self.assertIn('<span class="flow-node-kind">Skill</span>', flow_html)
+        self.assertNotIn('<div class="flow-node-meta">', flow_html)
 
     def test_confirm_and_retry_redirect_to_flow(self):
         for decision in ("approve", "revise"):
