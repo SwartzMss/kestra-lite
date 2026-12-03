@@ -990,6 +990,35 @@ class WorkbenchStoreTests(unittest.TestCase):
                 )
                 self.assertEqual(result, "模块入口是 main。")
 
+    def test_trae_resume_and_progress_continuation_restate_scratch_contract(self):
+        with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as scratch:
+            workspace = str(Path(workspace).resolve())
+            scratch = str(Path(scratch).resolve())
+            execution = {
+                "workspace": workspace, "scratch_path": scratch, "sandbox_mode": "workspace-write",
+                "skill_name": "module-map", "prompt": "analyze", "interactive": True,
+                "interaction": {"session_id": "session-123", "turn": 1, "reply": "确认"},
+            }
+            outputs = [
+                ('{"status":"in_progress","message":"working"}', "session-123"),
+                ('{"status":"completed","message":"done"}', "session-123"),
+            ]
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
+                patch.object(TraeAdapter, "_preflight", return_value="exec-option"),
+                patch.object(TraeAdapter, "_run_cli", side_effect=outputs) as cli,
+            ):
+                result = TraeAdapter().run(execution, lambda line: None)
+            self.assertEqual(result.status, "completed")
+            self.assertEqual(cli.call_count, 2)
+            for invocation in cli.call_args_list:
+                args = invocation.args
+                self.assertEqual(args[0]["scratch_path"], scratch)
+                self.assertEqual(str(args[3]), workspace)
+                self.assertIn(workspace, args[7])
+                self.assertIn(scratch, args[7])
+                self.assertIn("不要 clone 到 Workspace", args[7])
+
     def test_trae_adapter_reports_missing_cli_before_starting_process(self):
         with tempfile.TemporaryDirectory() as workspace:
             with (
@@ -1774,15 +1803,24 @@ class WorkbenchStoreTests(unittest.TestCase):
              "output_files": ["draft.md", "final.md", "收集 - 第 1 轮.md"]},
             {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
         ])
-        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        response = web_module.create_workflow_execution(workflow_id, web_module.CSRF)
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        created = store.get_execution(execution_id)
+        self_dir = Path(created["workspace"])
+        scratch = Path(created["scratch_path"])
         calls = []
         class FakeAdapter:
             def run(self, execution, on_output):
+                self.assert_scratch(execution)
                 calls.append(execution)
                 if not execution["interactive"]:
                     return "downstream result"
                 previous = execution["interaction"]
                 turn = previous.get("turn", 0) + 1
+                if turn == 1:
+                    (scratch / "draft.md").write_text("source-only", encoding="utf-8")
+                else:
+                    assert (scratch / "draft.md").read_text(encoding="utf-8") == "source-only"
                 if turn < 3:
                     (self_dir / "draft.md").write_text(f"draft {turn}", encoding="utf-8")
                     (self_dir / "收集 - 第 1 轮.md").write_text("temporary", encoding="utf-8")
@@ -1792,7 +1830,10 @@ class WorkbenchStoreTests(unittest.TestCase):
                 (self_dir / "收集 - 第 1 轮.md").unlink()
                 (self_dir / "final.md").write_text("final", encoding="utf-8")
                 return SkillTurn("completed", "final result", "session-123")
-        self_dir = self.data_dir
+
+            def assert_scratch(self, execution):
+                assert Path(execution["scratch_path"]) == scratch
+                assert Path(execution["workspace"]) == self_dir
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
             first = json.loads(store.get_execution(execution_id)["pending_input_json"])
@@ -1830,6 +1871,8 @@ class WorkbenchStoreTests(unittest.TestCase):
                 store.reply_skill_interaction(execution_id, task_id, first["request_id"], " ")
             store.recover_worker()
             self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            self.assertEqual(store.get_execution(execution_id)["scratch_path"], str(scratch))
+            self.assertEqual((scratch / "draft.md").read_text(encoding="utf-8"), "source-only")
             response = web_module.reply_skill(execution_id, web_module.CSRF, task_id, first["request_id"], "修改")
             self.assertEqual(response.status_code, 303)
             with self.assertRaises(store.Conflict):
@@ -1876,6 +1919,11 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(interaction["turn"], 3)
         self.assertGreaterEqual(interaction["active_seconds"], 0)
         self.assertEqual(task["attempt"], 1)
+        self.assertTrue(scratch.exists())
+        self.assertNotIn("source-only", [Path(a["path"]).read_text(encoding="utf-8") for a in historical])
+        store.delete_execution(execution_id)
+        self.assertFalse(scratch.exists())
+        self.assertFalse(self_dir.exists())
 
     def test_interactive_skill_failure_preserves_declared_files(self):
         from orchestrator.adapters.agents.interaction import parse_turn
