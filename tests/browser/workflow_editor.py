@@ -206,7 +206,9 @@ def run_test():
                     row.get_by_role("button", name="运行").click()
                 assert navigation.value.status == 200
                 expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
-                expect(page.locator("#execution-title")).to_contain_text(workflow_name)
+                expect(page.locator("#execution-title")).to_have_count(0)
+                expect(page.locator("#execution-flow")).to_be_visible()
+                expect(page.locator("#overview-approval-hint")).to_be_hidden()
                 with closing(sqlite3.connect(root / "data" / "workbench.sqlite3")) as db:
                     actual_workspace, managed = db.execute("SELECT workspace, managed_workspace FROM executions ORDER BY id DESC LIMIT 1").fetchone()
                     assert Path(actual_workspace).parent == root / "data" / "workspaces" and managed
@@ -216,8 +218,28 @@ def run_test():
                 revise = page.get_by_role("button", name="退回上游任务修改")
                 validation = page.get_by_text("退回修改前，请填写具体的修改要求。", exact=True)
                 database = root / "data" / "workbench.sqlite3"
+                # The waiting state must update in place without a full page reload.
+                page.evaluate("window.tabPollSentinel = true")
                 advance_to_approval(database)
+                expect(page.locator("#overview-approval-hint")).to_be_visible()
+                expect(page.locator("#confirmation-form")).to_have_count(0)
+                assert page.evaluate("window.tabPollSentinel") is True
                 execution_url = page.url
+                for tab, panel in (("logs", "#stage-logs"), ("outputs", "#artifact-list")):
+                    page.locator(f'a[href="?tab={tab}"]').click()
+                    expect(page.locator(panel)).to_be_visible()
+                    expect(page.locator("#execution-title")).to_have_count(0)
+                    expect(page.locator("#confirmation-form")).to_have_count(0)
+                    expect(page.locator("#overview-approval-hint")).to_be_visible()
+                    page.evaluate("window.tabPollSentinel = true")
+                    # More than one polling cycle must succeed without reloading this tab.
+                    for _ in range(2):
+                        with page.expect_response(lambda response: "/snapshot?" in response.url):
+                            pass
+                    assert page.evaluate("window.tabPollSentinel") is True
+                page.locator('a[href="?tab=overview"]').click()
+                expect(page.locator("#execution-title")).to_contain_text(workflow_name)
+                expect(feedback).to_be_visible()
                 edited_name = workflow_name + " · 已编辑"
                 page.goto(url + "/workflows")
                 row.get_by_role("link", name="编辑", exact=True).click()
@@ -238,8 +260,10 @@ def run_test():
                     ).fetchone()
                     assert json.loads(edited_definition)["tasks"][0]["prompt"] == ""
                 page.goto(execution_url)
+                page.locator('a[href="?tab=overview"]').click()
                 expect(page.locator("#execution-title")).to_contain_text(workflow_name)
                 expect(page.locator("#execution-title")).not_to_contain_text(edited_name)
+                page.locator('a[href="?tab=flow"]').click()
                 task_toggle = page.get_by_role("button", name="收集资料", exact=True)
                 task_toggle.click()
                 task_details = page.locator("#" + task_toggle.get_attribute("aria-controls"))
@@ -259,6 +283,7 @@ def run_test():
                 page.get_by_role("button", name="确认删除").click()
                 expect(row).to_have_count(0)
                 page.goto(execution_url)
+                page.locator('a[href="?tab=overview"]').click()
                 for empty in ("", "  \n "):
                     feedback.fill(empty)
                     revise.click()
@@ -269,11 +294,15 @@ def run_test():
                 revise.click()
                 expect(feedback).to_have_count(0)
                 advance_to_approval(database)
-                page.reload()
+                expect(page.locator("#overview-approval-hint")).to_be_visible()
+                page.locator('a[href="?tab=overview"]').click()
                 revise.click()
                 expect(validation).to_be_visible()
                 page.get_by_role("button", name="确认并继续").click()
                 expect(feedback).to_have_count(0)
+                expect(page.locator("#overview-approval-hint")).to_be_hidden()
+                expect(page.locator("#execution-flow")).to_be_visible()
+                page.locator('a[href="?tab=overview"]').click()
                 expect(page.locator("#execution-title")).to_contain_text(workflow_name)
                 assert not errors, errors
                 browser.close()
