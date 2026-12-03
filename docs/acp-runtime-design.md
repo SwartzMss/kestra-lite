@@ -36,7 +36,7 @@ stdout 仅承载协议；stderr 独立收集。不保存 Agent 思考内容。�
 
 ## 4. 业务完成契约
 
-所有 Skill Task 最终返回单个 JSON 对象，只允许 status 和非空 message。普通任务仅允许 completed 或 failed；交互任务另允许 awaiting_input。不从自然语言、代码围栏或多个 JSON 中猜测结果。in_progress 不是终态。模型报告 completed 并不证明产物正确；output_files 仍是可选归档规则。
+所有 Skill Task 最终返回单个 JSON 对象，只允许 status 和非空 message。平台统一注入外层封装，Skill 要求的原始正文放入 message，不改变交付文件。普通任务仅允许 completed 或 failed；交互任务另允许 awaiting_input。不从自然语言、代码围栏或多个 JSON 中猜测结果。in_progress 不是终态。模型报告 completed 并不证明产物正确；output_files 是可选归档规则；非取消失败时尽力保留匹配文件。
 
 end_turn 只表示协议轮次结束；业务 completed 才放行下游。其他 stopReason、协议错误和非法结果均不视为成功。取消先 session/cancel，超时清理进程树。
 
@@ -44,11 +44,11 @@ end_turn 只表示协议轮次结束；业务 completed 才放行下游。其他
 
 复用 output_json.interaction 中的 protocol=acp、session_id、turn、active_seconds，以及 pending_input_json。请求绑定当前 Task Run 和随机 request_id，一次消费；重启后等待状态保留，执行中的任务明确失败，不盲目重放 Prompt。非 ACP 未完成会话拒绝恢复，历史终态和产物保留。
 
-ACP 消息、工具、计划、权限事件规范化后存入 agent.stream；日志界面格式化展示。业务阶段继续由 event_cli.py 上报。事件队列最多 512 条，每批最多 32 条；高频诊断饱和时允许省略并记录计数，生命周期事件不可静默丢弃。单轮文本上限 2 Mi 字符，超限明确失败。取消查询在独立线程，SQLite 查询等待有界。事件写入校验当前 event token、Task 归属和运行状态。
+ACP 消息、工具、计划、权限事件规范化后存入 agent.stream；日志界面格式化展示。业务阶段继续由 event_cli.py 上报。事件队列最多 512 条，每批最多 32 条；高频诊断饱和时允许省略并记录计数，生命周期事件不可静默丢弃。单轮文本上限 2 Mi 字符，超限明确失败。取消查询在独立线程，每次 SQLite 查询等待最多 1 秒，busy/locked 连续最多 5 次尝试，其他错误直接失败。事件写入校验当前 event token、Task 归属和运行状态。
 
 ## 6. 进程与权限
 
-正常关闭 stdin 后等待 Agent 主进程退出（最多 10 秒），再清理进程组或 Job Object 后代；异常退出不视为已可靠保存 Session。取消、超时和协议故障清理进程。
+initialize/new/load 每次最多 30 秒（受单轮超时约束）；未配置单轮超时时 Prompt 无业务超时。正常关闭 stdin 后等待 Agent 主进程退出（最多 10 秒），再清理进程组或 Job Object 后代；异常退出不视为已可靠保存 Session。取消、超时和协议故障清理进程。
 
 请求 read-only 或 workspace-write；后者可请求添加独立 Scratch 目录。默认 permission-mode=default，拒绝额外工具授权并明确失败；管理员可明确选择 workspace-write 的 auto 模式。read-only 不自动扩大权限，不支持 bypass_permissions。ACP 模式下 --sandbox、--add-dir 的实际支持及隔离效果须实机验证；不以 cwd 作为安全边界，不自动移除权限参数重试。
 
@@ -56,7 +56,7 @@ ACP 消息、工具、计划、权限事件规范化后存入 agent.stream；日
 
 - 普通 Skill、独立 Approval、交互 Skill 的收集/确认/修改/写作/输出。
 - 同一 Task 多轮、跨进程 load、历史重放隔离和重复回复防护。
-- 取消、超时、异常退出、权限拒绝、子进程清理、日志压力、非法结果。
+- 取消、超时、异常退出、权限拒绝、子进程清理、日志压力、非法结果。真实 Trae 的最终消息边界仍需验证：当前以最后一个新工具调用为候选边界，不猜测混合文本中的 JSON。
 - Windows / Linux 实机权限隔离、Skill 加载和文件产物。
 - 真实 TRAE Session 恢复和业务结果稳定性。
 
@@ -66,9 +66,10 @@ ACP 消息、工具、计划、权限事件规范化后存入 agent.stream；日
 
 安装并登录 TRAE CLI 2.0，安装项目依赖后在隔离环境运行：
 
-    python scripts/acp_probe.py
+    python scripts/acp_probe.py --mode single
+    python scripts/acp_probe.py --mode interactive
 
-探针复用实际启动参数、协议通信、进程管理和业务解析，在临时 Workspace/Scratch 中验证跨进程恢复及严格 JSON。可通过 --sandbox 和 --permission-mode 选择待测模式。真实 Skill、工具执行和沙箱隔离仍须单独验证。
+探针复用实际启动参数、协议通信、进程管理和业务解析，在临时 Workspace/Scratch 中验证单轮严格 JSON 或多轮跨进程恢复。single 不要求 loadSession；interactive 要求 loadSession。可通过 --sandbox 和 --permission-mode 选择待测模式。真实 Skill、工具执行和沙箱隔离仍须单独验证。
 
 参考：
 - https://docs.trae.cn/cli_command-line-parameters

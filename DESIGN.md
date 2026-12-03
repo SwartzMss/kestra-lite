@@ -2,7 +2,7 @@
 
 ## 产品定位
 
-Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 Wiki 生成器、Git 工作流工具或 TRAE CLI 的日志外壳。
+Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 Wiki 生成器、Git 工作流工具或 Agent 日志外壳。
 
 核心职责是定义可复用 Workflow、创建 Execution、依据依赖关系调度 Task、管理执行状态，并将 Task Runs、Events 和 Artifacts 呈现在 Web 工作台。
 
@@ -10,9 +10,9 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 
 所有 Skill Task 仅通过 TRAE ACP v1 运行；详细协议和验收要求见 [ACP 改造设计](docs/acp-runtime-design.md)。
 
-## 实验：Skill 内部多轮交互
+## Skill 内部多轮交互
 
-选填 `interactive: true` 的 Skill Task 可执行多轮 ACP Prompt，默认仍为单轮。Agent 每轮输出结构化 status/message；只有 completed 才释放下游，awaiting_input 归档本轮正文和匹配文件后持久化会话 ID、轮次及随机请求标识，根 Task 和当前 Skill Task 进入 waiting，Execution 进入 awaiting_input，释放 Worker。回复只将原 Task 和根节点重新排队，续用同一个 Task Run、Attempt、工作区和 ACP 会话 ID；每轮请求标识防止旧表单重复提交。会话恢复能力以本机 CLI 为准，不支持则失败，不回退到新会话。该模式与独立 Approval Task 并存；独立审批仍位于两个 Task 之间。
+选填 `interactive: true` 的 Skill Task 可执行多轮 ACP Prompt，默认仍为单轮。Agent 每轮输出结构化 status/message；只有 completed 才释放下游，awaiting_input 归档本轮正文和匹配文件后持久化会话 ID、轮次及随机请求标识，根 Task 和当前 Skill Task 进入 waiting，Execution 进入 awaiting_input，关闭 Agent 进程并释放 Worker。回复只将原 Task 和根节点重新排队，续用同一个 Task Run、Attempt、工作区和 ACP 会话 ID；每轮请求标识防止旧表单重复提交。会话恢复能力以目标 TRAE ACP 为准，不支持则失败，不回退到新会话。该模式与独立 Approval Task 并存；独立审批仍位于两个 Task 之间。
 
 ## 独立 Task 模型
 
@@ -26,7 +26,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 ]
 ```
 
-所有新执行均来自显式 Workflow 定义；旧 Skill 快捷定义不再展示或启动，但历史 Execution 保留。历史阶段记录只读保留；旧版未完成的阶段确认在 Worker 恢复时标记失败。确认不依赖 Agent 事件；所有 ACP Skill Task 须正常结束并返回 status=completed 和非空 message 才成功；交互任务另允许 awaiting_input，普通任务不允许。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
+所有执行来自显式 Workflow 定义。确认不依赖 Agent 事件；所有 ACP Skill Task 须正常结束并返回 status=completed 和非空 message 才成功；交互任务另允许 awaiting_input，普通任务不允许。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
 
 ## 核心模型
 
@@ -64,7 +64,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 ]
 ~~~
 
-当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。Skill Task 的 `timeout_seconds` 为可选字段，范围 1–86400 秒；未设置时不限制该 Task 的执行时间。可在 Workflows 列表中编辑定义。新定义用于之后创建的 Execution，已有 Execution 继续使用创建时保存的定义。
+当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。Skill Task 的 `timeout_seconds` 为可选字段，范围 1–86400 秒；未设置时不限制 Prompt 的业务执行时间；初始化、会话加载和退出仍有固定保护时限。可在 Workflows 列表中编辑定义。新定义用于之后创建的 Execution，已有 Execution 继续使用创建时保存的定义。
 
 ## 执行架构
 
@@ -107,7 +107,7 @@ Task Run 状态：
 5. 上游 Task 失败时，当前 Execution 失败，其余 queued / blocked Task 标记为 cancelled；当前版本采用 fail-fast。
 6. 所有 Task succeeded 后，Workflow 根 Task Run 和 Execution 才能进入 succeeded。
 
-上游 Task 的最终文本和已登记归档文件引用会传给直接依赖的下游 Task（含审批及历史复用链）。内联文本共 30000 字符预算，各依赖共享预算；文件实际读取仍受沙箱权限限制。当前不提供任意变量表达式、文件映射或复杂数据类型传递。
+上游 Task 的最终文本和已登记归档文件引用会传给直接依赖的下游 Task（含审批及历史复用链）。内联文本共 30000 字符预算，各依赖共享预算；文件实际读取仍受沙箱权限限制。声明的 output_files 用于归档匹配，不是必需交付物契约；非取消的 Skill 失败时尽力归档匹配的新增或变更文件。当前不提供任意变量表达式、文件映射或复杂数据类型传递。
 
 ## Agent 可选进度事件
 
@@ -129,7 +129,7 @@ Task Run 状态：queued、blocked、running、waiting、succeeded、failed、ca
 
 人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。确认请求必须绑定具体审批 Task Run ID；旧页面提交被拒绝。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
 
-超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。ACP Adapter 监控单轮执行时间，超时后取消 Prompt 并清理 Agent 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。所有 ACP Task 要求明确业务结果；in_progress 和其他无效输出失败，不自动续跑。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
+超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。ACP Adapter 监控单轮执行时间，超时后取消 Prompt 并清理 Agent 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时 Prompt 无业务超时；initialize/new/load 每次请求最多 30 秒，正常退出等待最多 10 秒，另有取消、清理和日志写入保护时限。所有 ACP Task 要求明确业务结果；in_progress 和其他无效输出失败，不自动续跑。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
 
 重试支持两种粒度：
 
@@ -138,7 +138,7 @@ Task Run 状态：queued、blocked、running、waiting、succeeded、failed、ca
 
 每次重试仍创建新的 Workflow 根 Task Run，所有 Task Run 属于同一个 Workflow Attempt；复用结果通过 reused_from_task_run_id 指向来源 Task Run。
 
-Worker 重启后独立审批仍保持 awaiting_input；异常退出留下的 running Execution 标记为 failed。旧版阶段审批在恢复时标记失败并保留记录。旧版单 Agent Execution 会在初始化时迁移为单 Task Workflow，历史终态记录保留。
+Worker 重启后独立审批和有效 ACP 会话的人工等待仍保持 awaiting_input；异常退出留下的 running Execution 标记为 failed。不兼容的未完成会话拒绝恢复，历史记录和产物保留。
 
 ## 安全与数据边界
 
@@ -158,10 +158,3 @@ Worker 重启后独立审批仍保持 awaiting_input；异常退出留下的 run
 - 定时触发。
 - Codex CLI / Claude Code 等其他 Agent Adapter；当前只维护 TRAE ACP Adapter。
 - 复杂权限、用户体系和多租户。
-
-## 后续演进顺序
-
-1. 稳定 TRAE ACP 执行、Task 调度、人工确认和 Worker 生命周期。
-2. 补齐 Event / Artifact 的历史查询、保留策略与磁盘清理。
-3. 增强真实 TRAE CLI 环境下的端到端验证。
-4. 只有真实场景需要时，再评估并行调度或其他 Workflow 能力；当前不扩展其他 Agent Runtime。

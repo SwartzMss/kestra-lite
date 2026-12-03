@@ -21,7 +21,7 @@ def report(event, **fields):
     print(json.dumps({"event": event, **fields}, ensure_ascii=False), flush=True)
 
 
-async def probe(executable, workspace, scratch, timeout, sandbox, permission_mode):
+async def probe(executable, workspace, scratch, timeout, sandbox, permission_mode, mode="interactive"):
     nonce = "KES_TRAE_" + secrets.token_hex(8)
     command = build_acp_command(executable, sandbox, scratch, permission_mode)
     env = os.environ.copy()
@@ -29,7 +29,8 @@ async def probe(executable, workspace, scratch, timeout, sandbox, permission_mod
     for key in ("KESTRA_LITE_EVENT_URL", "KESTRA_LITE_EVENT_TOKEN", "KESTRA_LITE_TASK_RUN_ID"):
         env.pop(key, None)
     env.update(KESTRA_WORKSPACE=workspace, KESTRA_SCRATCH=scratch)
-    report("launch", sandbox=sandbox, arguments=command[1:])
+    report("launch", mode=mode, sandbox=sandbox, arguments=command[1:])
+    interactive = mode == "interactive"
 
     async def invoke(prompt, expected_session=None):
         def on_output(line):
@@ -39,9 +40,19 @@ async def probe(executable, workspace, scratch, timeout, sandbox, permission_mod
                 report("runtime", detail=event)
         raw, session = await run_turn(
             command, workspace=workspace, env=env, prompt=prompt,
-            expected_session=expected_session, interactive=True,
+            expected_session=expected_session, interactive=interactive,
             should_cancel=lambda: False, timeout_seconds=timeout, on_output=on_output)
-        return parse_acp_turn(raw, session, interactive=True)
+        return parse_acp_turn(raw, session, interactive=interactive)
+
+    if not interactive:
+        result = await invoke('Do not use tools or write files. Return only a JSON object with '
+                              'status "completed" and message equal to this exact code: ' + nonce)
+        if result.status != "completed" or result.message != nonce:
+            raise RuntimeError("Single-turn result contract failed")
+        report("passed", scope="production transport, single turn, graceful exit, structured result",
+               unverified=["session load", "skill loading", "artifact writing", "sandbox enforcement",
+                           "actual TRAE tool permissions", "elicitation"])
+        return
 
     first = await invoke(
         "Pure text memory test. Do not use tools or write files. Remember this exact code: "
@@ -63,6 +74,7 @@ async def probe(executable, workspace, scratch, timeout, sandbox, permission_mod
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=["single", "interactive"], default="interactive")
     parser.add_argument("--timeout", type=float, default=120, help="Per-turn timeout in seconds")
     parser.add_argument("--sandbox", choices=["read-only", "workspace-write"], default="workspace-write")
     parser.add_argument("--permission-mode", choices=["default", "auto"], default="default")
@@ -86,7 +98,7 @@ def main():
             workspace.mkdir()
             scratch.mkdir()
             asyncio.run(probe(executable, str(workspace), str(scratch), args.timeout,
-                              args.sandbox, args.permission_mode))
+                              args.sandbox, args.permission_mode, args.mode))
     except (Exception, KeyboardInterrupt) as error:
         report("failed", error_type=type(error).__name__, message=str(error))
         return 1

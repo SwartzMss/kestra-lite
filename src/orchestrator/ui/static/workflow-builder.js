@@ -205,7 +205,7 @@
         prompt.placeholder = "留空时按 Skill 的说明执行";
         field(card, "Prompt（选填）", prompt, task.id + "-prompt");
         const mode = element("select");
-        mode.append(new Option("单轮执行", "single"), new Option("多轮交互（实验）", "interactive"));
+        mode.append(new Option("单轮执行", "single"), new Option("多轮交互", "interactive"));
         mode.value = task.interactive ? "interactive" : "single";
         mode.addEventListener("change", () => edit(task, "interactive", mode.value === "interactive"));
         field(card, "执行模式", mode, task.id + "-mode");

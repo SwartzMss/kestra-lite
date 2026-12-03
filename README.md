@@ -1,124 +1,157 @@
 # Kestra Lite
 
-> ACP 实验分支：Skill Task 统一使用 TRAE ACP v1，交互任务依赖跨进程 session/load。真实 TRAE 权限隔离及 Session 恢复仍待验证，请仅在隔离测试环境使用。ACP 是唯一 Agent 通信协议。详见 [ACP 改造设计](docs/acp-runtime-design.md)。
+Kestra Lite 是一个在本机编排 TRAE Skill 的轻量 Web 工作台。通过 Workflow 定义任务依赖、人工确认和多轮交互，查看执行进度、日志及产物。Agent 通信统一使用 ACP v1，不需要额外的模型 API 服务。
 
-Kestra Lite 是一个在本机编排和运行 TRAE Skill 的 Web 工作台。你可以把「生成草案 → 人工确认 → 生成最终稿」保存成一个 Workflow，之后每次点「运行」就会创建一次独立的执行（Execution），可以查看进度、退回修改和下载结果。
+```text
+Web UI → SQLite / Worker → TRAE ACP → Skill
+                 ↓
+        状态 / 人工确认 / 产物
+```
 
-## 跑通第一个 Workflow
+当前自动化测试使用模拟 ACP Agent；真实 TRAE 的启动参数、权限隔离、会话恢复和 Skill 执行仍需实机验证。请先在隔离环境测试。
 
-准备 Python 3.10 或更高版本，以及已安装并登录的 TRAE CLI 2.0。下面的命令都从仓库根目录执行。Web 和 Worker 使用同一个操作系统账号，Worker 所在终端应能找到 `traecli`。
+## 快速开始
 
-### 1. 安装一个示例 Skill
+需要 Python 3.10+、已安装并登录且支持 ACP 的 TRAE CLI 2.0。Web 与 Worker 使用同一个操作系统账号，从仓库根目录运行；终端应能找到 `traecli`。
 
-把仓库中的 [examples/skills/kestra-smoke](examples/skills/kestra-smoke) **整个目录**复制到运行账号的 `~/.trae/skills/` 下。复制后应能看到 `~/.trae/skills/kestra-smoke/SKILL.md` 和同目录的 `expected.txt`。Windows 下的 `~` 指当前用户的主目录。
+### 1. 安装依赖并验证 ACP
 
-### 2. 启动 Web 和 Worker
-
-**Windows PowerShell**，第一个终端安装依赖并启动 Web：
+Windows PowerShell：
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\python.exe -m uvicorn orchestrator.api.web:app --host 127.0.0.1 --port 8765
+.\.venv\Scripts\python.exe scripts/acp_probe.py --mode single
+.\.venv\Scripts\python.exe scripts/acp_probe.py --mode interactive
 ```
 
-在第二个终端启动 Worker：
+Linux / macOS：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/python scripts/acp_probe.py --mode single
+.venv/bin/python scripts/acp_probe.py --mode interactive
+```
+
+单轮验证不要求 `loadSession`；多轮验证需要跨进程恢复原 Session。输出 `passed` 表示对应文本测试通过，不代表真实 Skill 或沙箱已验证。如果只使用普通 Skill，可先执行 single 模式。使用多轮交互前须通过 interactive 模式。探针默认请求 workspace-write；可指定 `--sandbox read-only`、`--permission-mode auto` 测试对应配置。
+
+### 2. 安装示例 Skill
+
+将 [kestra-smoke](examples/skills/kestra-smoke) 整个目录复制到运行账号的 `~/.trae/skills/`，确保其中包含 SKILL.md 和 expected.txt。Windows 的 ~ 指当前用户主目录。
+
+### 3. 启动 Web 和 Worker
+
+Windows PowerShell，分别在两个终端执行：
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn orchestrator.api.web:app --host 127.0.0.1 --port 8765
+```
 
 ```powershell
 .\.venv\Scripts\python.exe -m orchestrator.worker
 ```
 
-**Linux / macOS**，第一个终端执行：
+Linux / macOS：
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -e .
 .venv/bin/python -m uvicorn orchestrator.api.web:app --host 127.0.0.1 --port 8765
 ```
-
-第二个终端执行：
 
 ```bash
 .venv/bin/python -m orchestrator.worker
 ```
 
-### 3. 创建、运行、查看结果
+### 4. 运行第一个 Workflow
 
-1. 打开 [Workflows](http://127.0.0.1:8765/workflows)，点击右上角「创建 Workflow」，填写名称。
-2. 点击「＋ Skill Task」，选择 `kestra-smoke`，Prompt 填「按 Skill 说明读取样例并返回结果」。如果刚安装的 Skill 没出现，刷新页面。
-3. 点击「保存」，回到列表后点击「运行」。系统自动分配工作区并打开执行详情。
-4. 执行成功后，在「产物」中下载 `最终结果.md`。内容应为 `KESTRA_TRAE_SMOKE_OK`。如果执行一直停在「排队中」，先检查第二个终端的 Worker 是否已启动。
+打开 [Workflows](http://127.0.0.1:8765/workflows)，创建 Workflow，添加 Skill Task，选择 kestra-smoke，Prompt 填「按 Skill 说明读取样例并返回结果」。保存后点击运行。成功时最终结果文件正文应为 `KESTRA_TRAE_SMOKE_OK`。
 
-## 在两个任务之间加入人工确认
+## Workflow
 
-将仓库中的 [kestra-approval-smoke](examples/skills/kestra-approval-smoke) 按上述方式安装到用户级目录，新建一个 Workflow，在编辑器中依次添加三个节点：
+Workflow 支持 1–20 个节点，通过依赖关系组织 Task；当前单 Worker 串行调度。
 
-| 节点 | 类型 | 配置 | 前置依赖 |
+| 类型 | 行为 |
+| --- | --- |
+| 单轮执行 | 一个 ACP Session、一次 Prompt；完成后释放下游 |
+| 多轮交互 | 同一 Task Run 和 Session 多轮执行；等待用户期间关闭 Agent、释放 Worker |
+| 人工确认 | 独立 Approval Task，不启动 Agent；确认后继续，退回则重跑相关上游 |
+
+### 节点之间的人工确认
+
+安装 [kestra-approval-smoke](examples/skills/kestra-approval-smoke)，创建三个节点：
+
+| 节点 | 类型 | 配置 | 依赖 |
 | --- | --- | --- | --- |
-| 草案 | Skill Task | 选择 `kestra-approval-smoke`，Prompt 填「生成通知草案」 | 无 |
-| 确认草案 | 人工确认 | 确认消息填「请检查草案中的活动时间和地点」 | 草案 |
-| 最终稿 | Skill Task | 选择 `kestra-approval-smoke`，Prompt 填「根据确认结果输出最终通知」 | 确认草案 |
+| 草案 | Skill Task | 生成通知草案 | 无 |
+| 确认 | 人工确认 | 检查时间及地点 | 草案 |
+| 最终稿 | Skill Task | 根据确认结果输出最终通知 | 确认 |
 
-在 Topology 中核对依赖后保存并运行。草案完成时，执行会进入「等待人工确认」。你可以在详情页查看上游结果，再选择：
+确认意见可留空；退回时填写修改要求。每次尝试的结果及产物可追溯。
 
-- **确认并继续**：意见可留空。最终稿节点会收到草案和确认意见。
-- **退回上游任务修改**：填写具体修改要求，例如「补上活动开始时间」。Worker 会把上一版草案和意见交给上游 Skill 重跑，之后再次等待确认。各次尝试的产物均可追溯。
+### Skill 内部多轮交互
 
-每个 Workflow 支持 1–20 个节点。普通 Skill Task 对应一个 ACP Session 和一次 Prompt，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，可以在 Workflows 列表中编辑已保存的流程，改动适用于之后新建的执行。
+安装 [kestra-interaction-smoke](examples/skills/kestra-interaction-smoke)，创建一个 Skill Task，选择「多轮交互」，输出文件分别填写 draft.md 和 final.md。运行后确认第 1 轮已生成 draft.md 且等待回复，没有 final.md；提交修改或确认意见后原 Task 继续。明确确认后应生成包含 KESTRA_INTERACTION_OK 的 final.md。
+
+多轮模式必须支持 ACP session/load。等待时不保留 Agent 进程，回复后加载原会话；失败不创建替代会话。两类人工确认不等同于工具权限授权。
 
 ## 接入自己的 Skill
 
-Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，同名时使用排在最前的位置：
+用户级 Skill 搜索顺序（同名取首个）：
 
 1. `~/.trae-cn/skills/<name>/SKILL.md`
 2. `~/.trae/skills/<name>/SKILL.md`
 3. `~/.agents/skills/<name>/SKILL.md`
 
-`SKILL.md` 使用 UTF-8。安装目录名以字母或数字开头，可包含字母、数字、点、下划线和连字符，最长 80 个字符。Skill 用到的解释器、命令和依赖需要在 Worker 环境中准备好。
+SKILL.md 使用 UTF-8；目录名以字母或数字开头，允许字母、数字、点、下划线及连字符，最长 80 字符。脚本及依赖由运行环境准备。平台向 Agent 提供明确的 SKILL.md 路径，资源相对该文件解析。
 
-**脚本和资源随 Skill 安装，任务输出写入工作区。** Worker 将选中的 `SKILL.md` 绝对路径放入 ACP Prompt。例如，Skill 的 `scripts/collect.py` 可以按自身位置读取随附样例，再把 `report.csv` 写到当前工作目录。同一次 Execution 的节点、审批恢复和重试都使用这个工作区；再次点击「运行」会创建新的空目录。
+### 业务结果
 
-新建 Execution 同时分配独立的 `scratch/run-*`（位于数据目录下，与工作区分离）。平台在首轮和用户回复后恢复时注入目录约定和环境变量 `KESTRA_WORKSPACE`、`KESTRA_SCRATCH`。Git clone、源码副本和临时下载放在 Scratch，业务文档及声明产物写入 Workspace；不改变工作目录或系统 TEMP/TMP。Scratch 在等待回复、失败及重试期间保留，删除 Execution 时独立清理，失败在下次启动重试。已有执行记录不迁移临时文件或自动分配新 Scratch。ACP 请求执行指定的沙箱权限，不自动扩大 Windows 权限；workspace-write 请求添加 Scratch 可写目录。实际 ACP 参数支持和隔离效果尚需实机验证，失败时不回退到无沙箱模式。
+平台在每轮 Prompt 中统一要求外层 JSON，例如：
 
-| 想得到的结果 | Skill 如何配合 |
-| --- | --- |
-| 自动保存最终文本 | 返回 status=completed 和非空 message（平台提示词统一要求，Skill 无需自行拼装）。Worker 自动归档为 `<任务名> - 输出.md`，整次执行另有 `最终结果.md`。直接下游节点会收到上游文本和归档文件引用。 |
-| 下载 Excel、图片等文件 | 在 Skill Task 的「输出文件」中每行填一个相对路径或文件名模式，如 `*.xlsx`、`reports/*.pdf`。Worker 在任务成功返回正文后归档本任务新增或内容有变化的匹配文件；同一路径匹配多条规则只收集一次。目录名需明确，文件名支持通配符。没有匹配文件时正常继续，单文件上限为 50 MiB。 |
-| 在「流程」中显示 Skill 内部进度 | 使用同一事件工具调用 `step-start`、`step-complete` 或 `step-fail`。普通 Skill 不需要主动上报进度，由平台提示词要求最终结果契约。 |
+```json
+{"status":"completed","message":"实际业务结果"}
+```
 
-归档文件可在「产物」页下载。UTF-8 编码、大小不超过 2 MiB 的 Markdown 和纯文本还可在产物页或待回复面板直接预览。依赖该任务的节点也会收到归档引用。已有 Skill 直接向工作区写文件即可。需要在任务运行中主动登记时，仍可调用平台注入的事件工具 `artifact --path report.csv`。同一次任务尝试中，主动上报和自动收集遇到路径、内容都相同的文件时，共用一个产物。若上报后内容发生变化，最终归档会保留更新后的文件，两份内容均可下载。
+message 是 Skill 所要求的业务正文，保持原格式；不改变交付文件。普通任务允许 completed / failed，多轮另允许 awaiting_input。只有 completed 才视为业务成功；JSON 以外的文字、代码围栏、in_progress 等无效终态均失败。外层封装由平台提示词要求，不需要改写外部 Skill 的业务流程，但若 Skill 明确要求最终响应格式与之冲突，应调整其措辞。
 
-要检验进度上报，安装并运行 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke)，Prompt 填「运行样例脚本」。最终消息应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`，同时在「流程」中应看到 `read`、`validate`、`summarize` 三个子步骤均成功。
+### 工作目录、产物和进度
 
-## 实验功能：Skill 多轮交互
+- Workspace（KESTRA_WORKSPACE）：业务文档和交付文件。输出文件配置使用相对路径，文件名可包含通配符，如 reports/*.pdf；不要求必须匹配文件。
+- Scratch（KESTRA_SCRATCH）：独立临时资源目录，Git clone、源码副本、下载放在这里。等待和重试期间保留，删除 Execution 时清理。
+- 最终 message 自动归档为 Markdown；直接下游收到文本及归档文件引用。新增或变更的匹配文件会被归档，非取消的失败也尽力保留匹配产物；单文件最大 50 MiB，UTF-8 Markdown / 文本预览最大 2 MiB。
+- 平台在 Prompt 中提供可选事件工具前缀；可调用 step-start、step-complete、step-fail、log 和 artifact。子步骤仅用于展示，不参与调度。可用 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke) 验证 read、validate、summarize 三个步骤和 KESTRA_MULTISTAGE_SMOKE_OK: 3 items。
 
-本实验分支在 Skill Task 的「执行模式」中新增「多轮交互（实验）」。普通任务保持单轮执行；所有 ACP Skill Task 都必须返回单个 status/message JSON。普通任务不允许 awaiting_input，只有 completed 才成功。输出文件匹配规则仍为可选归档规则，不代表必需交付物。已有 Workflow 无需修改定义。
+## 配置与运行权限
 
-1. 安装 [kestra-interaction-smoke](examples/skills/kestra-interaction-smoke) 到用户级 Skill 目录。
-2. 创建只包含一个 Skill Task 的 Workflow，选择该 Skill，开启多轮交互，输出文件填入 `draft.md` 和 `final.md`（各占一行）。无需额外 Approval Task。
-3. 运行后应在概览显示第 1 轮 Skill 请求，并可预览含有 `KESTRA_INTERACTION_DRAFT` 的草稿。此时产物中还没有 `final.md`。填写确认或修改意见并提交。若 Skill 再次提问，继续回复。
-4. 确认后，同一个 Task Run 应变为成功。在「产物」页预览或下载 `final.md`，核对正文包含 `KESTRA_INTERACTION_OK`。
+配置文件：[kestra-lite.toml](kestra-lite.toml)。
 
-所有 Skill 最终结果必须是单个合法 JSON 对象，in_progress 不是有效终态；无法确认业务结果则失败，仅 completed 放行下游。
-
-交互限制：ACP initialize 必须声明 loadSession；等待人工时关闭 Agent 并释放 Worker，恢复时启动新进程并加载原 Session，历史重放不作为本轮输出。真实跨进程恢复与权限隔离尚需验证。非 ACP 等待会话不支持恢复，请重新执行。失败保留已归档文件；超时按每轮计算，人工等待不计入执行时间。
-
-## 配置与运行记录
-
-从仓库根目录启动即可使用随附的 [kestra-lite.toml](kestra-lite.toml)。以下设置按需修改。两个目录设置的相对路径均以配置文件所在目录为基准。
-
-| 设置 | 默认值 | 用途 |
+| 配置 | 默认值 | 用途 |
 | --- | --- | --- |
-| `[storage].root` | `.kestra-lite/` | 存放 SQLite 数据库和归档产物。Web 与 Worker 应指向同一个数据目录。 |
-| `[workspace].root` | 数据目录下的 `workspaces/` | 自定义每次执行的工作区根目录。取消配置文件中 `root` 行的注释即可设置，相对路径以配置文件所在目录为基准。 |
-| `[web].base_url` | `http://127.0.0.1:8765` | Worker 为 Agent 生成事件上报地址时使用。调整 Web 启动端口时同步设置。未提供配置文件时默认使用端口 8000。 |
+| storage.root | .kestra-lite/ | 数据库及归档 |
+| workspace.root | 数据目录下 workspaces/ | 独立工作区根目录 |
+| web.base_url | http://127.0.0.1:8765（随附配置） | Agent 事件地址，无配置文件时端口为 8000 |
+| KESTRA_ACP_PERMISSION_MODE（环境变量） | default | Worker 的 ACP 权限模式 |
 
-升级时，如果之前通过环境变量指定了自定义数据目录或 Web 地址，请将原值填到对应的 TOML 配置项，再重启 Web 和 Worker。
+相对目录基于配置文件所在目录；修改端口时同步修改 web.base_url。仅允许 default / auto，read-only 始终使用 default。默认拒绝额外工具授权请求并明确失败；管理员可在 workspace-write 场景显式选择 auto，不支持 bypass_permissions。
 
-在 Workflows 列表点击「删除」并确认后，该 Workflow 会从列表移除，已有执行仍可继续，历史记录和产物仍可查看。
+ACP 启动请求 --sandbox 和（workspace-write 下）--add-dir；目标 TRAE 版本是否支持及是否真正隔离须单独实测。工作目录不是安全边界，不自动降低权限重试。Web 默认仅绑定本机。
 
-在「执行记录」中可以查看状态、取消执行或重试失败任务。任务级重试会复用不受影响的成功结果；整次重试会从头执行。删除已结束的执行会分别清理该次的工作区、临时资源和归档产物。
+Skill Task 可设置 1–86400 秒单轮超时；未设置时 Prompt 无业务超时，但初始化和退出仍有固定保护时限。人工等待不计入执行时间。
 
-**运行权限**：默认 ACP permission-mode=default，额外工具授权请求拒绝并明确报错。经运行环境管理员明确选择，可设置 KESTRA_ACP_PERMISSION_MODE=auto（仅 workspace-write，read-only 仍为 default）；不支持 bypass_permissions。ACP 是否真正执行 --sandbox/--add-dir 必须实测，建议隔离环境试运行。独立 Approval 与 Skill 业务回复不代表工具权限授权。
+执行详情可取消、重试、查看日志及下载产物；Task 重试复用无影响的成功节点，整次重试从头执行。删除 Workflow 不删除历史执行；删除终态 Execution 清理其托管工作区、Scratch 和产物。
 
-调度规则、状态转换、重试和恢复机制见 [设计文档](DESIGN.md)。
+## 故障排查
+
+| 现象 | 检查 |
+| --- | --- |
+| 一直排队 | Worker 是否已启动，数据目录是否一致 |
+| 找不到 Skill | 用户级目录、目录名、运行账号及 SKILL.md |
+| ACP 启动失败 | traecli 是否可用、登录、版本及启动参数；运行 single 探针 |
+| 权限拒绝 | 核查实际沙箱、Workspace / Scratch 可访问性，不放宽隔离来掩盖失败 |
+| 无法恢复 Session | interactive 探针、loadSession 能力及原会话是否存在 |
+| 业务结果非法 | 检查 Agent 日志中的最终结果是否符合 JSON 契约；检查 Skill 是否有冲突输出要求 |
+
+## 设计文档
+
+- [平台架构与 Workflow 调度](DESIGN.md)
+- [ACP Runtime 详细设计及验收](docs/acp-runtime-design.md)
