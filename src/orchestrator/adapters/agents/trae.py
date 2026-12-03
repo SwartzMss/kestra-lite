@@ -35,6 +35,13 @@ class TraeAdapter(AgentAdapter):
         workspace = Path(execution["workspace"]).expanduser().resolve()
         if not workspace.is_dir():
             raise RuntimeError(f"工作目录不存在或不是目录：{workspace}")
+        execution = dict(execution)
+        execution["workspace"] = str(workspace)
+        if execution.get("scratch_path"):
+            scratch = Path(execution["scratch_path"])
+            if (not scratch.is_absolute() or scratch.resolve() != scratch or not scratch.is_dir()
+                    or scratch.is_relative_to(workspace) or workspace.is_relative_to(scratch)):
+                raise RuntimeError(f"临时资源目录不存在或与工作区重叠：{scratch}")
         sandbox_mode = execution.get("sandbox_mode", "read-only")
         if sandbox_mode not in {"read-only", "workspace-write"}:
             raise ValueError("不支持的工作区权限。")
@@ -65,6 +72,8 @@ class TraeAdapter(AgentAdapter):
                 '工作仍在进行时请继续执行；进度说明可写入日志，不能用 in_progress 结束本轮。'
                 '不得自行代替用户确认，不得将等待确认标记为完成。'
             )
+            if expected_session:
+                prompt += self._directory_context(execution)
             prompt += final_instructions
         exec_args = ["exec"]
         if interactive:
@@ -99,7 +108,8 @@ class TraeAdapter(AgentAdapter):
             exec_args = resume_command(mode, session_id)
             on_output(f"[Kestra Lite] 第 {turn} 轮收到进度状态 in_progress，在原会话中续跑一次。")
             prompt = ("平台续跑提示：请接着完成当前 Task 尚未完成的操作。先核对已有产物和已执行的步骤，"
-                      "避免重复写入或重复执行。此消息不代表用户确认。" + final_instructions)
+                      "避免重复写入或重复执行。此消息不代表用户确认。"
+                      + self._directory_context(execution) + final_instructions)
 
     def _run_cli(self, execution, on_output, executable, workspace, sandbox_mode, exec_args,
                  expected_session, prompt, deadline):
@@ -131,6 +141,11 @@ class TraeAdapter(AgentAdapter):
             )
             env["KESTRA_LITE_EVENT_TOKEN"] = execution["event_token"]
             env["KESTRA_LITE_TASK_RUN_ID"] = str(execution["task_run_id"])
+            env["KESTRA_WORKSPACE"] = str(workspace)
+            # Do not inherit a stale Scratch path from the host environment.
+            env.pop("KESTRA_SCRATCH", None)
+            if execution.get("scratch_path"):
+                env["KESTRA_SCRATCH"] = execution["scratch_path"]
 
             output_queue = queue.Queue()
 
@@ -303,6 +318,28 @@ class TraeAdapter(AgentAdapter):
             process.wait()
 
     @staticmethod
+    def _directory_context(execution):
+        workspace = execution.get("workspace")
+        scratch = execution.get("scratch_path")
+        if not workspace:
+            return ""
+        context = (
+            f"\n\n### 平台执行目录约定\nWorkspace（业务输出根目录）：{workspace}\n"
+            "所有声明的输出文件、业务中间文档及交付物必须基于 Workspace 的绝对路径写入。"
+            "即使进入源码目录执行命令，也不得改变输出根目录。Artifact 路径相对于 Workspace。"
+            "归档文件不得修改。环境变量 KESTRA_WORKSPACE 指向该目录。"
+        )
+        if scratch:
+            context += (
+                f"\nScratch（临时资源目录）：{scratch}\n"
+                "Git clone、临时下载、源码副本及非交付工具文件放入 Scratch；不要 clone 到 Workspace。"
+                "环境变量 KESTRA_SCRATCH 指向该目录。多轮交互及任务重试期间保留所需资源，"
+                "不要提前删除或移动 Scratch；最终清理由平台负责。"
+                "若实际沙箱禁止写入 Scratch，请明确报告限制，不得自行放宽权限或将源码 clone 到 Workspace。"
+            )
+        return context
+
+    @staticmethod
     def _build_prompt(execution, helper_command):
         dependency_outputs = execution.get("dependency_outputs", [])
         dependency_sections = []
@@ -337,6 +374,7 @@ class TraeAdapter(AgentAdapter):
 Task：{execution.get('task_name', execution['skill_name'])}
 Skill：{execution['skill_name']}
 {skill_source}
+{TraeAdapter._directory_context(execution)}
 用户任务：
 {execution['prompt']}
 

@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS executions (
     skill_name TEXT NOT NULL,
     agent TEXT NOT NULL,
     workspace TEXT NOT NULL,
+    scratch_path TEXT NOT NULL DEFAULT '',
     sandbox_mode TEXT NOT NULL DEFAULT 'read-only',
     managed_workspace INTEGER NOT NULL DEFAULT 0,
     prompt TEXT NOT NULL,
@@ -74,7 +75,8 @@ CREATE TABLE IF NOT EXISTS task_runs (
 CREATE TABLE IF NOT EXISTS deleted_executions (
     id INTEGER PRIMARY KEY,
     cleanup_pending INTEGER NOT NULL DEFAULT 1,
-    workspace_path TEXT NOT NULL DEFAULT ''
+    workspace_path TEXT NOT NULL DEFAULT '',
+    scratch_path TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS execution_events (
     id INTEGER PRIMARY KEY,
@@ -149,10 +151,10 @@ def initialize():
     _migrate_legacy_executions()
     with connection() as db:
         pending_cleanup = db.execute(
-            "SELECT id, workspace_path FROM deleted_executions WHERE cleanup_pending = 1"
+            "SELECT id, workspace_path, scratch_path FROM deleted_executions WHERE cleanup_pending = 1"
         ).fetchall()
     for row in pending_cleanup:
-        _purge_execution_files(row["id"], row["workspace_path"])
+        _purge_execution_files(row["id"], row["workspace_path"], row["scratch_path"])
 
 
 def _migrate_execution_workspace():
@@ -162,9 +164,13 @@ def _migrate_execution_workspace():
             db.execute("ALTER TABLE executions ADD COLUMN sandbox_mode TEXT NOT NULL DEFAULT 'read-only'")
         if "managed_workspace" not in executions:
             db.execute("ALTER TABLE executions ADD COLUMN managed_workspace INTEGER NOT NULL DEFAULT 0")
+        if "scratch_path" not in executions:
+            db.execute("ALTER TABLE executions ADD COLUMN scratch_path TEXT NOT NULL DEFAULT ''")
         deleted = {row["name"] for row in db.execute("PRAGMA table_info(deleted_executions)")}
         if "workspace_path" not in deleted:
             db.execute("ALTER TABLE deleted_executions ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''")
+        if "scratch_path" not in deleted:
+            db.execute("ALTER TABLE deleted_executions ADD COLUMN scratch_path TEXT NOT NULL DEFAULT ''")
 
 
 def _migrate_task_run_reuse_metadata():
@@ -501,19 +507,19 @@ def update_workflow(workflow_id, name, tasks):
             raise LookupError("Workflow 不存在或已删除。")
 
 
-def _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode="read-only", managed_workspace=False):
+def _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode="read-only", managed_workspace=False, scratch_path=""):
     workflow_id = workflow["id"]
     skill_name = workflow["name"]
     agent = workflow["agent"]
     execution_id = db.execute(
         """INSERT INTO executions
            (id, workflow_id, workflow_name, skill_name, agent, workspace, sandbox_mode,
-            managed_workspace, prompt, event_token_hash)
+            managed_workspace, scratch_path, prompt, event_token_hash)
            VALUES (MAX(
                COALESCE((SELECT MAX(id) FROM executions), 0),
                COALESCE((SELECT MAX(id) FROM deleted_executions), 0)
-           ) + 1, ?, ?, ?, ?, ?, ?, ?, ?, '')""",
-        (workflow_id, workflow["name"], skill_name, agent, workspace, sandbox_mode, managed_workspace, prompt),
+           ) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')""",
+        (workflow_id, workflow["name"], skill_name, agent, workspace, sandbox_mode, managed_workspace, scratch_path, prompt),
     ).lastrowid
     root_id = db.execute(
         """INSERT INTO task_runs
@@ -564,22 +570,53 @@ def delete_workflow(workflow_id):
             raise LookupError("Workflow 不存在或已删除。")
 
 
+def _allocate_scratch(workspace):
+    """Allocate a platform-owned directory separate from the managed output root."""
+    workspace = Path(workspace).resolve(strict=True)
+    root = DATA.resolve() / "scratch"
+    if not workspace.name.startswith("run-") or not workspace.is_dir():
+        raise OSError("Invalid managed workspace")
+    if root.is_symlink() or root.is_relative_to(workspace) or workspace.is_relative_to(root):
+        raise OSError("Scratch and Workspace must be separate directories.")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.resolve(strict=True) != root:
+        raise OSError("Invalid scratch root")
+    scratch = root / workspace.name
+    scratch.mkdir(exist_ok=False)
+    return scratch
+
+
 def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only", managed_workspace=False):
     if sandbox_mode not in SANDBOX_MODES:
         raise ValueError("不支持的工作区权限。")
     if managed_workspace and sandbox_mode != "workspace-write":
         raise ValueError("新建工作区必须使用 workspace-write 模式。")
-    with connection(write=True) as db:
-        workflow = db.execute(
-            "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow' AND deleted_at IS NULL",
-            (workflow_id,),
-        ).fetchone()
-        if workflow is None:
-            raise Conflict("Workflow 不存在。")
-        definition = json.loads(workflow["definition_json"])
-        tasks = validate_workflow_tasks(definition.get("tasks"))
-        prompt = f"执行 Workflow：{workflow['name']}"
-        return _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode, managed_workspace)
+    scratch = None
+    try:
+        with connection(write=True) as db:
+            workflow = db.execute(
+                "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow' AND deleted_at IS NULL",
+                (workflow_id,),
+            ).fetchone()
+            if workflow is None:
+                raise Conflict("Workflow 不存在。")
+            definition = json.loads(workflow["definition_json"])
+            tasks = validate_workflow_tasks(definition.get("tasks"))
+            prompt = f"执行 Workflow：{workflow['name']}"
+            if managed_workspace:
+                scratch = _allocate_scratch(workspace)
+            execution_id = _insert_execution(
+                db, workflow, workspace, prompt, tasks, sandbox_mode, managed_workspace,
+                str(scratch) if scratch is not None else "",
+            )
+        return execution_id
+    except BaseException:
+        if scratch is not None:
+            try:
+                scratch.rmdir()
+            except OSError:
+                logging.getLogger(__name__).warning("Could not roll back scratch allocation.", exc_info=True)
+        raise
 
 
 def claim():
@@ -1859,44 +1896,52 @@ def check_execution_deletable(execution):
 def delete_execution(execution_id):
     with connection(write=True) as db:
         execution = db.execute(
-            "SELECT status, workspace, managed_workspace FROM executions WHERE id = ?", (execution_id,)
+            "SELECT status, workspace, managed_workspace, scratch_path FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
         check_execution_deletable(execution)
         workspace_path = execution["workspace"] if execution["managed_workspace"] else ""
+        scratch_path = execution["scratch_path"]
         db.execute(
-            "INSERT INTO deleted_executions (id, workspace_path) VALUES (?, ?)",
-            (execution_id, workspace_path),
+            "INSERT INTO deleted_executions (id, workspace_path, scratch_path) VALUES (?, ?, ?)",
+            (execution_id, workspace_path, scratch_path),
         )
         db.execute("DELETE FROM artifacts WHERE execution_id = ?", (execution_id,))
         db.execute("DELETE FROM execution_events WHERE execution_id = ?", (execution_id,))
         db.execute("DELETE FROM task_runs WHERE execution_id = ?", (execution_id,))
         db.execute("DELETE FROM executions WHERE id = ?", (execution_id,))
-    _purge_execution_files(execution_id, workspace_path)
+    _purge_execution_files(execution_id, workspace_path, scratch_path)
 
 
-def _purge_execution_files(execution_id, workspace_path=""):
-    try:
-        artifact_dir = DATA / "artifacts" / str(execution_id)
-        _remove_execution_directory(artifact_dir, DATA.resolve() / "artifacts")
-        if workspace_path:
-            workspace = Path(workspace_path)
-            if not workspace.name.startswith("run-"):
-                raise OSError("Unexpected managed workspace name.")
-            # The absolute managed path was allocated by the server at launch.
-            # Its original parent stays valid if the deployment changes roots.
-            if not workspace.is_absolute():
-                raise OSError("Expected absolute managed workspace path.")
-            _remove_execution_directory(workspace, workspace.parent)
-    except (OSError, RuntimeError):
-        logging.getLogger(__name__).warning(
-            "Could not remove files for deleted Execution #%s; will retry at startup.",
-            execution_id, exc_info=True,
-        )
-        return
-    with connection(write=True) as db:
-        db.execute(
-            "UPDATE deleted_executions SET cleanup_pending = 0 WHERE id = ?", (execution_id,)
-        )
+def _purge_execution_files(execution_id, workspace_path="", scratch_path=""):
+    failures = False
+    targets = [("artifacts", DATA.resolve() / "artifacts" / str(execution_id))]
+    if workspace_path:
+        targets.append(("workspace", Path(workspace_path)))
+    if scratch_path:
+        targets.append(("scratch", Path(scratch_path)))
+    for kind, directory in targets:
+        try:
+            if kind == "artifacts":
+                parent = DATA.resolve() / "artifacts"
+            else:
+                if not directory.is_absolute() or not directory.name.startswith("run-"):
+                    raise OSError("Unexpected managed directory path.")
+                if kind == "scratch" and directory.parent.name != "scratch":
+                    raise OSError("Unexpected scratch root.")
+                # Persisted absolute paths remain valid if configuration changes.
+                parent = directory.parent
+            _remove_execution_directory(directory, parent)
+        except (OSError, RuntimeError):
+            failures = True
+            logging.getLogger(__name__).warning(
+                "Could not remove %s for deleted Execution #%s; will retry at startup.",
+                kind, execution_id, exc_info=True,
+            )
+    if not failures:
+        with connection(write=True) as db:
+            db.execute(
+                "UPDATE deleted_executions SET cleanup_pending = 0 WHERE id = ?", (execution_id,)
+            )
 
 
 def _remove_execution_directory(directory, parent):

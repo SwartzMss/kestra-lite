@@ -942,8 +942,9 @@ class WorkbenchStoreTests(unittest.TestCase):
                     output_path.write_text("模块入口是 main。", encoding="utf-8")
                     return process
 
-                with tempfile.TemporaryDirectory() as workspace:
+                with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as scratch:
                     expected_cwd = Path(workspace).resolve()
+                    expected_scratch = Path(scratch).resolve()
                     with (
                         patch("orchestrator.adapters.agents.trae.shutil.which", return_value="/usr/bin/traecli"),
                         patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=fake_popen),
@@ -953,6 +954,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                             "event_token": "event-token",
                             "task_run_id": 9,
                             "workspace": workspace,
+                            "scratch_path": str(expected_scratch),
                             "skill_name": "module-map",
                             "prompt": prompt,
                             "sandbox_mode": requested_mode,
@@ -973,6 +975,11 @@ class WorkbenchStoreTests(unittest.TestCase):
                 self.assertEqual(observed["cwd"], expected_cwd)
                 self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
                 self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
+                self.assertEqual(observed["env"]["KESTRA_WORKSPACE"], str(expected_cwd))
+                self.assertEqual(observed["env"]["KESTRA_SCRATCH"], str(expected_scratch))
+                self.assertIn(str(expected_cwd), process.stdin.content)
+                self.assertIn(str(expected_scratch), process.stdin.content)
+                self.assertIn("不要 clone 到 Workspace", process.stdin.content)
                 self.assertIn("用户任务：\n" + prompt, process.stdin.content)
                 self.assertIn("step-start --id", process.stdin.content)
                 self.assertIn("event_cli.py", process.stdin.content)
@@ -1460,6 +1467,11 @@ class WorkbenchStoreTests(unittest.TestCase):
         new_workspace = Path(execution["workspace"])
         self.assertTrue(new_workspace.parent.samefile(self.data_dir / "workspaces"))
         self.assertEqual(list(new_workspace.iterdir()), [])
+        scratch = Path(execution["scratch_path"])
+        self.assertEqual(scratch.parent, (self.data_dir / "scratch").resolve())
+        self.assertEqual(scratch.name, new_workspace.name)
+        self.assertFalse(scratch.is_relative_to(new_workspace))
+        self.assertEqual(list(scratch.iterdir()), [])
         script = source_skill / "collect.py"
         script.write_text(
             "from pathlib import Path\n"
@@ -1469,6 +1481,8 @@ class WorkbenchStoreTests(unittest.TestCase):
         def run_script(context, record_output):
             installed = Path(context["skill_path"])
             self.assertEqual(Path(context["workspace"]), new_workspace)
+            self.assertEqual(Path(context["scratch_path"]), scratch)
+            (scratch / "source.txt").write_text("temporary", encoding="utf-8")
             if context["skill_name"] == "code-review":
                 self.assertTrue(installed.samefile(source_skill / "SKILL.md"))
                 subprocess.run([sys.executable, str(installed.with_name("collect.py"))],
@@ -1480,9 +1494,53 @@ class WorkbenchStoreTests(unittest.TestCase):
             adapter.return_value.run.side_effect = run_script
             execute(execution)
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertTrue((scratch / "source.txt").is_file())
         store.delete_execution(execution_id)
         self.assertFalse(new_workspace.exists())
+        self.assertFalse(scratch.exists())
         self.assertEqual(source_file.read_text(encoding="utf-8"), "original")
+
+    def test_managed_scratch_cleanup_is_independent_and_retried(self):
+        workflow_id = store.create_workflow("scratch cleanup", [{"id": "run", "skill": "skill-a"}])
+        response = web_module.create_workflow_execution(workflow_id, web_module.CSRF)
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        execution = store.get_execution(execution_id)
+        workspace = Path(execution["workspace"])
+        scratch = Path(execution["scratch_path"])
+        archive = self.data_dir / "artifacts" / str(execution_id)
+        archive.mkdir(parents=True)
+        (scratch / "locked.git").write_text("temporary", encoding="utf-8")
+        store.request_cancel_execution(execution_id)
+        remove = store._remove_execution_directory
+
+        def locked(directory, parent):
+            if directory == scratch:
+                raise PermissionError("simulated Windows lock")
+            return remove(directory, parent)
+
+        with patch.object(store, "_remove_execution_directory", side_effect=locked):
+            store.delete_execution(execution_id)
+        self.assertFalse(workspace.exists())
+        self.assertFalse(archive.exists())
+        self.assertTrue(scratch.exists())
+        with store.connection() as db:
+            row = db.execute("SELECT * FROM deleted_executions WHERE id = ?", (execution_id,)).fetchone()
+            self.assertEqual(row["cleanup_pending"], 1)
+            self.assertEqual(row["scratch_path"], str(scratch))
+        store.initialize()
+        self.assertFalse(scratch.exists())
+        with store.connection() as db:
+            self.assertEqual(db.execute("SELECT cleanup_pending FROM deleted_executions WHERE id = ?", (execution_id,)).fetchone()[0], 0)
+
+    def test_scratch_allocation_rolls_back_on_execution_insert_failure(self):
+        workflow_id = store.create_workflow("scratch rollback", [{"id": "run", "skill": "skill-a"}])
+        workspace = self.data_dir / "workspaces" / "run-rollback"
+        workspace.mkdir(parents=True)
+        with patch.object(store, "_insert_execution", side_effect=RuntimeError("insert failed")):
+            with self.assertRaisesRegex(RuntimeError, "insert failed"):
+                store.create_workflow_execution(workflow_id, str(workspace), sandbox_mode="workspace-write", managed_workspace=True)
+        self.assertFalse((self.data_dir / "scratch" / workspace.name).exists())
+        self.assertTrue(workspace.exists())
 
     def test_running_execution_cancel_waits_for_worker_finalization(self):
         execution, task = self.create_and_claim()

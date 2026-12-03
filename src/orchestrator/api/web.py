@@ -350,6 +350,7 @@ def execution_snapshot(execution_id: int, after: int = 0, view: str = ""):
     snapshot["reporting_incomplete"] = phase_reporting_incomplete(snapshot["execution"], snapshot["task_runs"])
     snapshot["execution"]["status_label"] = STATUS[snapshot["execution"]["status"]]
     snapshot["execution"].pop("workspace", None)
+    snapshot["execution"].pop("scratch_path", None)
     return JSONResponse(snapshot)
 
 
