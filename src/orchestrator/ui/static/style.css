@@ -313,7 +313,7 @@ summary { cursor: pointer; }
 .artifact-row { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; min-width: 0; }
 .artifact-name { min-width: 0; overflow-wrap: anywhere; }
 .artifact-row > small { margin-inline-start: auto; }
-.artifact-actions { display: flex; align-items: center; gap: .7rem; }
+.artifact-actions { display: flex; align-items: center; gap: .7rem; margin-inline-start: auto; }
 .artifact-actions button { min-height: 1.9rem; padding: .15rem .55rem; font-size: .84rem; }
 .artifact-preview { min-width: 0; max-width: 100%; padding: .9rem; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); background: var(--canvas); overflow: auto; }
 .artifact-preview[hidden] { display: none; }

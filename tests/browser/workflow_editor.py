@@ -318,6 +318,9 @@ def run_test():
                     execution = store.claim()
                     assert execution["id"] == run_id
                     task = store.claim_next_task(run_id)
+                    draft = root / "01-collect.md"
+                    draft.write_text("# 收集结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 接口 | 完成 |", encoding="utf-8")
+                    draft_id = store.add_artifact(run_id, task["id"], draft.name, draft, "text/markdown", draft.stat().st_size)
                     store.pause_skill_interaction(run_id, task["id"], "browser-session", "第一轮问题", 1)
                     expect(page.locator("#overview-approval-hint")).to_be_visible()
                     page.locator('a[href="?tab=overview"]').click()
@@ -325,6 +328,20 @@ def run_test():
                     expect(page.get_by_text("第一轮问题", exact=True)).to_be_visible()
                     first_request = page.locator('input[name="request_id"]').input_value()
                     page.get_by_label("回复 Skill").fill("修改草稿")
+                    draft_row = page.locator(f'.pending-artifacts [data-artifact-id="{draft_id}"]').first
+                    preview = draft_row.get_by_role("button", name="预览")
+                    preview.click()
+                    expect(draft_row.get_by_role("heading", name="收集结果")).to_be_visible()
+                    expect(draft_row.locator(".markdown-preview table")).to_be_visible()
+                    expect(draft_row.get_by_role("link", name="下载")).to_be_visible()
+                    with page.expect_response(lambda response: "/snapshot?" in response.url):
+                        pass
+                    expect(draft_row.get_by_role("heading", name="收集结果")).to_be_visible()
+                    expect(page.get_by_label("回复 Skill")).to_have_value("修改草稿")
+                    draft_row.get_by_role("button", name="收起").click()
+                    expect(draft_row.locator(".artifact-preview")).to_be_hidden()
+                    draft_row.get_by_role("button", name="预览").click()
+                    expect(draft_row.get_by_role("heading", name="收集结果")).to_be_visible()
                     page.get_by_role("button", name="提交回复并继续").click()
                     expect(page.locator("#skill-response")).to_have_count(0)
                     resumed = store.claim()

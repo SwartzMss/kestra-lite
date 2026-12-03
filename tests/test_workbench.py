@@ -1711,8 +1711,12 @@ class WorkbenchStoreTests(unittest.TestCase):
             turn_url = f"/executions/{execution_id}/artifacts/{turn_artifact['id']}"
             self.assertNotIn(turn_url, overview)
             self.assertNotIn(turn_copy, overview)
-            self.assertIn("下载 draft.md", overview)
-            self.assertIn("下载 obsolete.md", overview)
+            for name in ("draft.md", "obsolete.md"):
+                artifact = next(a for a in first["artifacts"] if a["name"] == name)
+                artifact_url = f"/executions/{execution_id}/artifacts/{artifact['id']}"
+                self.assertIn(name, overview)
+                self.assertIn(f'href="{artifact_url}"', overview)
+                self.assertIn(f'data-preview-url="/api{artifact_url}/preview"', overview)
             outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
             self.assertIn(turn_copy, outputs)
             self.assertIn(f'href="{turn_url}"', outputs)
@@ -1739,7 +1743,9 @@ class WorkbenchStoreTests(unittest.TestCase):
             second_copy = f"{second['phase_name']} - 第 2 轮.md"
             second_overview = web_module.execution_detail(request, execution_id).body.decode("utf-8")
             self.assertIn("question 2", second_overview)
-            self.assertIn("下载 draft.md", second_overview)
+            revised_draft = next(a for a in second["artifacts"] if a["name"] == "draft.md")
+            self.assertIn("draft.md", second_overview)
+            self.assertIn(f'data-preview-url="/api/executions/{execution_id}/artifacts/{revised_draft["id"]}/preview"', second_overview)
             self.assertNotIn(second_copy, second_overview)
             outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
             self.assertIn(turn_copy, outputs)

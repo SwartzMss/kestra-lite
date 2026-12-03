@@ -16,6 +16,23 @@
 {% endif %}
 {% endblock %}
 {% block content %}
+{% macro artifact_row(artifact, show_metadata=true) %}
+      <li data-artifact-id="{{ artifact.id }}">
+        <div class="artifact-row">
+          <span class="artifact-name">{{ icon('file') }} {{ '最终结果' if artifact.task_type == 'workflow' and artifact.name == 'Final output' else artifact.name }}</span>
+          {% if show_metadata %}<small class="muted">{{ artifact.size }} bytes · 尝试 {{ artifact.attempt or 1 }}</small>{% endif %}
+          <div class="artifact-actions">
+            {% if artifact.preview_kind %}
+            <button type="button" class="secondary artifact-preview-toggle" data-artifact-id="{{ artifact.id }}" data-preview-url="/api/executions/{{ execution.id }}/artifacts/{{ artifact.id }}/preview" aria-expanded="false" aria-controls="artifact-preview-{{ artifact.id }}">预览</button>
+            {% endif %}
+            <a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a>
+          </div>
+        </div>
+        {% if artifact.preview_kind %}
+        <div class="artifact-preview" id="artifact-preview-{{ artifact.id }}" aria-live="polite" hidden></div>
+        {% endif %}
+      </li>
+{% endmacro %}
 <nav class="section-tabs execution-tabs" aria-label="Execution 详情">
   {% for key, label in tabs.items() %}
   <a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}{% if key == 'overview' and tab != 'overview' %} <span id="overview-approval-hint"{% if execution.status != 'awaiting_input' %} hidden{% endif %}><span class="state awaiting_input">待确认</span></span>{% endif %}</a>
@@ -41,7 +58,12 @@
     <pre>{{ pending_input.message }}</pre>
     {# 本轮正文已在上方展示，轮次副本仍保留在产物页。 #}
     {% set turn_copy = pending_input.phase_name ~ " - 第 " ~ pending_input.turn ~ " 轮.md" %}
-    {% for artifact in pending_input.artifacts if artifact.name != turn_copy %}<p><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载 {{ artifact.name }}</a></p>{% endfor %}
+    {% set business_artifacts = pending_input.artifacts | rejectattr('name', 'equalto', turn_copy) | list %}
+    {% if business_artifacts %}
+    <ul class="artifact-list pending-artifacts">
+      {% for artifact in business_artifacts %}{{ artifact_row(artifact_by_id.get(artifact.id, artifact), false) }}{% endfor %}
+    </ul>
+    {% endif %}
     <form id="confirmation-form" action="/executions/{{ execution.id }}/reply" method="post">
       <input type="hidden" name="token" value="{{ csrf }}">
       <input type="hidden" name="gate_task_run_id" value="{{ pending_input.task_run_id }}">
@@ -57,7 +79,11 @@
     <p class="muted">{{ "确认节点" if pending_input.kind == "approval" else "阶段" }}：{{ pending_input.phase_name }}（{{ pending_input.phase_id }}）</p>
     {% if pending_input.kind == "approval" %}
     <details open><summary>上游任务结果</summary><pre>{{ pending_input.output.text }}</pre></details>
-    {% for artifact in pending_input.artifacts %}<p><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载 {{ artifact.name }}</a></p>{% endfor %}
+    {% if pending_input.artifacts %}
+    <ul class="artifact-list pending-artifacts">
+      {% for artifact in pending_input.artifacts %}{{ artifact_row(artifact_by_id.get(artifact.id, artifact), false) }}{% endfor %}
+    </ul>
+    {% endif %}
     {% elif pending_input.output is mapping and pending_input.output.markdown is defined %}
     <details open>
       <summary>阶段正文</summary>
@@ -118,21 +144,7 @@
     <div class="section-heading"><h2 id="artifact-title">产物文件</h2><span class="muted" id="artifact-count">{{ artifacts|length }} 个文件</span></div>
     <ul class="artifact-list" id="artifact-list">
       {% for artifact in artifacts %}
-      <li data-artifact-id="{{ artifact.id }}">
-        <div class="artifact-row">
-          <span class="artifact-name">{{ icon('file') }} {{ '最终结果' if artifact.task_type == 'workflow' and artifact.name == 'Final output' else artifact.name }}</span>
-          <small class="muted">{{ artifact.size }} bytes · 尝试 {{ artifact.attempt or 1 }}</small>
-          <div class="artifact-actions">
-            {% if artifact.preview_kind %}
-            <button type="button" class="secondary artifact-preview-toggle" data-artifact-id="{{ artifact.id }}" data-preview-url="/api/executions/{{ execution.id }}/artifacts/{{ artifact.id }}/preview" aria-expanded="false" aria-controls="artifact-preview-{{ artifact.id }}">预览</button>
-            {% endif %}
-            <a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载</a>
-          </div>
-        </div>
-        {% if artifact.preview_kind %}
-        <div class="artifact-preview" id="artifact-preview-{{ artifact.id }}" aria-live="polite" hidden></div>
-        {% endif %}
-      </li>
+      {{ artifact_row(artifact) }}
       {% else %}<li class="muted" id="no-artifacts">暂无产物。</li>{% endfor %}
     </ul>
   </section>
@@ -289,25 +301,25 @@
     if (!artifacts.length) addText(artifactList, "li", "muted", "暂无产物。");
   }
 
-  artifactList?.addEventListener("click", async event => {
+  root.addEventListener("click", async event => {
     const button = event.target.closest(".artifact-preview-toggle");
     if (!button) return;
     const id = button.dataset.artifactId;
     const state = artifactPreviewCache.get(id) || {open: false, loaded: false, loading: false};
     state.open = !state.open;
     artifactPreviewCache.set(id, state);
-    const item = [...artifactList.children].find(node => node.dataset.artifactId === id);
-    const panel = item?.querySelector(".artifact-preview");
+    const panel = document.getElementById(button.getAttribute("aria-controls"));
     if (!panel) return;
     panel.hidden = !state.open;
     button.textContent = state.open ? "收起" : "预览";
     button.setAttribute("aria-expanded", String(state.open));
     if (!state.open) return;
-    if (state.loaded || state.error) {
+    if (state.loaded) {
       renderArtifactPreview(panel, state);
       return;
     }
     if (state.loading) return;
+    state.error = null;
     state.loading = true;
     renderArtifactPreview(panel, state);
     try {
@@ -323,8 +335,7 @@
     } finally {
       state.loading = false;
       artifactPreviewCache.set(id, state);
-      const currentItem = [...artifactList.children].find(node => node.dataset.artifactId === id);
-      const currentPanel = currentItem?.querySelector(".artifact-preview");
+      const currentPanel = document.getElementById("artifact-preview-" + id);
       if (currentPanel && state.open) renderArtifactPreview(currentPanel, state);
     }
   });

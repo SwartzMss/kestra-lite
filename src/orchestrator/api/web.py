@@ -299,6 +299,7 @@ def execution_detail(
             "events": events,
             "initial_has_more_events": initial_has_more_events,
             "artifacts": artifacts,
+            "artifact_by_id": {artifact["id"]: artifact for artifact in artifacts},
             "pending_input": pending_input,
             "tab": tab,
             "tabs": TABS,
