@@ -26,7 +26,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 ]
 ```
 
-所有执行来自显式 Workflow 定义。确认不依赖 Agent 事件；所有 ACP Skill Task 须正常结束并返回 status=completed 和非空 message 才成功；交互任务另允许 awaiting_input，普通任务不允许。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
+所有执行来自显式 Workflow 定义。确认不依赖 Agent 事件；所有 ACP Skill Task 须正常结束并返回 status=completed 和非空 message 才成功（裸 JSON 或唯一末尾 json 围栏；详细解析边界见 ACP Runtime 设计）；交互任务另允许 awaiting_input，普通任务不允许。上下文传递沿用既有文本输出机制和预算。审批暂不支持多个上游或自定义分支。
 
 ## 核心模型
 
@@ -146,7 +146,7 @@ Worker 重启后独立审批和有效 ACP 会话的人工等待仍保持 awaitin
 - Agent event API 只接受当前运行中的 Execution 的有效 token；进入 cancelling 后立即拒绝新的 Agent event。
 - Agent event 必须关联当前正在运行的 Workflow Task。
 - Artifact 只允许从本次 Execution 的工作目录内登记，拒绝越界路径，单文件限制 50 MiB，并按所属 Task Run / Attempt 展示。
-- ACP Adapter 请求 read-only / workspace-write 沙箱；不自动扩大 Windows 权限，不允许 bypass_permissions。default 下拒绝工具授权；可由管理员显式选择 workspace-write 的 auto 权限模式。实际 ACP 沙箱参数支持和隔离能力待实机验证，不能把 cwd 当作安全边界。工作区及独立 Scratch、归档和用户级 Skill 边界继续沿用现有模型。
+- ACP Adapter 请求 read-only / workspace-write。内部高信任部署的 workspace-write 默认 bypass_permissions，可由 KESTRA_ACP_PERMISSION_MODE 覆盖为 default / auto / bypass_permissions。auto 和 bypass_permissions 仅在当前 Session 的 Prompt 内自动批准允许选项；default 与 read-only 拒绝额外工具授权，read-only 始终请求 default。业务确认不代表工具授权。实际沙箱隔离仍需实机验证，不将 cwd 或请求的模式当作安全边界。
 - 每个 Execution 最多保留最近 10,000 条 Event；详情页按游标分页读取事件。
 - SQLite 保存业务状态和事件；Artifact 文件存放在本地数据目录。
 

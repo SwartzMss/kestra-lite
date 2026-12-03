@@ -1,6 +1,6 @@
 # ACP Runtime 设计
 
-当前实现：ACP-only，TRAE ACP v1，官方 Python SDK 1.1.0。真实 TRAE CLI 的兼容性、权限隔离和跨进程恢复尚需实机验证。
+当前实现：ACP-only，TRAE ACP v1，官方 Python SDK 1.1.0。已有使用者报告真实 TRAE + lp-component-docs 端到端通过，包含收集、人工确认、跨进程恢复、输出及归档；本分支收紧后的实现需复测。Windows 受限 Job Object 环境中的子孙进程清理与实际权限隔离仍未验收。
 
 ## 1. 职责边界
 
@@ -36,7 +36,7 @@ stdout 仅承载协议；stderr 独立收集。不保存 Agent 思考内容。�
 
 ## 4. 业务完成契约
 
-所有 Skill Task 最终返回单个 JSON 对象，只允许 status 和非空 message。平台统一注入外层封装，Skill 要求的原始正文放入 message，不改变交付文件。普通任务仅允许 completed 或 failed；交互任务另允许 awaiting_input。不从自然语言、代码围栏或多个 JSON 中猜测结果。in_progress 不是终态。模型报告 completed 并不证明产物正确；output_files 是可选归档规则；非取消失败时尽力保留匹配文件。
+所有 Skill Task 最终提供唯一一个 JSON 结果对象，只允许 status 和非空 message。平台统一注入外层封装，Skill 要求的原始正文放入 message，不改变交付文件。普通任务仅允许 completed 或 failed；交互任务另允许 awaiting_input。解析器先尝试裸 JSON；否则仅接受回复末尾唯一一个明确标记为 json 的 Markdown 三反引号围栏，起止行独立，支持 LF/CRLF，闭合后只允许空白。前置正文允许摘要与确认卡，但不得出现其他围栏或 JSON 形态的对象（左花括号后为双引号或右花括号视为歧义）。围栏内容必须整体为一个 JSON 对象；拒绝散文中夹杂的裸 JSON、错误语言、多个对象、重复字段及非标准常量。message 内的正文、代码和 JSON 字符串内容不受该前缀规则限制。in_progress 不是终态。模型报告 completed 并不证明产物正确；output_files 是可选归档规则；非取消失败时尽力保留匹配文件。
 
 end_turn 只表示协议轮次结束；业务 completed 才放行下游。其他 stopReason、协议错误和非法结果均不视为成功。取消先 session/cancel，超时清理进程树。
 
@@ -50,17 +50,17 @@ ACP 消息、工具、计划、权限事件规范化后存入 agent.stream；日
 
 initialize/new/load 每次最多 30 秒（受单轮超时约束）；未配置单轮超时时 Prompt 无业务超时。正常关闭 stdin 后等待 Agent 主进程退出（最多 10 秒），再清理进程组或 Job Object 后代；异常退出不视为已可靠保存 Session。取消、超时和协议故障清理进程。
 
-请求 read-only 或 workspace-write；后者可请求添加独立 Scratch 目录。默认 permission-mode=default，拒绝额外工具授权并明确失败；管理员可明确选择 workspace-write 的 auto 模式。read-only 不自动扩大权限，不支持 bypass_permissions。ACP 模式下 --sandbox、--add-dir 的实际支持及隔离效果须实机验证；不以 cwd 作为安全边界，不自动移除权限参数重试。
+请求 read-only 或 workspace-write；后者可请求添加独立 Scratch 目录。内部高信任部署的 workspace-write 默认 permission-mode=bypass_permissions，可通过 KESTRA_ACP_PERMISSION_MODE 覆盖为 default / auto / bypass_permissions。启动命令和客户端使用同一解析出的有效权限模式；read-only 无条件回落到 default。仅 workspace-write 的 auto/bypass_permissions 在已知当前 Session 的 prompt 阶段自动批准，优先 allow_once，次选 allow_always；无允许选项、default、read-only 或非 prompt 阶段均拒绝；跨 Session 授权请求视为协议错误。授权成功/拒绝分别上报 agent.permission.granted/denied；拒绝使任务失败。此模式会降低权限确认要求，allow_always 可能形成持续授权，只用于可信内部隔离环境。ACP 模式下 --sandbox、--add-dir 的实际隔离效果须实机验证；不以 cwd 或权限回落作为安全保证，不自动移除权限参数重试。
 
 ## 7. 验收
 
 - 普通 Skill、独立 Approval、交互 Skill 的收集/确认/修改/写作/输出。
 - 同一 Task 多轮、跨进程 load、历史重放隔离和重复回复防护。
-- 取消、超时、异常退出、权限拒绝、子进程清理、日志压力、非法结果。真实 Trae 的最终消息边界仍需验证：当前以最后一个新工具调用为候选边界，不猜测混合文本中的 JSON。
+- 取消、超时、异常退出、权限拒绝、子进程清理、日志压力、非法结果。真实 Trae 的最终消息边界仍需验证：当前以最后一个新工具调用为候选边界，只按明确的末尾围栏解析，不猜测散文中的裸 JSON。
 - Windows / Linux 实机权限隔离、Skill 加载和文件产物。
 - 真实 TRAE Session 恢复和业务结果稳定性。
 
-模拟 ACP Server 自动化测试不代表真实 TRAE 已通过验收。
+使用者报告执行 #16 在其实际部署中通过，恢复同一 Session 并归档 34.6 KB 设计文档；这是实机报告，不是当前提交的独立验收结果。Windows 受限 Job Object 偶发逃逸仍需独立复测，不能以一次测试通过认定消失。
 
 ## 8. 实机验证
 
@@ -69,7 +69,7 @@ initialize/new/load 每次最多 30 秒（受单轮超时约束）；未配置�
     python scripts/acp_probe.py --mode single
     python scripts/acp_probe.py --mode interactive
 
-探针复用实际启动参数、协议通信、进程管理和业务解析，在临时 Workspace/Scratch 中验证单轮严格 JSON 或多轮跨进程恢复。single 不要求 loadSession；interactive 要求 loadSession。可通过 --sandbox 和 --permission-mode 选择待测模式。真实 Skill、工具执行和沙箱隔离仍须单独验证。
+探针复用实际启动参数、协议通信、进程管理和业务解析，在临时 Workspace/Scratch 中验证单轮严格 JSON 或多轮跨进程恢复。single 不要求 loadSession；interactive 要求 loadSession。可通过 --sandbox 和 --permission-mode 选择待测模式；未指定权限模式时沿用 Worker 的环境变量或默认值。探针是纯文本测试，不验证本机实际 Skill、工具执行和沙箱隔离。
 
 参考：
 - https://docs.trae.cn/cli_command-line-parameters

@@ -8,7 +8,7 @@ Web UI → SQLite / Worker → TRAE ACP → Skill
         状态 / 人工确认 / 产物
 ```
 
-当前自动化测试使用模拟 ACP Agent；真实 TRAE 的启动参数、权限隔离、会话恢复和 Skill 执行仍需实机验证。请先在隔离环境测试。
+已有使用者报告真实 TRAE + lp-component-docs 的收集、人工确认、跨进程 Session 恢复、设计文档生成及归档端到端通过。此结果针对其实机配置；当前分支的收紧实现仍需复测。Windows 受限 Job Object 环境下的进程树清理稳定性、实际沙箱隔离仍未验收。请仅在可信内部隔离环境运行。
 
 ## 快速开始
 
@@ -34,7 +34,7 @@ python3 -m venv .venv
 .venv/bin/python scripts/acp_probe.py --mode interactive
 ```
 
-单轮验证不要求 `loadSession`；多轮验证需要跨进程恢复原 Session。输出 `passed` 表示对应文本测试通过，不代表真实 Skill 或沙箱已验证。如果只使用普通 Skill，可先执行 single 模式。使用多轮交互前须通过 interactive 模式。探针默认请求 workspace-write；可指定 `--sandbox read-only`、`--permission-mode auto` 测试对应配置。
+单轮验证不要求 `loadSession`；多轮验证需要跨进程恢复原 Session。输出 `passed` 仅表示本机对应文本测试通过，不代表本机真实 Skill 或沙箱已验证。如果只使用普通 Skill，可先执行 single 模式。使用多轮交互前须通过 interactive 模式。探针默认请求 workspace-write；权限模式默认取 KESTRA_ACP_PERMISSION_MODE 或 bypass_permissions；可指定 `--sandbox read-only`、`--permission-mode default` 或 `--permission-mode auto` 测试对应配置。
 
 ### 2. 安装示例 Skill
 
@@ -112,7 +112,7 @@ SKILL.md 使用 UTF-8；目录名以字母或数字开头，允许字母、数�
 {"status":"completed","message":"实际业务结果"}
 ```
 
-message 是 Skill 所要求的业务正文，保持原格式；不改变交付文件。普通任务允许 completed / failed，多轮另允许 awaiting_input。只有 completed 才视为业务成功；JSON 以外的文字、代码围栏、in_progress 等无效终态均失败。外层封装由平台提示词要求，不需要改写外部 Skill 的业务流程，但若 Skill 明确要求最终响应格式与之冲突，应调整其措辞。
+message 是 Skill 所要求的业务正文，保持原格式；不改变交付文件。普通任务允许 completed / failed，多轮另允许 awaiting_input。只有 completed 才视为业务成功。结果可以是裸 JSON，也可以在自然语言摘要或确认卡之后，以唯一一个位于回复末尾的 `json` 代码围栏封装（起止行独立，闭合后仅允许空白）。前置正文不得包含其他代码围栏或 JSON 对象；前置 JSON 形态的片段也视为歧义。散文中的裸 JSON、多个结果、非法状态及 in_progress 均失败。平台提示词统一要求外层封装；Skill 仍定义业务正文和交付文件。
 
 ### 工作目录、产物和进度
 
@@ -130,11 +130,11 @@ message 是 Skill 所要求的业务正文，保持原格式；不改变交付�
 | storage.root | .kestra-lite/ | 数据库及归档 |
 | workspace.root | 数据目录下 workspaces/ | 独立工作区根目录 |
 | web.base_url | http://127.0.0.1:8765（随附配置） | Agent 事件地址，无配置文件时端口为 8000 |
-| KESTRA_ACP_PERMISSION_MODE（环境变量） | default | Worker 的 ACP 权限模式 |
+| KESTRA_ACP_PERMISSION_MODE（环境变量） | bypass_permissions | Worker 的 ACP 权限模式（内部高信任部署） |
 
-相对目录基于配置文件所在目录；修改端口时同步修改 web.base_url。仅允许 default / auto，read-only 始终使用 default。默认拒绝额外工具授权请求并明确失败；管理员可在 workspace-write 场景显式选择 auto，不支持 bypass_permissions。
+相对目录基于配置文件所在目录；修改端口时同步修改 web.base_url。允许 default / auto / bypass_permissions。workspace-write 默认 bypass_permissions；auto 和 bypass_permissions 在当前 Prompt 内自动批准同一 Session 的授权请求（优先 allow_once，其次 allow_always）。没有允许选项时拒绝；default 和 read-only 一律拒绝额外授权并明确失败。read-only 的启动权限模式始终为 default，不受环境变量扩大。
 
-ACP 启动请求 --sandbox 和（workspace-write 下）--add-dir；目标 TRAE 版本是否支持及是否真正隔离须单独实测。工作目录不是安全边界，不自动降低权限重试。Web 默认仅绑定本机。
+**高信任模式风险：** bypass_permissions 会减少或绕过 Agent 的权限确认，并允许自动批准工具；allow_always 可能产生持续授权。仅用于可信 Skill、可信输入及隔离运行账号，不用于不可信工作流。可设置 KESTRA_ACP_PERMISSION_MODE=default 关闭客户端自动授权。ACP 启动仍请求 --sandbox 和（workspace-write 下）--add-dir；实际限制范围取决于目标 TRAE 及操作系统，不能把 cwd、read-only 参数或权限模式视为已验证的安全边界。不自动移除沙箱参数重试。Web 默认仅绑定本机。
 
 Skill Task 可设置 1–86400 秒单轮超时；未设置时 Prompt 无业务超时，但初始化和退出仍有固定保护时限。人工等待不计入执行时间。
 
@@ -147,7 +147,7 @@ Skill Task 可设置 1–86400 秒单轮超时；未设置时 Prompt 无业务�
 | 一直排队 | Worker 是否已启动，数据目录是否一致 |
 | 找不到 Skill | 用户级目录、目录名、运行账号及 SKILL.md |
 | ACP 启动失败 | traecli 是否可用、登录、版本及启动参数；运行 single 探针 |
-| 权限拒绝 | 核查实际沙箱、Workspace / Scratch 可访问性，不放宽隔离来掩盖失败 |
+| 权限拒绝 | 核查生效权限模式、授权选项、实际沙箱及 Workspace / Scratch 可访问性；read-only 不自动授权 |
 | 无法恢复 Session | interactive 探针、loadSession 能力及原会话是否存在 |
 | 业务结果非法 | 检查 Agent 日志中的最终结果是否符合 JSON 契约；检查 Skill 是否有冲突输出要求 |
 
