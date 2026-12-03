@@ -398,7 +398,7 @@ def preview_artifact(execution_id: int, artifact_id: int):
     if len(raw) > ARTIFACT_PREVIEW_LIMIT:
         raise HTTPException(413, "文件超过在线预览大小限制，请下载后查看。")
     try:
-        content = raw.decode("utf-8-sig")
+        content = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError as error:
         raise HTTPException(415, "文件不是有效的 UTF-8 文本，无法在线预览。") from error
     rendered = MARKDOWN_RENDERER.render(content) if kind == "markdown" else None
