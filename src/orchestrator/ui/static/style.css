@@ -310,10 +310,11 @@ summary { cursor: pointer; }
 .event-stream { min-height: 10rem; max-height: 38rem; overflow: auto; white-space: pre-wrap; }
 .artifact-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
 .artifact-list li { display: grid; gap: .65rem; min-width: 0; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
-.artifact-row { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; min-width: 0; }
+.artifact-row { display: grid; grid-template-columns: minmax(0, 1fr) 11rem 7rem; align-items: center; gap: .8rem; min-width: 0; }
 .artifact-name { min-width: 0; overflow-wrap: anywhere; }
-.artifact-row > small { margin-inline-start: auto; }
-.artifact-actions { display: flex; align-items: center; gap: .7rem; margin-inline-start: auto; }
+.artifact-row > small { text-align: end; font-variant-numeric: tabular-nums; }
+.artifact-actions { display: flex; align-items: center; justify-content: flex-end; gap: .7rem; }
+.pending-artifacts .artifact-row { grid-template-columns: minmax(0, 1fr) auto; }
 .artifact-actions button { min-height: 1.9rem; padding: .15rem .55rem; font-size: .84rem; }
 .artifact-preview { min-width: 0; max-width: 100%; padding: .9rem; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); background: var(--canvas); overflow: auto; }
 .artifact-preview[hidden] { display: none; }
@@ -340,7 +341,11 @@ summary { cursor: pointer; }
 .state-dot { width: .48rem; height: .48rem; border-radius: 50%; display: inline-block; }
 @media (max-width: 43rem) {
   .section-heading { padding-inline: .75rem; }
-  .artifact-list li small { margin-inline-start: 0; }
+  .artifact-row { grid-template-columns: minmax(0, 1fr) auto; gap: .45rem .8rem; }
+  .artifact-row > .artifact-name { grid-column: 1 / -1; }
+  .artifact-row > small { text-align: start; }
+  .artifact-actions { grid-column: 2; }
+  .pending-artifacts .artifact-row > .artifact-name { grid-column: 1; }
 }
 
 

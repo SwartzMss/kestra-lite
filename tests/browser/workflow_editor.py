@@ -321,8 +321,20 @@ def run_test():
                     draft = root / "01-collect.md"
                     draft.write_text("# 收集结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 接口 | 完成 |", encoding="utf-8")
                     draft_id = store.add_artifact(run_id, task["id"], draft.name, draft, "text/markdown", draft.stat().st_size)
+                    longer = root / "longer-artifact-filename-for-column-alignment.md"
+                    longer.write_text("# Another document", encoding="utf-8")
+                    store.add_artifact(run_id, task["id"], longer.name, longer, "text/markdown", longer.stat().st_size)
                     store.pause_skill_interaction(run_id, task["id"], "browser-session", "第一轮问题", 1)
                     expect(page.locator("#overview-approval-hint")).to_be_visible()
+                    page.locator('a[href="?tab=outputs"]').click()
+                    rows = page.locator("#artifact-list .artifact-row")
+                    expect(rows).to_have_count(2)
+                    for selector in ("small", ".artifact-actions"):
+                        boxes = rows.locator(selector).evaluate_all(
+                            "(nodes) => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.left, r.right]; })"
+                        )
+                        assert abs(boxes[0][0] - boxes[1][0]) < 1, boxes
+                        assert abs(boxes[0][1] - boxes[1][1]) < 1, boxes
                     page.locator('a[href="?tab=overview"]').click()
                     expect(page.get_by_role("heading", name="等待 Skill 回复")).to_be_visible()
                     expect(page.get_by_text("第一轮问题", exact=True)).to_be_visible()
