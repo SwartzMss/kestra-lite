@@ -11,6 +11,7 @@ from pathlib import Path
 from orchestrator.adapters.agents.base import AgentAdapter
 from orchestrator.adapters.agents.prompt import _directory_context, _build_prompt
 from orchestrator.adapters.agents.acp_launch import build_acp_command
+from orchestrator.adapters.agents.acp_events import EventSink
 from orchestrator.adapters.agents.acp_client import run_turn
 from orchestrator.adapters.agents.interaction import SkillTurn, parse_turn, _unique_object, _reject_json_constant
 from orchestrator.config import web_base_url
@@ -70,11 +71,15 @@ class TraeAcpAdapter(AgentAdapter):
         on_output("[Kestra Lite] ACP v1；请求沙箱 " + sandbox
                   + "，权限模式 " + command[command.index("--permission-mode") + 1]
                   + "，拒绝额外工具授权，实际隔离能力需在目标环境验证。")
-        output, session_id = asyncio.run(run_turn(
-            command, workspace=str(workspace), env=env, prompt=prompt,
-            expected_session=expected, interactive=interactive,
-            should_cancel=execution.get("should_cancel") or (lambda: False),
-            timeout_seconds=execution.get("timeout_seconds"), on_output=on_output))
+        with EventSink(on_output) as events:
+            def should_cancel():
+                events.check()
+                return bool(execution.get("should_cancel") and execution["should_cancel"]())
+            output, session_id = asyncio.run(run_turn(
+                command, workspace=str(workspace), env=env, prompt=prompt,
+                expected_session=expected, interactive=interactive,
+                should_cancel=should_cancel,
+                timeout_seconds=execution.get("timeout_seconds"), on_output=events.emit))
         if not interactive:
             return output
         try:

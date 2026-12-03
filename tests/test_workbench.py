@@ -1824,12 +1824,12 @@ class WorkbenchStoreTests(unittest.TestCase):
                 if turn < 3:
                     (self_dir / "draft.md").write_text(f"draft {turn}", encoding="utf-8")
                     (self_dir / "收集 - 第 1 轮.md").write_text("temporary", encoding="utf-8")
-                    return SkillTurn("awaiting_input", f"question {turn}", "session-123")
+                    return SkillTurn("awaiting_input", f"question {turn}", "session-123", protocol="acp")
                 # A revert must use the old archived digest, not simply the highest artifact ID.
                 (self_dir / "draft.md").write_text("draft 1", encoding="utf-8")
                 (self_dir / "收集 - 第 1 轮.md").unlink()
                 (self_dir / "final.md").write_text("final", encoding="utf-8")
-                return SkillTurn("completed", "final result", "session-123")
+                return SkillTurn("completed", "final result", "session-123", protocol="acp")
 
             def assert_scratch(self, execution):
                 assert Path(execution["scratch_path"]) == scratch

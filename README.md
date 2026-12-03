@@ -78,7 +78,7 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 
 **脚本和资源随 Skill 安装，任务输出写入工作区。** Worker 将选中的 `SKILL.md` 绝对路径传给 TRAE CLI。例如，Skill 的 `scripts/collect.py` 可以按自身位置读取随附样例，再把 `report.csv` 写到当前工作目录。同一次 Execution 的节点、审批恢复和重试都使用这个工作区；再次点击「运行」会创建新的空目录。
 
-新建 Execution 同时分配独立的 `scratch/run-*`（位于数据目录下，与工作区分离）。平台在首轮、用户回复后恢复及自动续跑时注入目录约定和环境变量 `KESTRA_WORKSPACE`、`KESTRA_SCRATCH`。Git clone、源码副本和临时下载放在 Scratch，业务文档及声明产物写入 Workspace；不改变工作目录或系统 TEMP/TMP。Scratch 在等待回复、失败及重试期间保留，删除 Execution 时独立清理，失败在下次启动重试。已有执行记录不迁移临时文件或自动分配新 Scratch。Windows 沿用现有 CLI 沙箱策略；Unix 不扩大实际沙箱权限，如果 CLI 无法写入独立 Scratch，需要报告限制，独立目录的实机可写性尚需验证。
+新建 Execution 同时分配独立的 `scratch/run-*`（位于数据目录下，与工作区分离）。平台在首轮、用户回复后恢复及自动续跑时注入目录约定和环境变量 `KESTRA_WORKSPACE`、`KESTRA_SCRATCH`。Git clone、源码副本和临时下载放在 Scratch，业务文档及声明产物写入 Workspace；不改变工作目录或系统 TEMP/TMP。Scratch 在等待回复、失败及重试期间保留，删除 Execution 时独立清理，失败在下次启动重试。已有执行记录不迁移临时文件或自动分配新 Scratch。ACP 请求执行指定的沙箱权限，不自动扩大 Windows 权限；workspace-write 请求添加 Scratch 可写目录。实际 ACP 参数支持和隔离效果尚需实机验证，失败时不回退到无沙箱模式。
 
 | 想得到的结果 | Skill 如何配合 |
 | --- | --- |
@@ -99,9 +99,9 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 3. 运行后应在概览显示第 1 轮 Skill 请求，并可预览含有 `KESTRA_INTERACTION_DRAFT` 的草稿。此时产物中还没有 `final.md`。填写确认或修改意见并提交。若 Skill 再次提问，继续回复。
 4. 确认后，同一个 Task Run 应变为成功。在「产物」页预览或下载 `final.md`，核对正文包含 `KESTRA_INTERACTION_OK`。
 
-若交互 Skill 在最终回复中返回进度状态 `in_progress`，Worker 会在原会话和工作区自动续跑一次，沿用本轮剩余超时预算。这次调用会消耗额外的 CLI 用量。续跑后仍返回该状态则任务失败。只有 `completed` 会放行下游。
+交互 Skill 最终结果必须是单个合法 JSON 对象，in_progress 不再自动续跑；无法确认业务结果则失败，仅 completed 放行下游。
 
-实验限制：TRAE CLI 官方文档明确支持 `exec --output-schema`，但未保证非交互式会话恢复语法。Adapter 在第一轮及每次恢复前读取本机帮助，探测 `exec resume`、`exec --resume`、全局 `--resume ... exec` 参数位置，仅通过帮助解析的候选才进入执行。帮助解析不是实际恢复验证，不自动开启新会话。JSONL Session ID 目前只识别 `thread.started/thread_id` 与 `session.started/session_id` 两种候选格式，实际 CLI 输出及恢复命令尚需验证。若恢复不受支持或 Session ID 缺失/不一致，Task 会明确失败；日志和已归档文件仍可查阅。等待状态可跨 Worker 重启，恢复运行中途异常退出仍按现有失败重试机制处理。超时按每轮 Skill 交互计算。时间线区分总跨度（含等待）与已结束轮次执行时间。失败时尽力保留本轮已生成的声明产物；历史版本保留在产物页，传给下游的仅为当前工作区仍存在且匹配归档摘要的文件及最终正文。
+实验限制：ACP initialize 必须声明 loadSession；等待人工时关闭 Agent 并释放 Worker，恢复时启动新进程并加载原 Session，历史重放不作为本轮输出。真实跨进程恢复与权限隔离尚需验证。旧 Exec 等待会话不可自动迁移。失败保留已归档文件；超时按每轮计算，人工等待不计入执行时间。
 
 ## 配置与运行记录
 
@@ -119,6 +119,6 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 
 在「执行记录」中可以查看状态、取消执行或重试失败任务。任务级重试会复用不受影响的成功结果；整次重试会从头执行。删除已结束的执行会分别清理该次的工作区、临时资源和归档产物。
 
-**运行权限**：Windows 上 TRAE CLI 使用 `danger-full-access`，可访问运行账号有权限读写的其他文件，请使用可信 Skill。Linux / macOS 上新执行请求 `workspace-write`。各平台的 CLI 审批策略均为 `never`。多轮 Skill 提问时，在概览页填写回复以继续当前 Task；独立 Approval 节点提供确认和退回上游修改两个操作。
+**运行权限**：默认 ACP permission-mode=default，额外工具授权请求拒绝并明确报错。经运行环境管理员明确选择，可设置 KESTRA_ACP_PERMISSION_MODE=auto（仅 workspace-write，read-only 仍为 default）；不支持 bypass_permissions。ACP 是否真正执行 --sandbox/--add-dir 必须实测，建议隔离环境试运行。独立 Approval 与 Skill 业务回复不代表工具权限授权。
 
 调度规则、状态转换、重试和恢复机制见 [设计文档](DESIGN.md)。

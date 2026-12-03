@@ -194,3 +194,19 @@ class AcpLaunchTests(unittest.TestCase):
         self.assertIn("default", readonly)
         with self.assertRaises(ValueError):
             build_acp_command("traecli", "workspace-write", permission_mode="bypass_permissions")
+
+
+class AcpEventSinkTests(unittest.TestCase):
+    def test_flush_order_and_failure(self):
+        from orchestrator.adapters.agents.acp_events import EventSink
+        lines = []
+        with EventSink(lines.append) as sink:
+            sink.emit("one")
+            sink.emit("two")
+        self.assertEqual(lines, ["one", "two"])
+
+        def broken(line):
+            raise ValueError("database failure")
+        with self.assertRaisesRegex(RuntimeError, "event persistence failed"):
+            with EventSink(broken) as sink:
+                sink.emit("event")

@@ -1215,12 +1215,26 @@ def record_agent_event(execution_id, event):
 
 
 def append_output(execution_id, task_run_id, line):
-    line = line[:20000]
+    # Keep a structured ACP event valid even when it exceeds the log budget.
+    if len(line) > 20000:
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and str(payload.get("type", "")).startswith("agent."):
+            line = json.dumps({"type": payload["type"], "truncated": True,
+                               "text": line[:4000]}, ensure_ascii=False)
+        else:
+            line = line[:20000]
     with connection(write=True) as db:
         execution = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
         if execution is None or execution["status"] != "running":
+            return False
+        task = db.execute("SELECT status FROM task_runs WHERE id = ? AND execution_id = ?",
+                          (task_run_id, execution_id)).fetchone()
+        if not task or task["status"] != "running":
             return False
         _event(db, execution_id, "agent.stream", {"line": line}, task_run_id)
         return True
@@ -1561,9 +1575,21 @@ def recover_worker():
                                    WHERE p.execution_id = ? AND p.task_type = 'skill_phase'
                                    AND root.status IN ('queued', 'waiting') LIMIT 1""",
                                 (execution["id"],)).fetchone()
-            if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") not in {"approval", "skill_interaction"})) or legacy:
-                error = "旧版 Skill 阶段执行已停止；请创建独立 Task Workflow 后重新执行。"
-                db.execute("""UPDATE task_runs SET status = CASE WHEN status IN ('running', 'waiting') OR task_type = 'workflow'
+            old_session_task = None
+            for task in db.execute("""SELECT id, output_json FROM task_runs
+                    WHERE execution_id = ? AND task_type = 'workflow_task'
+                    AND status IN ('queued', 'waiting')""", (execution["id"],)):
+                try:
+                    state = json.loads(task["output_json"] or "{}").get("interaction", {})
+                except (ValueError, AttributeError):
+                    continue
+                if state.get("session_id") and state.get("protocol") != "acp":
+                    old_session_task = task["id"]
+                    break
+            if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") not in {"approval", "skill_interaction"})) or legacy or old_session_task is not None:
+                error = ("旧 CLI 会话无法安全迁移至 ACP；请重试该 Task。" if old_session_task is not None
+                         else "旧版 Skill 阶段执行已停止；请创建独立 Task Workflow 后重新执行。")
+                db.execute("""UPDATE task_runs SET status = CASE WHEN status IN ('running', 'waiting') OR task_type = 'workflow' OR id = ?
                            THEN 'failed' ELSE 'cancelled' END, error = ?,
                            ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
                            WHERE execution_id = ? AND status IN ('queued', 'blocked', 'running', 'waiting')""",

@@ -22,6 +22,23 @@ function createStageLogs(container) {
     return groups.get(key);
   }
 
+  function formatAgentLine(line) {
+    try {
+      const p = JSON.parse(line);
+      if (p.truncated) return `[${p.type}] ${p.text || ""}（日志截断）`;
+      switch (p.type) {
+        case "agent.message.delta": return p.text || "";
+        case "agent.log": return p.text || "";
+        case "agent.tool.started":
+        case "agent.tool.updated": return `[工具] ${p.title || p.tool_call_id || ""} ${p.status || ""}`;
+        case "agent.plan.updated": return "[计划] " + (p.entries || []).map(e => `${e.content} (${e.status})`).join("\n");
+        case "agent.permission.denied": return "[权限] 已拒绝额外工具授权";
+        case "agent.turn.completed": return `[轮次结束] ${p.stop_reason}`;
+        default: return line;
+      }
+    } catch (_) { return line; }
+  }
+
   let ungroupedLog;
   function update(runs, events) {
     const phases = runs.filter(run => run.task_type === "skill_phase");
@@ -43,7 +60,7 @@ function createStageLogs(container) {
         const candidates = active.get(owner);
         if (candidates?.size === 1) phase = byId.get([...candidates][0]);
       }
-      const line = type === "agent.stream" ? p.line : "[" + type + "] " + JSON.stringify(p);
+      const line = type === "agent.stream" ? formatAgentLine(p.line) : "[" + type + "] " + JSON.stringify(p);
       if (type.startsWith("task.") && type !== "task.started") active.delete(owner);
       if (!phase) {
         let task = runsById.get(owner);

@@ -6,13 +6,17 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 
 核心职责是定义可复用 Workflow、创建 Execution、依据依赖关系调度 Task、管理执行状态，并将 Task Runs、Events 和 Artifacts 呈现在 Web 工作台。
 
+## ACP Runtime
+
+所有 Skill Task 默认通过 TRAE ACP v1 运行；详细协议和验收要求见 [ACP 改造设计](docs/acp-runtime-design.md)。
+
 ## 实验：Skill 内部多轮交互
 
-选填 `interactive: true` 的 Skill Task 可执行多轮 CLI 调用，默认仍为单轮。Agent 每轮输出结构化 status/message；只有 completed 才释放下游，awaiting_input 归档本轮正文和匹配文件后持久化会话 ID、轮次及随机请求标识，根 Task 和当前 Skill Task 进入 waiting，Execution 进入 awaiting_input，释放 Worker。回复只将原 Task 和根节点重新排队，续用同一个 Task Run、Attempt、工作区和 CLI 会话 ID；每轮请求标识防止旧表单重复提交。会话恢复能力以本机 CLI 为准，不支持则失败，不回退到新会话。该模式与独立 Approval Task 并存；独立审批仍位于两个 Task 之间。
+选填 `interactive: true` 的 Skill Task 可执行多轮 ACP Prompt，默认仍为单轮。Agent 每轮输出结构化 status/message；只有 completed 才释放下游，awaiting_input 归档本轮正文和匹配文件后持久化会话 ID、轮次及随机请求标识，根 Task 和当前 Skill Task 进入 waiting，Execution 进入 awaiting_input，释放 Worker。回复只将原 Task 和根节点重新排队，续用同一个 Task Run、Attempt、工作区和 ACP 会话 ID；每轮请求标识防止旧表单重复提交。会话恢复能力以本机 CLI 为准，不支持则失败，不回退到新会话。该模式与独立 Approval Task 并存；独立审批仍位于两个 Task 之间。
 
 ## 独立 Task 模型
 
-未启用 interactive 的 `type: skill`（默认）Task 是一次独立 CLI 调用，不解析 SKILL.md 的阶段用于调度，不要求 Agent 上报 phase 事件，不强制 Markdown 产物。Skill 保持自身的业务职责。独立 `type: approval` Task 不启动 Agent；当前必须直接依赖一个 skill Task。上游成功后由 Worker 事务性地进入 awaiting_input；通过后将上游结果和意见作为该节点输出传递给下游。退回创建新的 Workflow Attempt，重跑上游及受影响的下游节点、保留历史产物并复用其他已成功任务。
+未启用 interactive 的 `type: skill`（默认）Task 是一次独立 ACP 会话，不解析 SKILL.md 的阶段用于调度，不要求 Agent 上报 phase 事件，不强制 Markdown 产物。Skill 保持自身的业务职责。独立 `type: approval` Task 不启动 Agent；当前必须直接依赖一个 skill Task。上游成功后由 Worker 事务性地进入 awaiting_input；通过后将上游结果和意见作为该节点输出传递给下游。退回创建新的 Workflow Attempt，重跑上游及受影响的下游节点、保留历史产物并复用其他已成功任务。
 
 ```json
 [
@@ -66,7 +70,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 
 ~~~text
 Web UI -> SQLite -> Worker
-                     ├─ skill: TRAE CLI -> 输出 / 日志 / 可选子步骤
+                     ├─ skill: TRAE ACP -> 输出 / 日志 / 可选子步骤
                      └─ approval: 持久化等待确认 -> approve / revise
                          ↓
                      调度下游 Task
@@ -111,7 +115,7 @@ Workflow Task 是引擎控制的调度单元；Agent 子步骤是可选展示记
 
 每次 Agent 调用都会获得当前 Task Run ID。事件 API 校验 Execution token 和 Task Run 归属 / 运行状态，避免一个 Task 的事件被错误挂到其他 Task。
 
-TRAE CLI 的 --json 输出按原始行保存为 Agent stream，多轮 Skill 从 `thread.started/thread_id` 或 `session.started/session_id` 读取会话标识，恢复时校验与前一轮一致。进度上报协议是平台自己的稳定契约。
+ACP 通知映射为 agent.stream，日志前端识别消息、工具、计划及权限事件。Session ID 由 session/new 获取，session/load 历史重放不计入新轮次输出。业务阶段仍通过平台事件 helper 上报。
 
 Worker 将解析到的绝对 Skill 路径传给 Agent；不解析内部阶段，不强制上报，不限制产物为 Markdown。
 
@@ -121,11 +125,11 @@ Execution 状态：queued、running、awaiting_input、cancelling、succeeded、
 
 Task Run 状态：queued、blocked、running、waiting、succeeded、failed、cancelled；历史阶段记录仍可展示。
 
-取消规则：排队中或等待人工确认的 Execution 可直接进入 cancelled；运行中的 Execution 先进入 cancelling，Worker 检测到请求后终止当前 TRAE CLI 进程树，再将当前 Task、未执行 Task 和 Workflow 根 Task Run 标记为 cancelled。取消请求会立即使 Agent event token 失效。Worker 收到 SIGTERM 时会先执行 Adapter 清理；Worker 在异常退出后重启时，会将遗留的 cancelling Execution 收敛为 cancelled。
+取消规则：排队中或等待人工确认的 Execution 可直接进入 cancelled；运行中的 Execution 先进入 cancelling，Worker 检测到请求后优先 session/cancel，再终止 ACP 进程树，再将当前 Task、未执行 Task 和 Workflow 根 Task Run 标记为 cancelled。取消请求会立即使 Agent event token 失效。Worker 收到 SIGTERM 时会先执行 Adapter 清理；Worker 在异常退出后重启时，会将遗留的 cancelling Execution 收敛为 cancelled。
 
 人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。确认请求必须绑定具体审批 Task Run ID；旧页面提交被拒绝。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
 
-超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。交互模式下，字段完整且最终状态为 `in_progress` 时，在已验证的同一 CLI 会话续跑一次；这两次调用共享本轮超时预算。再次返回进度状态即失败。其他无效输出沿用失败处理。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
+超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。交互模式要求明确业务结果；in_progress 和其他无效输出失败，不自动续跑。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
 
 重试支持两种粒度：
 
@@ -142,7 +146,7 @@ Worker 重启后独立审批仍保持 awaiting_input；异常退出留下的 run
 - Agent event API 只接受当前运行中的 Execution 的有效 token；进入 cancelling 后立即拒绝新的 Agent event。
 - Agent event 必须关联当前正在运行的 Workflow Task。
 - Artifact 只允许从本次 Execution 的工作目录内登记，拒绝越界路径，单文件限制 50 MiB，并按所属 Task Run / Attempt 展示。
-- TRAE CLI Adapter 始终显式传入 `--ask-for-approval never`。非 Windows 平台保留执行指定的 `read-only` / `workspace-write` 沙箱模式；Windows 在 Adapter 层统一覆盖为 `danger-full-access`，不修改持久化的执行定义或用户 CLI 配置。每次创建 Execution 时，Web 在配置的工作区根目录下创建唯一空目录，提交失败会清理。所有 Task 和重试沿用该目录。Web 与 Worker 使用同一运行账号，仅解析用户级 Skill，安装目录中的脚本和资源通过绝对路径读取。Windows 的新建工作区仅提供目录组织上的隔离，不是安全边界，Agent 可访问 Worker 用户权限范围内的其他文件。Worker 可独立保存最终文本产物。
+- ACP Adapter 请求 read-only / workspace-write 沙箱；不自动扩大 Windows 权限，不允许 bypass_permissions。default 下拒绝工具授权；可由管理员显式选择 workspace-write 的 auto 权限模式。实际 ACP 沙箱参数支持和隔离能力待实机验证，不能把 cwd 当作安全边界。工作区及独立 Scratch、归档和用户级 Skill 边界继续沿用现有模型。
 - 每个 Execution 最多保留最近 10,000 条 Event；详情页按游标分页读取事件。
 - SQLite 保存业务状态和事件；Artifact 文件存放在本地数据目录。
 
