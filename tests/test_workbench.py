@@ -1542,7 +1542,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                 execute(store.claim())
         execution = store.get_execution(execution_id)
         self.assertEqual(execution["status"], "failed")
-        self.assertIn("unclosed JSON", execution["error"])
+        self.assertIn("Expected one JSON result object", execution["error"])
         collect, downstream = [row for row in store.get_task_runs(execution_id) if row["task_type"] == "workflow_task"]
         self.assertEqual(json.loads(collect["output_json"])["interaction"]["active_seconds"], 5)
         self.assertIsNone(downstream["started_at"])
