@@ -95,7 +95,9 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 3. 运行后应在概览显示第 1 轮 Skill 请求，并可预览含有 `KESTRA_INTERACTION_DRAFT` 的草稿。此时产物中还没有 `final.md`。填写确认或修改意见并提交。若 Skill 再次提问，继续回复。
 4. 确认后，同一个 Task Run 应变为成功。在「产物」页预览或下载 `final.md`，核对正文包含 `KESTRA_INTERACTION_OK`。
 
-实验限制：TRAE CLI 官方文档明确支持 `exec --output-schema`，但未保证非交互式会话恢复语法。Adapter 在第一轮及每次恢复前读取本机帮助，探测 `exec resume`、`exec --resume`、全局 `--resume ... exec` 参数位置，仅通过帮助解析的候选才进入执行。帮助解析不是实际恢复验证，不自动开启新会话。JSONL Session ID 目前只识别 `thread.started/thread_id` 与 `session.started/session_id` 两种候选格式，实际 CLI 输出及恢复命令尚需验证。若恢复不受支持或 Session ID 缺失/不一致，Task 会明确失败；日志和已归档文件仍可查阅。等待状态可跨 Worker 重启，恢复运行中途异常退出仍按现有失败重试机制处理。超时按单轮 CLI 调用计算。时间线区分总跨度（含等待）与已结束轮次执行时间。失败时尽力保留本轮已生成的声明产物；历史版本保留在产物页，传给下游的仅为当前工作区仍存在且匹配归档摘要的文件及最终正文。
+若交互 Skill 在最终回复中返回进度状态 `in_progress`，Worker 会在原会话和工作区自动续跑一次，沿用本轮剩余超时预算。这次调用会消耗额外的 CLI 用量。续跑后仍返回该状态则任务失败。只有 `completed` 会放行下游。
+
+实验限制：TRAE CLI 官方文档明确支持 `exec --output-schema`，但未保证非交互式会话恢复语法。Adapter 在第一轮及每次恢复前读取本机帮助，探测 `exec resume`、`exec --resume`、全局 `--resume ... exec` 参数位置，仅通过帮助解析的候选才进入执行。帮助解析不是实际恢复验证，不自动开启新会话。JSONL Session ID 目前只识别 `thread.started/thread_id` 与 `session.started/session_id` 两种候选格式，实际 CLI 输出及恢复命令尚需验证。若恢复不受支持或 Session ID 缺失/不一致，Task 会明确失败；日志和已归档文件仍可查阅。等待状态可跨 Worker 重启，恢复运行中途异常退出仍按现有失败重试机制处理。超时按每轮 Skill 交互计算。时间线区分总跨度（含等待）与已结束轮次执行时间。失败时尽力保留本轮已生成的声明产物；历史版本保留在产物页，传给下游的仅为当前工作区仍存在且匹配归档摘要的文件及最终正文。
 
 ## 配置与运行记录
 

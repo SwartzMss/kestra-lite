@@ -153,13 +153,20 @@ def _extract_json(raw):
     return candidates[0]
 
 
+class ProgressOnlyTurn(RuntimeError):
+    """A progress message was returned in place of the final Skill result."""
+
+
 def parse_turn(raw, session_id):
     value = _extract_json(raw)
     if (not isinstance(value, dict) or set(value) != {"status", "message"}
             or not isinstance(value["status"], str)
-            or value["status"] not in {"completed", "awaiting_input", "failed"}
             or not isinstance(value["message"], str) or not value["message"].strip()):
         raise RuntimeError("Invalid structured Skill output.")
+    if value["status"] == "in_progress":
+        raise ProgressOnlyTurn('最终回复包含进度状态 "in_progress"。')
+    if value["status"] not in TURN_SCHEMA["properties"]["status"]["enum"]:
+        raise RuntimeError(f"Skill 最终回复包含未知状态 {value['status'][:100]!r}。")
     if value["status"] == "failed":
         raise RuntimeError("Skill reported failure: " + value["message"][:4000])
     return SkillTurn(value["status"], value["message"], session_id)

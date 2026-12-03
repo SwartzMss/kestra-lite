@@ -125,7 +125,7 @@ Task Run 状态：queued、blocked、running、waiting、succeeded、failed、ca
 
 人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。确认请求必须绑定具体审批 Task Run ID；旧页面提交被拒绝。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
 
-超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。超时按单轮 CLI 运行计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
+超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。交互模式下，字段完整且最终状态为 `in_progress` 时，在已验证的同一 CLI 会话续跑一次；这两次调用共享本轮超时预算。再次返回进度状态即失败。其他无效输出沿用失败处理。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
 
 重试支持两种粒度：
 

@@ -142,11 +142,12 @@ class InteractionTests(unittest.TestCase):
                 return 0
 
         calls = []
+        statuses = iter(["awaiting_input", "in_progress", "completed", "in_progress", "in_progress"])
         def popen(command, **kwargs):
             schema = json.loads(Path(command[command.index("--output-schema") + 1]).read_text(encoding="utf-8"))
             self.assertIn("awaiting_input", schema["properties"]["status"]["enum"])
             resumed = "--resume=session-1" in command
-            output = {"status": "completed" if resumed else "awaiting_input",
+            output = {"status": next(statuses),
                       "message": "done" if resumed else "question"}
             Path(command[command.index("--output-last-message") + 1]).write_text(json.dumps(output), encoding="utf-8")
             process = Process()
@@ -167,8 +168,33 @@ class InteractionTests(unittest.TestCase):
             self.assertIn("不要输出 JSON 之外的文字", calls[0][1].stdin.sent)
             self.assertIn("不要使用 Markdown 代码围栏", calls[0][1].stdin.sent)
             execution["interaction"] = {"session_id": first.session_id, "turn": 1, "reply": "yes"}
-            second = TraeAdapter().run(execution, lambda line: None)
+            logs = []
+            second = TraeAdapter().run(execution, logs.append)
+            self.assertTrue(any("在原会话中续跑一次" in line for line in logs))
+            self.assertIn("--resume=session-1", calls[2][0])
+            self.assertIn("平台续跑提示", calls[2][1].stdin.sent)
+            self.assertNotIn("真实回复", calls[2][1].stdin.sent)
+            with self.assertRaisesRegex(RuntimeError, "第 2 轮续跑后仍返回 in_progress"):
+                TraeAdapter().run(execution, logs.append)
+            self.assertEqual(len(calls), 5)
         self.assertEqual(second, SkillTurn("completed", "done", "session-1"))
         self.assertNotIn("--resume=session-1", calls[0][0])
         self.assertIn("--resume=session-1", calls[1][0])
         self.assertIn("yes", calls[1][1].stdin.sent)
+
+    def test_progress_continuation_respects_timeout_and_cancel(self):
+        from orchestrator.adapters.agents.base import AgentExecutionCancelled
+
+        progress = ('{"status":"in_progress","message":"working"}', "session-1")
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"
+        ), patch.object(TraeAdapter, "_preflight", return_value="exec-option"):
+            for cancelled, error in [(True, AgentExecutionCancelled), (False, TimeoutError)]:
+                with self.subTest(cancelled=cancelled), patch.object(
+                    TraeAdapter, "_run_cli", return_value=progress
+                ) as invoke, patch("orchestrator.adapters.agents.trae.time.monotonic", side_effect=[10, 15]):
+                    execution = {"workspace": workspace, "skill_name": "test", "prompt": "work",
+                                 "interactive": True, "timeout_seconds": 5, "should_cancel": lambda: cancelled}
+                    with self.assertRaises(error):
+                        TraeAdapter().run(execution, lambda line: None)
+                    invoke.assert_called_once()

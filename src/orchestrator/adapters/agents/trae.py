@@ -17,7 +17,7 @@ from orchestrator.adapters.agents.base import (
 )
 from orchestrator.config import web_base_url
 from orchestrator.adapters.agents.interaction import (
-    TURN_SCHEMA, parse_turn, session_from_event, resume_candidates, resume_command, has_exec_schema,
+    TURN_SCHEMA, ProgressOnlyTurn, parse_turn, session_from_event, resume_candidates, resume_command, has_exec_schema,
 )
 
 
@@ -51,26 +51,60 @@ class TraeAdapter(AgentAdapter):
         interactive = execution.get("interactive", False)
         state = execution.get("interaction", {}) if interactive else {}
         expected_session = state.get("session_id")
-        session_id = None
         prompt = self._build_prompt(execution, helper_command)
         if interactive:
             if expected_session:
                 prompt = "用户对上一轮请求的真实回复：\n" + state["reply"] + "\n请在原会话中按 Skill 说明继续，仅完成当前 Task。"
-            prompt += (
+            final_instructions = (
                 '\n\n本轮最终回复必须且只能是一个 JSON 对象，格式为 '
                 '{"status":"awaiting_input","message":"用户可读正文"}。'
                 'status 必须且只能从 awaiting_input、completed、failed 中选择一个；'
                 'message 必须是非空字符串。不要输出 JSON 之外的文字，不要使用 Markdown 代码围栏，'
                 '不要先写摘要再给 JSON；整个最终消息必须能被 json.loads 直接解析。'
                 '需要用户回复时使用 awaiting_input，当前 Task 真正完成时使用 completed，执行失败时使用 failed。'
+                '工作仍在进行时请继续执行；进度说明可写入日志，不能用 in_progress 结束本轮。'
                 '不得自行代替用户确认，不得将等待确认标记为完成。'
             )
+            prompt += final_instructions
         exec_args = ["exec"]
         if interactive:
             mode = self._preflight(executable, on_output)
             if expected_session:
                 exec_args = resume_command(mode, expected_session)
 
+        timeout = execution.get("timeout_seconds")
+        deadline = time.monotonic() + timeout if timeout else None
+        turn = state.get("turn", 0) + 1
+        for attempt in range(2):
+            output, session_id = self._run_cli(execution, on_output, executable, workspace, sandbox_mode,
+                                               exec_args, expected_session, prompt, deadline)
+            if not interactive:
+                return output
+            try:
+                if not session_id:
+                    raise RuntimeError("TRAE CLI JSONL 缺少可识别的 Session ID；请检查 thread.started/session.started 事件。")
+                return parse_turn(output, session_id)
+            except ProgressOnlyTurn as error:
+                on_output(f"[Kestra Lite] 第 {turn} 轮最终回复：" + output[:12000])
+                if attempt:
+                    raise RuntimeError(f'第 {turn} 轮续跑后仍返回 in_progress，已停止任务。') from error
+            except (ValueError, RuntimeError):
+                on_output("[Kestra Lite] 未能解析交互结果，原始最终消息：" + output[:12000])
+                raise
+            if execution.get("should_cancel") and execution["should_cancel"]():
+                raise AgentExecutionCancelled("Execution cancelled by user.")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"Task 超时：运行时间超过 {timeout} 秒。")
+            expected_session = session_id
+            exec_args = resume_command(mode, session_id)
+            on_output(f"[Kestra Lite] 第 {turn} 轮收到进度状态 in_progress，在原会话中续跑一次。")
+            prompt = ("平台续跑提示：请接着完成当前 Task 尚未完成的操作。先核对已有产物和已执行的步骤，"
+                      "避免重复写入或重复执行。此消息不代表用户确认。" + final_instructions)
+
+    def _run_cli(self, execution, on_output, executable, workspace, sandbox_mode, exec_args,
+                 expected_session, prompt, deadline):
+        session_id = None
+        interactive = execution.get("interactive", False)
         with TemporaryDirectory(prefix="kestra-lite-") as directory:
             output_path = Path(directory) / "last-message.md"
             command = [
@@ -135,7 +169,6 @@ class TraeAdapter(AgentAdapter):
                 )
                 reader.start()
                 timeout_seconds = execution.get("timeout_seconds")
-                started_at = time.monotonic()
                 stream_finished = False
                 process_exit_at = None
                 try:
@@ -146,8 +179,7 @@ class TraeAdapter(AgentAdapter):
                             self._terminate_process(process)
                             raise AgentExecutionCancelled("Execution cancelled by user.")
                         if (
-                            timeout_seconds
-                            and time.monotonic() - started_at >= timeout_seconds
+                            deadline is not None and time.monotonic() >= deadline
                         ):
                             self._terminate_process(process)
                             raise TimeoutError(
@@ -201,15 +233,7 @@ class TraeAdapter(AgentAdapter):
             output = output_path.read_text(encoding="utf-8").strip()
             if not output:
                 raise RuntimeError("TRAE CLI 返回了空的最终消息。")
-            if interactive:
-                try:
-                    if not session_id:
-                        raise RuntimeError("TRAE CLI JSONL 缺少可识别的 Session ID；请检查 thread.started/session.started 事件。")
-                    return parse_turn(output, session_id)
-                except (ValueError, RuntimeError):
-                    on_output("[Kestra Lite] 未能解析交互结果，原始最终消息：" + output[:12000])
-                    raise
-            return output
+            return output, session_id
 
     @staticmethod
     def _preflight(executable, on_output):
