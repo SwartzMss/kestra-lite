@@ -706,7 +706,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIn("data-preview-url=", page)
         self.assertIn("draft.md", page)
         self.assertIn("data.csv", page)
-        self.assertEqual(page.count("artifact-preview-toggle"), 1)
+        self.assertEqual(page.count('class="secondary artifact-preview-toggle"'), 1)
 
     def test_artifact_download_names(self):
         execution, task = self.create_and_claim()
