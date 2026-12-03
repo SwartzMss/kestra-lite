@@ -65,6 +65,7 @@ class InteractionTests(unittest.TestCase):
             '{"status":"completed"}',
             '{"status":"unknown","message":"x"}',
             '{"status":"completed","message":"x","extra":true}',
+            '{"status":[],"message":"x"}',
             '{"status":"completed","status":"awaiting_input","message":"x"}',
             '{"status":"completed","message":"x","nested":{"key":NaN}}',
         ]
@@ -76,21 +77,6 @@ class InteractionTests(unittest.TestCase):
         raw = '说明："{"status":"completed","message":"example"}"。\n实际状态： {"status":"awaiting_input","message":"confirm"}'
         self.assertEqual(parse_turn(raw, "session-1"),
                          SkillTurn("awaiting_input", "confirm", "session-1"))
-
-    def test_interactive_prompt_requires_one_plain_json_object(self):
-        prompt = TraeAdapter._build_prompt({
-            "id": 1, "task_run_id": 2, "skill_name": "test", "prompt": "work",
-            "interactive": True,
-        }, "python event_cli.py")
-        prompt += (
-            '\\n本轮最终回复必须且只能是一个 JSON 对象，格式为 '
-            '{"status":"awaiting_input","message":"用户可读正文"}。'
-            'status 必须且只能从 awaiting_input、completed、failed 中选择一个；'
-            'message 必须是非空字符串。不要输出 JSON 之外的文字。'
-        )
-        self.assertIn('"status":"awaiting_input"', prompt)
-        self.assertIn("不要输出 JSON 之外的文字", prompt)
-        self.assertIn("status 必须且只能从 awaiting_input、completed、failed 中选择一个", prompt)
 
     def test_resume_syntax_requires_explicit_help_support(self):
         self.assertEqual(resume_candidates("Commands:\n  resume   Resume a session", ""), ["subcommand"])
@@ -172,6 +158,9 @@ class InteractionTests(unittest.TestCase):
                          "skill_name": "test", "prompt": "work", "interactive": True}
             first = TraeAdapter().run(execution, lambda line: None)
             self.assertEqual(first.status, "awaiting_input")
+            self.assertIn("本轮最终回复必须且只能是一个 JSON 对象", calls[0][1].stdin.sent)
+            self.assertIn("不要输出 JSON 之外的文字", calls[0][1].stdin.sent)
+            self.assertIn("不要使用 Markdown 代码围栏", calls[0][1].stdin.sent)
             execution["interaction"] = {"session_id": first.session_id, "turn": 1, "reply": "yes"}
             second = TraeAdapter().run(execution, lambda line: None)
         self.assertEqual(second, SkillTurn("completed", "done", "session-1"))

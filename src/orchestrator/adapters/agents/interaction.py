@@ -122,6 +122,7 @@ def _extract_json(raw):
 def parse_turn(raw, session_id):
     value = _extract_json(raw)
     if (not isinstance(value, dict) or set(value) != {"status", "message"}
+            or not isinstance(value["status"], str)
             or value["status"] not in {"completed", "awaiting_input", "failed"}
             or not isinstance(value["message"], str) or not value["message"].strip()):
         raise RuntimeError("Invalid structured Skill output.")
