@@ -340,6 +340,8 @@ def run_test():
                     page.locator('a[href="?tab=outputs"]').click()
                     rows = page.locator("#artifact-list .artifact-row")
                     expect(rows).to_have_count(2)
+                    expect(rows.first.get_by_role("link", name="下载")).to_be_visible()
+                    expect(rows.nth(1).get_by_role("link", name="下载")).to_be_visible()
                     expect(rows.nth(1).locator("small")).to_have_text("2 KB · 尝试 1")
                     with page.expect_response(lambda response: "/snapshot?" in response.url):
                         pass
@@ -367,11 +369,12 @@ def run_test():
                     preview.click()
                     expect(draft_row.get_by_role("heading", name="收集结果")).to_be_visible()
                     expect(draft_row.locator(".markdown-preview table")).to_be_visible()
-                    expect(draft_row.get_by_role("link", name="下载")).to_be_visible()
+                    expect(draft_row.get_by_role("link", name="下载")).to_have_count(0)
                     with page.expect_response(lambda response: "/snapshot?" in response.url):
                         pass
                     expect(draft_row.get_by_role("heading", name="收集结果")).to_be_visible()
                     expect(page.get_by_label("回复 Skill")).to_have_value("修改草稿")
+                    expect(draft_row.get_by_role("link", name="下载")).to_have_count(0)
                     draft_row.get_by_role("button", name="收起").click()
                     expect(draft_row.locator(".artifact-preview")).to_be_hidden()
                     draft_row.get_by_role("button", name="预览").click()
