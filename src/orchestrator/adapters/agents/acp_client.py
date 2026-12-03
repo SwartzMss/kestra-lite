@@ -2,15 +2,13 @@
 import asyncio
 import contextlib
 import json
-import os
-import signal
-import subprocess
 import time
 
 from acp import Client, connect_to_agent
 from acp.schema import ClientCapabilities, DeniedOutcome, RequestPermissionResponse, TextContentBlock
 
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
+from orchestrator.adapters.agents.acp_process import AgentProcess
 from orchestrator.adapters.agents.interaction import validate_session_id
 
 
@@ -20,6 +18,8 @@ class KestraClient(Client):
         self.session_id = None
         self.phase = "setup"
         self.parts = []
+        self.final_start = 0
+        self.permission_denied = False
         self.pending = []
         self.pending_size = 0
         self.last_flush = time.monotonic()
@@ -36,6 +36,7 @@ class KestraClient(Client):
             self.last_flush = time.monotonic()
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
+        self.permission_denied = True
         self.emit("agent.permission.denied", session_id=session_id)
         # No tool approval is inferred from a business confirmation.
         return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
@@ -62,12 +63,15 @@ class KestraClient(Client):
             self.emit("agent.tool.started" if kind == "tool_call" else "agent.tool.updated",
                       tool_call_id=data.get("toolCallId"), title=data.get("title"),
                       status=data.get("status"))
-            # ACP v1 has no universal final-message marker. Text before a tool
-            # call is progress, not the final result; retain only post-tool text.
-            self.parts.clear()
+            # Keep the transcript. A new tool call (not a late status update)
+            # is a candidate boundary for the final result.
+            if kind == "tool_call":
+                self.final_start = len(self.parts)
         elif kind == "plan":
             self.flush()
-            self.emit("agent.plan.updated", entries=data.get("entries", []))
+            self.emit("agent.plan.updated", entries=[
+                {**entry, "content": str(entry.get("content", ""))[:500]}
+                for entry in data.get("entries", [])[:20]])
         # Deliberately omit thoughts, tool arguments and raw tool results.
 
 
@@ -79,33 +83,7 @@ async def _drain_stderr(stream, client):
         client.emit("agent.log", text=data.decode("utf-8", errors="replace"))
 
 
-async def _stop_process(proc):
-    # POSIX process group can survive the parent. Always clean up the group.
-    if os.name == "nt":
-        if proc.returncode is None:
-            killer = await asyncio.create_subprocess_exec(
-                "taskkill", "/PID", str(proc.pid), "/T", "/F",
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                await asyncio.wait_for(killer.wait(), 5)
-            except asyncio.TimeoutError:
-                killer.kill()
-                await killer.wait()
-            except ProcessLookupError:
-                pass
-    else:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
-        await asyncio.sleep(0.2)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-    if proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-    await asyncio.wait_for(proc.wait(), 5)
-
-
-async def _request(awaitable, *, should_cancel, deadline, proc, client, conn=None, session_id=None):
+async def _request(awaitable, *, should_cancel, deadline, proc, client, stderr_task, conn=None, session_id=None):
     task = asyncio.ensure_future(awaitable)
     try:
         while True:
@@ -115,6 +93,8 @@ async def _request(awaitable, *, should_cancel, deadline, proc, client, conn=Non
                 raise TimeoutError("ACP request exceeded Task timeout.")
             if client.protocol_error:
                 raise RuntimeError(client.protocol_error)
+            if stderr_task.done():
+                stderr_task.result()
             if proc.returncode is not None:
                 raise RuntimeError(f"TRAE ACP process exited: {proc.returncode}")
             done, _ = await asyncio.wait({task}, timeout=0.2)
@@ -141,14 +121,10 @@ async def run_turn(command, *, workspace, env, prompt, expected_session, interac
     """Run one prompt; session/load is required for durable human waits."""
     client = KestraClient(on_output)
     deadline = time.monotonic() + timeout_seconds if timeout_seconds else None
-    options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-               else {"start_new_session": True})
     if should_cancel():
         raise AgentExecutionCancelled("Execution cancelled by user.")
-    proc = await asyncio.create_subprocess_exec(
-        *command, cwd=workspace, env=env, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        limit=8 * 1024 * 1024, **options)
+    owner = await AgentProcess.start(command, cwd=workspace, env=env)
+    proc = owner.proc
     stderr_task = asyncio.create_task(_drain_stderr(proc.stderr, client))
     conn = None
     failed = True
@@ -160,7 +136,7 @@ async def run_turn(command, *, workspace, env, prompt, expected_session, interac
                 setup_limit = time.monotonic() + 30
                 limit = min(limit, setup_limit) if limit is not None else setup_limit
             return await _request(awaitable, should_cancel=should_cancel,
-                                  deadline=limit, proc=proc, client=client,
+                                  deadline=limit, proc=proc, client=client, stderr_task=stderr_task,
                                   conn=conn, session_id=session_id)
         init = await request(conn.initialize(protocol_version=1,
                                              client_capabilities=ClientCapabilities()), setup=True)
@@ -191,24 +167,27 @@ async def run_turn(command, *, workspace, env, prompt, expected_session, interac
         client.emit("agent.turn.completed", stop_reason=result.stop_reason)
         if result.stop_reason != "end_turn":
             raise RuntimeError(f"ACP prompt stopped without completion: {result.stop_reason}")
-        output = "".join(client.parts).strip()
+        if client.permission_denied:
+            raise RuntimeError("TRAE ACP 请求了额外工具授权，平台已拒绝；请检查权限与工作区配置。")
+        output = "".join(client.parts[client.final_start:]).strip()
         if not output:
             raise RuntimeError("TRAE ACP returned no final text.")
         failed = False
         return output, client.session_id
     finally:
-        # On failure kill first so an unresponsive transport cannot hold the Worker.
         try:
             if failed:
-                await _stop_process(proc)
+                await owner.stop()
+            else:
+                # Close the protocol input and wait for normal process exit.
+                # Do not report a successful turn if persistence may be incomplete.
+                await owner.stop(graceful=True)
+        finally:
             try:
                 if conn is not None:
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(conn.close(), 2)
             finally:
-                if not failed:
-                    await _stop_process(proc)
-        finally:
-            stderr_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await stderr_task
+                stderr_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stderr_task

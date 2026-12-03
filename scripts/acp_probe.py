@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from acp import Client, spawn_agent_process
+from orchestrator.adapters.agents.acp_launch import build_acp_command
 from acp.schema import DeniedOutcome, RequestPermissionResponse, TextContentBlock
 
 
@@ -29,7 +30,7 @@ class ProbeClient(Client):
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         report("permission_denied", phase=self.phase)
-        return RequestPermissionResponse(outcome=DeniedOutcome())
+        return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
     async def session_update(self, session_id, update, **kwargs):
         if self.session_id is not None and session_id != self.session_id:
@@ -83,7 +84,7 @@ async def prompt(conn, client, session_id, message, expected, timeout, label):
 async def probe(executable, workspace, timeout):
     nonce = "KES_TRAE_" + secrets.token_hex(8)
     client = ProbeClient()
-    args = ("--permission-mode", "default", "acp", "serve")
+    args = build_acp_command(executable, "workspace-write")[1:]
     async with spawn_agent_process(client, executable, *args, cwd=workspace) as (conn, proc):
         capabilities = await initialize(conn, client, timeout)
         client.phase = "new"

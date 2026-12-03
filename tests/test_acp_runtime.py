@@ -28,6 +28,7 @@ def update(session, text):
         "content": {"type": "text", "text": text}}}})
 
 mode = sys.argv[1]
+pending_session = False
 for line in sys.stdin:
     r = json.loads(line)
     method = r.get("method")
@@ -41,7 +42,7 @@ for line in sys.stdin:
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": mode != "unsupported"},
                   "authMethods": []}
     elif method == "session/new":
-        Path("saved-session.txt").write_text("session-123")
+        pending_session = True
         result = {"sessionId": "session-123"}
     elif method == "session/load":
         if not Path("saved-session.txt").is_file() or p["sessionId"] != "session-123":
@@ -63,11 +64,16 @@ for line in sys.stdin:
         if mode != "empty":
             update(session, "new ")
             update(session, "output")
+        if mode == "late-tool":
+            send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}})
         result = {"stopReason": "max_tokens" if mode == "tokens" else "end_turn"}
     else:
         send({"jsonrpc": "2.0", "id": r["id"], "error": {"code": -32601, "message": "unknown"}})
         continue
     send({"jsonrpc": "2.0", "id": r["id"], "result": result})
+# Persist only when the client closes stdin, like an agent flushing history.
+if pending_session:
+    Path("saved-session.txt").write_text("session-123")
 '''
 
 
@@ -91,6 +97,9 @@ class AcpTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_turn(self):
         self.assertEqual(await self.invoke(), ("new output", "session-123"))
         self.assertIn("agent.turn.completed", [event["type"] for event in self.events])
+
+    async def test_late_tool_update_preserves_final_text(self):
+        self.assertEqual(await self.invoke(mode="late-tool"), ("new output", "session-123"))
 
     async def test_cross_process_load_and_replay(self):
         _, session = await self.invoke(interactive=True)
@@ -172,3 +181,16 @@ class AcpAdapterTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Invalid structured ACP"):
                     TraeAcpAdapter().run(execution, lambda line: None)
                 turn.assert_awaited_once()
+
+
+class AcpLaunchTests(unittest.TestCase):
+    def test_permission_policy_and_scratch(self):
+        from orchestrator.adapters.agents.acp_launch import build_acp_command
+        cmd = build_acp_command("traecli", "workspace-write", "/scratch", "auto")
+        self.assertIn("--add-dir", cmd)
+        self.assertIn("auto", cmd)
+        readonly = build_acp_command("traecli", "read-only", "/scratch", "auto")
+        self.assertNotIn("--add-dir", readonly)
+        self.assertIn("default", readonly)
+        with self.assertRaises(ValueError):
+            build_acp_command("traecli", "workspace-write", permission_mode="bypass_permissions")
