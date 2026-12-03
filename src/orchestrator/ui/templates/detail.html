@@ -39,7 +39,9 @@
     {% if pending_input.kind == "skill_interaction" %}
     <p class="muted">当前任务：{{ pending_input.phase_name }} · 第 {{ pending_input.turn }} 轮</p>
     <pre>{{ pending_input.message }}</pre>
-    {% for artifact in pending_input.artifacts %}<p><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载 {{ artifact.name }}</a></p>{% endfor %}
+    {# 本轮正文已在上方展示，轮次副本仍保留在产物页。 #}
+    {% set turn_copy = pending_input.phase_name ~ " - 第 " ~ pending_input.turn ~ " 轮.md" %}
+    {% for artifact in pending_input.artifacts if artifact.name != turn_copy %}<p><a href="/executions/{{ execution.id }}/artifacts/{{ artifact.id }}">下载 {{ artifact.name }}</a></p>{% endfor %}
     <form id="confirmation-form" action="/executions/{{ execution.id }}/reply" method="post">
       <input type="hidden" name="token" value="{{ csrf }}">
       <input type="hidden" name="gate_task_run_id" value="{{ pending_input.task_run_id }}">

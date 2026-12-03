@@ -1706,6 +1706,17 @@ class WorkbenchStoreTests(unittest.TestCase):
             self.assertIn("回复 Skill", overview)
             self.assertIn(first["request_id"], overview)
             self.assertIn("question 1", overview)
+            turn_copy = f"{first['phase_name']} - 第 1 轮.md"
+            turn_artifact = next(a for a in first["artifacts"] if a["name"] == turn_copy)
+            turn_url = f"/executions/{execution_id}/artifacts/{turn_artifact['id']}"
+            self.assertNotIn(turn_url, overview)
+            self.assertNotIn(turn_copy, overview)
+            self.assertIn("下载 draft.md", overview)
+            self.assertIn("下载 obsolete.md", overview)
+            outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
+            self.assertIn(turn_copy, outputs)
+            self.assertIn(f'href="{turn_url}"', outputs)
+            self.assertEqual(web_module.download_artifact(execution_id, turn_artifact["id"]).path.read_text(encoding="utf-8"), "question 1")
             flow = web_module.execution_detail(request, execution_id, tab="flow").body.decode("utf-8")
             self.assertNotIn('id="skill-response"', flow)
             with self.assertRaises(store.Conflict):
@@ -1725,6 +1736,14 @@ class WorkbenchStoreTests(unittest.TestCase):
             self.assertNotEqual(first["request_id"], second["request_id"])
             self.assertEqual(len(second["artifacts"]), 3)
             self.assertEqual(len(store.get_artifacts(execution_id)), 5)
+            second_copy = f"{second['phase_name']} - 第 2 轮.md"
+            second_overview = web_module.execution_detail(request, execution_id).body.decode("utf-8")
+            self.assertIn("question 2", second_overview)
+            self.assertIn("下载 draft.md", second_overview)
+            self.assertNotIn(second_copy, second_overview)
+            outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
+            self.assertIn(turn_copy, outputs)
+            self.assertIn(second_copy, outputs)
             with self.assertRaises(store.Conflict):
                 store.reply_skill_interaction(execution_id, task_id, first["request_id"], "stale")
             store.reply_skill_interaction(execution_id, task_id, second["request_id"], "确认")
