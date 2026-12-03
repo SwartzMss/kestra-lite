@@ -10,6 +10,7 @@ from pathlib import Path
 
 from orchestrator.adapters.agents import get_agent_adapter
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
+from orchestrator.adapters.agents.interaction import SkillTurn
 from orchestrator import output_files
 from orchestrator.skills import resolve_skill
 from orchestrator.storage import store
@@ -165,6 +166,8 @@ def execute(execution):
             "timeout_seconds": definition.get("timeout_seconds"),
             "revision_feedback": definition.get("revision_feedback", ""),
             "revision_artifacts": definition.get("revision_artifacts", []),
+            "interactive": definition.get("interactive", False),
+            "interaction": definition.get("interaction", {}),
             "should_cancel": lambda: _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
                 f"check cancellation for Execution #{execution_id}",
@@ -194,6 +197,20 @@ def execute(execution):
                     f"finalize cancellation for Execution #{execution_id}",
                 )
                 return
+            interaction = None
+            turn = None
+            if task_execution["interactive"]:
+                if not isinstance(output, SkillTurn):
+                    raise RuntimeError("Interactive Skill did not return a structured turn.")
+                state = task_execution["interaction"]
+                if state.get("session_id") and output.session_id != state["session_id"]:
+                    raise RuntimeError("TRAE returned a different session.")
+                turn = state.get("turn", 0) + 1
+                interaction = {"session_id": output.session_id, "turn": turn}
+                waiting = output.status == "awaiting_input"
+                output = output.message
+            else:
+                waiting = False
             if not isinstance(output, str) or not output.strip():
                 raise RuntimeError(
                     "TRAE CLI returned an empty final message; Task cannot succeed without output."
@@ -207,6 +224,14 @@ def execute(execution):
                             lambda: store.add_artifacts(execution_id, task_run_id, records),
                             "register task output files",
                         )
+            if waiting:
+                _write_artifact(execution_id, task_run_id, f"{task['name']} - 第 {turn} 轮.md",
+                                output, f"task-run-{task_run_id}-turn-{turn}.md")
+                _retry_sqlite_busy(
+                    lambda: store.pause_skill_interaction(execution_id, task_run_id, interaction["session_id"], output, turn),
+                    "pause interactive Skill Task",
+                )
+                return
             _write_artifact(
                 execution_id,
                 task_run_id,
@@ -215,7 +240,7 @@ def execute(execution):
                 f"task-run-{task_run_id}.md",
             )
             _retry_sqlite_busy(
-                lambda: store.complete_task_run(execution_id, task_run_id, output),
+                lambda: store.complete_task_run(execution_id, task_run_id, output, **({"interaction": interaction} if interaction else {})),
                 f"complete Task Run #{task_run_id}",
             )
         except AgentExecutionCancelled:

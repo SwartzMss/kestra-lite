@@ -354,7 +354,7 @@ def validate_workflow_tasks(tasks):
     for index, raw in enumerate(tasks):
         if not isinstance(raw, dict):
             raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
-        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "output_files", "type", "message"}
+        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "output_files", "type", "message", "interactive"}
         if unknown_fields:
             raise ValueError(
                 f"Task #{index + 1} 包含不支持的字段：{', '.join(sorted(unknown_fields))}"
@@ -374,7 +374,7 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task '{task_id}' 的 type 必须是 skill 或 approval。")
         raw_name = raw.get("name") or task_id
         if kind == "approval":
-            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds", "output_files"}:
+            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds", "output_files", "interactive"}:
                 raise ValueError(f"Approval '{task_id}' 不接受 Agent 执行字段。")
             dependencies = raw.get("depends_on")
             message = raw.get("message", "请确认上游任务结果，是否继续？")
@@ -421,6 +421,9 @@ def validate_workflow_tasks(tasks):
             or not 1 <= timeout_seconds <= 86400
         ):
             raise ValueError(f"Task '{task_id}' 的 timeout_seconds 必须是 1 到 86400 的整数。")
+        interactive = raw.get("interactive", False)
+        if not isinstance(interactive, bool):
+            raise ValueError(f"Task '{task_id}' 的 interactive 必须是布尔值。")
         output_files = validate_patterns(raw.get("output_files", []))
         normalized.append({
             "id": task_id,
@@ -429,6 +432,7 @@ def validate_workflow_tasks(tasks):
             "agent": agent,
             "prompt": prompt,
             **({"output_files": output_files} if output_files else {}),
+            **({"interactive": True} if interactive else {}),
             "depends_on": depends_on,
             "timeout_seconds": timeout_seconds,
             "type": "skill",
@@ -724,7 +728,7 @@ def claim_next_task(execution_id):
         if ready is None:
             return None
         db.execute(
-            """UPDATE task_runs SET status = 'running', started_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+            """UPDATE task_runs SET status = 'running', started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))
                WHERE id = ? AND status = 'queued'""",
             (ready["id"],),
         )
@@ -751,8 +755,79 @@ def claim_next_task(execution_id):
         resume_state = json.loads(ready["output_json"] or "{}")
         definition["revision_feedback"] = resume_state.get("revision_feedback", "")
         definition["revision_artifacts"] = resume_state.get("revision_artifacts", [])
+        if definition.get("interactive"):
+            definition["interaction"] = resume_state.get("interaction", {})
         result["definition"] = definition
         return result
+
+
+def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn):
+    """Suspend a Skill Task between CLI invocations, not between Workflow nodes."""
+    from orchestrator.adapters.agents.interaction import validate_session_id
+
+    validate_session_id(session_id)
+    if not isinstance(message, str) or not message.strip() or not isinstance(turn, int) or turn < 1:
+        raise ValueError("Invalid interaction result.")
+    with connection(write=True) as db:
+        execution = db.execute("SELECT status FROM executions WHERE id = ?", (execution_id,)).fetchone()
+        task = db.execute("SELECT * FROM task_runs WHERE id = ? AND execution_id = ? AND status = 'running' AND task_type = 'workflow_task'",
+                          (task_run_id, execution_id)).fetchone()
+        if not execution or execution["status"] != "running" or not task:
+            raise Conflict("Skill Task is no longer running.")
+        definition = json.loads(task["input_json"])
+        if not definition.get("interactive") or definition.get("type") != "skill":
+            raise Conflict("Task is not interactive.")
+        root = db.execute("SELECT * FROM task_runs WHERE id = ? AND status = 'running' AND task_type = 'workflow'",
+                          (task["parent_id"],)).fetchone()
+        if not root:
+            raise Conflict("Workflow root is not running.")
+        previous = json.loads(task["output_json"] or "{}").get("interaction", {})
+        if turn != previous.get("turn", 0) + 1 or previous.get("session_id", session_id) != session_id:
+            raise Conflict("Skill session or turn has changed.")
+        state = {"session_id": session_id, "turn": turn}
+        pending = {"kind": "skill_interaction", "task_run_id": task_run_id,
+                   "phase_id": definition["id"], "phase_name": task["name"],
+                   "request_id": secrets.token_urlsafe(24), "turn": turn, "message": message,
+                   "artifacts": [{"id": item["id"], "name": item["name"]}
+                                 for item in _task_artifacts(db, execution_id, task)]}
+        db.execute("UPDATE task_runs SET status = 'waiting', output_json = ? WHERE id = ?",
+                   (json.dumps({"text": message, "interaction": state}, ensure_ascii=False), task_run_id))
+        db.execute("UPDATE task_runs SET status = 'waiting' WHERE id = ?", (root["id"],))
+        db.execute("""UPDATE executions SET status = 'awaiting_input', pending_input_json = ?,
+                   event_token_hash = '' WHERE id = ?""", (json.dumps(pending, ensure_ascii=False), execution_id))
+        _event(db, execution_id, "execution.awaiting_input", pending, task_run_id)
+
+
+def reply_skill_interaction(execution_id, task_run_id, request_id, response):
+    response = str(response).strip()
+    if not response or len(response) > 8000:
+        raise ValueError("请输入 1–8000 字符的 Skill 回复。")
+    with connection(write=True) as db:
+        execution = db.execute("SELECT status, pending_input_json FROM executions WHERE id = ?", (execution_id,)).fetchone()
+        if not execution or execution["status"] != "awaiting_input":
+            raise Conflict("Execution is not waiting for a Skill reply.")
+        pending = json.loads(execution["pending_input_json"] or "{}")
+        if (pending.get("kind") != "skill_interaction" or pending.get("task_run_id") != task_run_id
+                or not request_id or pending.get("request_id") != request_id):
+            raise Conflict("确认请求已变化，请刷新页面后重新回复。")
+        task = db.execute("SELECT * FROM task_runs WHERE id = ? AND execution_id = ? AND status = 'waiting'",
+                          (task_run_id, execution_id)).fetchone()
+        if not task or not json.loads(task["input_json"]).get("interactive"):
+            raise Conflict("Interactive Task no longer exists.")
+        root = db.execute("SELECT id FROM task_runs WHERE id = ? AND status = 'waiting'", (task["parent_id"],)).fetchone()
+        if not root:
+            raise Conflict("Workflow root is not waiting.")
+        output = json.loads(task["output_json"])
+        state = output.get("interaction", {})
+        if not state.get("session_id") or state.get("turn") != pending.get("turn"):
+            raise Conflict("Skill session is missing or changed.")
+        state["reply"] = response
+        db.execute("UPDATE task_runs SET status = 'queued', output_json = ? WHERE id = ?",
+                   (json.dumps(output, ensure_ascii=False), task_run_id))
+        db.execute("UPDATE task_runs SET status = 'queued' WHERE id = ?", (root["id"],))
+        db.execute("""UPDATE executions SET status = 'queued', pending_input_json = '', event_token_hash = ''
+                   WHERE id = ?""", (execution_id,))
+        _event(db, execution_id, "skill.replied", {"turn": state["turn"], "response": response}, task_run_id)
 
 
 def pause_approval(execution_id, task_run_id):
@@ -909,7 +984,7 @@ def _finish_agent_steps(db, task_run_id, status, error):
     )
 
 
-def complete_task_run(execution_id, task_run_id, output_text):
+def complete_task_run(execution_id, task_run_id, output_text, *, interaction=None):
     with connection(write=True) as db:
         execution = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
@@ -934,7 +1009,7 @@ def complete_task_run(execution_id, task_run_id, output_text):
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-            (json.dumps({"text": output_text}, ensure_ascii=False), task_run_id),
+            (json.dumps({"text": output_text, **({"interaction": interaction} if interaction else {})}, ensure_ascii=False), task_run_id),
         )
         _finish_agent_steps(
             db, task_run_id, "cancelled", "Agent finished before reporting this step as complete."
@@ -1414,7 +1489,7 @@ def recover_worker():
                                    WHERE p.execution_id = ? AND p.task_type = 'skill_phase'
                                    AND root.status IN ('queued', 'waiting') LIMIT 1""",
                                 (execution["id"],)).fetchone()
-            if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") != "approval")) or legacy:
+            if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") not in {"approval", "skill_interaction"})) or legacy:
                 error = "旧版 Skill 阶段执行已停止；请创建独立 Task Workflow 后重新执行。"
                 db.execute("""UPDATE task_runs SET status = CASE WHEN status IN ('running', 'waiting') OR task_type = 'workflow'
                            THEN 'failed' ELSE 'cancelled' END, error = ?,
