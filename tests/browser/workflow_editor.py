@@ -319,7 +319,7 @@ def run_test():
                     assert execution["id"] == run_id
                     task = store.claim_next_task(run_id)
                     draft = root / "01-collect.md"
-                    draft.write_text("# 收集结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 接口 | 完成 |", encoding="utf-8")
+                    draft.write_text("# 收集结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 接口 | 完成 |\n\n1. 检查草稿", encoding="utf-8")
                     draft_id = store.add_artifact(run_id, task["id"], draft.name, draft, "text/markdown", draft.stat().st_size)
                     longer = root / "longer-artifact-filename-for-column-alignment.md"
                     longer.write_bytes(b"x" * 2048)
@@ -333,6 +333,13 @@ def run_test():
                     with page.expect_response(lambda response: "/snapshot?" in response.url):
                         pass
                     expect(rows.nth(1).locator("small")).to_have_text("2 KB · 尝试 1")
+                    preview = rows.first.get_by_role("button", name="预览")
+                    preview.click()
+                    list_item = page.locator("#artifact-list .markdown-preview ol li")
+                    expect(list_item).to_have_css("display", "list-item")
+                    with page.expect_response(lambda response: "/snapshot?" in response.url):
+                        pass
+                    expect(rows.first.get_by_role("button", name="收起")).to_be_focused()
                     for selector in ("small", ".artifact-actions"):
                         boxes = rows.locator(selector).evaluate_all(
                             "(nodes) => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.left, r.right]; })"

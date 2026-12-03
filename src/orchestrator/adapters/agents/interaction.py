@@ -83,6 +83,28 @@ def _skip_quoted_string(raw, start, decoder):
             index += 1
     return len(raw)
 
+
+def _skip_invalid_container(raw, start):
+    """Skip a malformed object/array as a unit, including any nested examples."""
+    stack = []
+    index = start
+    while index < len(raw):
+        char = raw[index]
+        if char == '"':
+            index += 1
+            while index < len(raw) and raw[index] != '"':
+                index += 2 if raw[index] == "\\" else 1
+        elif char in "{[":
+            stack.append("}" if char == "{" else "]")
+        elif char in "}]":
+            if char != stack.pop():
+                raise RuntimeError("TRAE CLI returned mismatched JSON delimiters.")
+            if not stack:
+                return index + 1
+        index += 1
+    raise RuntimeError("TRAE CLI returned an unclosed JSON container.")
+
+
 def _extract_json(raw):
     """Extract exactly one status envelope from strict JSON or mixed prose/Markdown output."""
     if not isinstance(raw, str) or not raw.strip():
@@ -117,7 +139,7 @@ def _extract_json(raw):
         try:
             candidate, end = decoder.raw_decode(raw, index)
         except (TypeError, ValueError):
-            index += 1
+            index = _skip_invalid_container(raw, index)
             continue
         if isinstance(candidate, dict) and ({"status", "message"} & candidate.keys()):
             candidates.append(candidate)

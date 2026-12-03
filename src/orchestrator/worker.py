@@ -180,6 +180,7 @@ def execute(execution):
                 f"persist output for Execution #{execution_id}",
             )
 
+        turn_seconds = None
         try:
             skill = resolve_skill(definition["skill"])
             task_execution["skill_path"] = skill["path"]
@@ -206,6 +207,8 @@ def execute(execution):
             except AgentExecutionCancelled:
                 raise
             except Exception:
+                if turn_started is not None:
+                    turn_seconds = time.monotonic() - turn_started
                 if task_execution["interactive"] and not store.is_execution_cancelling(execution_id):
                     try:
                         collect_files()
@@ -258,6 +261,7 @@ def execute(execution):
                 _retry_sqlite_busy(
                     lambda: store.pause_skill_interaction(execution_id, task_run_id, interaction["session_id"], output, turn,
                                                           active_artifact_ids=active + [turn_artifact],
+                                                          turn_artifact_id=turn_artifact,
                                                           active_seconds=interaction["active_seconds"]),
                     "pause interactive Skill Task",
                 )
@@ -293,7 +297,7 @@ def execute(execution):
             detail = f"{type(error).__name__}: {error}"
             try:
                 _retry_sqlite_busy(
-                    lambda: store.fail_task_run(execution_id, task_run_id, detail),
+                    lambda: store.fail_task_run(execution_id, task_run_id, detail, turn_seconds=turn_seconds),
                     f"fail Task Run #{task_run_id}",
                 )
             except store.Conflict:

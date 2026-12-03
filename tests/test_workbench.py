@@ -1703,8 +1703,8 @@ class WorkbenchStoreTests(unittest.TestCase):
         from orchestrator.adapters.agents.interaction import SkillTurn
 
         workflow_id = store.create_workflow("interactive", [
-            {"id": "collect", "skill": "skill-a", "interactive": True,
-             "output_files": ["draft.md", "final.md", "obsolete.md"]},
+            {"id": "collect", "name": "收集", "skill": "skill-a", "interactive": True,
+             "output_files": ["draft.md", "final.md", "收集 - 第 1 轮.md"]},
             {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
         ])
         execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
@@ -1718,11 +1718,11 @@ class WorkbenchStoreTests(unittest.TestCase):
                 turn = previous.get("turn", 0) + 1
                 if turn < 3:
                     (self_dir / "draft.md").write_text(f"draft {turn}", encoding="utf-8")
-                    (self_dir / "obsolete.md").write_text("temporary", encoding="utf-8")
+                    (self_dir / "收集 - 第 1 轮.md").write_text("temporary", encoding="utf-8")
                     return SkillTurn("awaiting_input", f"question {turn}", "session-123")
                 # A revert must use the old archived digest, not simply the highest artifact ID.
                 (self_dir / "draft.md").write_text("draft 1", encoding="utf-8")
-                (self_dir / "obsolete.md").unlink()
+                (self_dir / "收集 - 第 1 轮.md").unlink()
                 (self_dir / "final.md").write_text("final", encoding="utf-8")
                 return SkillTurn("completed", "final result", "session-123")
         self_dir = self.data_dir
@@ -1741,12 +1741,12 @@ class WorkbenchStoreTests(unittest.TestCase):
             self.assertIn(first["request_id"], overview)
             self.assertIn("question 1", overview)
             turn_copy = f"{first['phase_name']} - 第 1 轮.md"
-            turn_artifact = next(a for a in first["artifacts"] if a["name"] == turn_copy)
+            turn_artifact = next(a for a in first["artifacts"] if a["id"] == first["turn_artifact_id"])
             turn_url = f"/executions/{execution_id}/artifacts/{turn_artifact['id']}"
             self.assertNotIn(turn_url, overview)
-            self.assertNotIn(turn_copy, overview)
-            for name in ("draft.md", "obsolete.md"):
-                artifact = next(a for a in first["artifacts"] if a["name"] == name)
+            self.assertIn(turn_copy, overview)  # The same-named business file remains visible.
+            for name in ("draft.md", "收集 - 第 1 轮.md"):
+                artifact = next(a for a in first["artifacts"] if a["name"] == name and a["id"] != turn_artifact["id"])
                 artifact_url = f"/executions/{execution_id}/artifacts/{artifact['id']}"
                 self.assertIn(name, overview)
                 self.assertIn(f'href="{artifact_url}"', overview)
@@ -1797,7 +1797,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         transferred = calls[3]["dependency_outputs"][0]["artifacts"]
         self.assertEqual(len(transferred), 3)
         self.assertIn("final.md", [a["name"] for a in transferred])
-        self.assertNotIn("obsolete.md", [a["name"] for a in transferred])
+        self.assertNotIn("收集 - 第 1 轮.md", [a["name"] for a in transferred])
         drafts = [a for a in transferred if a["name"] == "draft.md"]
         self.assertEqual(len(drafts), 1)
         self.assertEqual(Path(drafts[0]["path"]).read_text(encoding="utf-8"), "draft 1")
@@ -1811,19 +1811,26 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(task["attempt"], 1)
 
     def test_interactive_skill_failure_preserves_declared_files(self):
+        from orchestrator.adapters.agents.interaction import parse_turn
+
         workflow_id = store.create_workflow("interactive error", [
             {"id": "collect", "skill": "skill-a", "interactive": True, "output_files": ["draft.md"]},
+            {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
         ])
         execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
         class FakeAdapter:
             def run(self, execution, on_output):
                 (Path(execution["workspace"]) / "draft.md").write_text("recover me", encoding="utf-8")
-                raise RuntimeError("invalid JSON")
+                return parse_turn('{"metadata":{"status":"completed","message":"example"}', "session-1")
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
-            execute(store.claim())
+            with patch("orchestrator.worker.time.monotonic", side_effect=[10, 15]):
+                execute(store.claim())
         execution = store.get_execution(execution_id)
         self.assertEqual(execution["status"], "failed")
-        self.assertIn("invalid JSON", execution["error"])
+        self.assertIn("unclosed JSON", execution["error"])
+        collect, downstream = [row for row in store.get_task_runs(execution_id) if row["task_type"] == "workflow_task"]
+        self.assertEqual(json.loads(collect["output_json"])["interaction"]["active_seconds"], 5)
+        self.assertIsNone(downstream["started_at"])
         artifacts = store.get_artifacts(execution_id)
         self.assertEqual([a["name"] for a in artifacts], ["draft.md"])
         self.assertEqual(Path(artifacts[0]["path"]).read_text(encoding="utf-8"), "recover me")
@@ -1835,9 +1842,13 @@ class WorkbenchStoreTests(unittest.TestCase):
         execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
         store.claim()
         task = store.claim_next_task(execution_id)
+        for event in ("step_started", "step_completed", "step_started"):
+            store.record_agent_event(execution_id, {"event": event, "task_run_id": task["id"], "step_id": "edit"})
         store.pause_skill_interaction(execution_id, task["id"], "session-1", "question", 1)
         pending = json.loads(store.get_execution(execution_id)["pending_input_json"])
         self.assertEqual(store.request_cancel_execution(execution_id), "cancelled")
+        steps = [row for row in store.get_task_runs(execution_id) if row["task_type"] == "agent_step"]
+        self.assertEqual([step["status"] for step in steps], ["succeeded", "cancelled"])
         with self.assertRaises(store.Conflict):
             store.reply_skill_interaction(execution_id, task["id"], pending["request_id"], "continue")
         self.assertIsNone(store.claim())
@@ -1915,12 +1926,13 @@ class WorkbenchStoreTests(unittest.TestCase):
 
     def test_revision_feedback_survives_failed_task_retry(self):
         workflow = store.create_workflow("retry-revision", [
-            {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "collect", "skill": "skill-a", "interactive": True},
             {"id": "review", "type": "approval", "depends_on": ["collect"]},
         ])
         execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
         store.claim()
         first = store.claim_next_task(execution_id)
+        store.add_artifact(execution_id, first["id"], "draft.md", self.data_dir / "draft.md", "text/markdown", 0)
         store.complete_task_run(execution_id, first["id"], "draft")
         gate = store.claim_next_task(execution_id)
         with self.assertRaises(store.Conflict):
@@ -1929,10 +1941,16 @@ class WorkbenchStoreTests(unittest.TestCase):
         store.resume_execution(execution_id, "revise", "fix interface", gate_task_run_id=gate["id"])
         store.claim()
         revised = store.claim_next_task(execution_id)
+        store.pause_skill_interaction(execution_id, revised["id"], "session-1", "continue?", 1)
+        pending = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        store.reply_skill_interaction(execution_id, revised["id"], pending["request_id"], "yes")
+        store.claim()
+        store.claim_next_task(execution_id)
         store.fail_task_run(execution_id, revised["id"], "temporary error")
         store.retry_task_run(execution_id, revised["id"])
         store.claim()
         retried = store.claim_next_task(execution_id)
+        self.assertEqual(retried["definition"]["revision_artifacts"][0]["name"], "draft.md")
         self.assertIn("fix interface", retried["definition"]["revision_feedback"])
 
     def test_cancel_waiting_approval_does_not_start_downstream(self):

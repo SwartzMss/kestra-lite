@@ -772,7 +772,8 @@ def task_file_versions(task_run_id):
         )]
 
 
-def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *, active_artifact_ids=None, active_seconds=None):
+def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *,
+                           active_artifact_ids=None, active_seconds=None, turn_artifact_id=None):
     """Suspend a Skill Task between CLI invocations, not between Workflow nodes."""
     from orchestrator.adapters.agents.interaction import validate_session_id
 
@@ -792,7 +793,8 @@ def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn
                           (task["parent_id"],)).fetchone()
         if not root:
             raise Conflict("Workflow root is not running.")
-        previous = json.loads(task["output_json"] or "{}").get("interaction", {})
+        output = json.loads(task["output_json"] or "{}")
+        previous = output.get("interaction", {})
         if turn != previous.get("turn", 0) + 1 or previous.get("session_id", session_id) != session_id:
             raise Conflict("Skill session or turn has changed.")
         state = {"session_id": session_id, "turn": turn}
@@ -805,7 +807,8 @@ def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn
                                  for item in db.execute("SELECT id, name FROM artifacts WHERE execution_id = ? AND task_run_id = ? ORDER BY id",
                                                         (execution_id, task_run_id))
                                  if active_artifact_ids is None or item["id"] in active_artifact_ids]}
-        output = {"text": message, "interaction": state}
+        pending["turn_artifact_id"] = turn_artifact_id
+        output.update(text=message, interaction=state)
         if active_artifact_ids is not None:
             output["active_artifact_ids"] = active_artifact_ids
         db.execute("UPDATE task_runs SET status = 'waiting', output_json = ? WHERE id = ?",
@@ -1300,11 +1303,15 @@ def request_cancel_execution(execution_id):
             if root is None:
                 raise Conflict("Queued or waiting Workflow root Task Run does not exist.")
             db.execute(
-                """UPDATE task_runs SET status = 'cancelled',
-                   error = 'Execution was cancelled by user.',
-                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
-                   AND attempt = ? AND status IN ('queued', 'blocked', 'waiting', 'running')""",
-                (execution_id, root["attempt"]),
+                """WITH RECURSIVE subtree(id) AS (
+                       SELECT ?
+                       UNION ALL
+                       SELECT child.id FROM task_runs child JOIN subtree ON child.parent_id = subtree.id
+                   )
+                   UPDATE task_runs SET status = 'cancelled', error = 'Execution was cancelled by user.',
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id IN (SELECT id FROM subtree)
+                   AND status IN ('queued', 'blocked', 'waiting', 'running')""",
+                (root["id"],),
             )
             db.execute(
                 """UPDATE executions SET status = 'cancelled', pending_input_json = '',
@@ -1393,7 +1400,7 @@ def finish_cancel_execution(execution_id, root_task_run_id):
 
 
 
-def fail_task_run(execution_id, task_run_id, error):
+def fail_task_run(execution_id, task_run_id, error, *, turn_seconds=None):
     error = str(error)[:4000]
     with connection(write=True) as db:
         execution = db.execute(
@@ -1402,16 +1409,22 @@ def fail_task_run(execution_id, task_run_id, error):
         if execution is None or execution["status"] != "running":
             raise Conflict("Execution is no longer running.")
         task = db.execute(
-            """SELECT attempt FROM task_runs WHERE id = ? AND execution_id = ?
+            """SELECT attempt, output_json FROM task_runs WHERE id = ? AND execution_id = ?
                AND task_type = 'workflow_task' AND status = 'running'""",
             (task_run_id, execution_id),
         ).fetchone()
         if task is None:
             raise Conflict("Only a running Workflow Task can fail.")
+        output_json = task["output_json"]
+        if turn_seconds is not None:
+            output = json.loads(output_json or "{}")
+            interaction = output.setdefault("interaction", {})
+            interaction["active_seconds"] = interaction.get("active_seconds", 0) + turn_seconds
+            output_json = json.dumps(output, ensure_ascii=False)
         db.execute(
-            """UPDATE task_runs SET status = 'failed', error = ?,
+            """UPDATE task_runs SET status = 'failed', error = ?, output_json = ?,
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-            (error, task_run_id),
+            (error, output_json, task_run_id),
         )
         _finish_agent_steps(db, task_run_id, "failed", error)
         db.execute(

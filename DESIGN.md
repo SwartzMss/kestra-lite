@@ -60,7 +60,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 ]
 ~~~
 
-当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。Skill Task 的 `timeout_seconds` 为可选字段，范围 1–86400 秒；未设置时不限制该 Task 的执行时间。Workflow 创建后当前不提供编辑入口，避免修改已被 Execution 引用的定义。
+当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。Skill Task 的 `timeout_seconds` 为可选字段，范围 1–86400 秒；未设置时不限制该 Task 的执行时间。可在 Workflows 列表中编辑定义。新定义用于之后创建的 Execution，已有 Execution 继续使用创建时保存的定义。
 
 ## 执行架构
 
@@ -88,7 +88,8 @@ Task Run 状态：
 
 - queued：依赖已满足，等待 Worker 执行。
 - blocked：仍有未完成的上游依赖。
-- running：Worker 正在调用 Agent。
+- running：Worker 正在执行当前任务。
+- waiting：交互 Skill 等待用户回复，或 Approval 等待确认；Workflow 根节点同步等待。
 - succeeded：Task 成功完成。
 - failed：Task 执行失败。
 - cancelled：因上游失败或 Execution 中断而未执行 / 被终止。
@@ -97,7 +98,7 @@ Task Run 状态：
 
 1. 无依赖 Task 在 Execution 创建时进入 queued。
 2. 有依赖 Task 初始为 blocked。
-3. Worker 领取一个 queued Task：Skill 调用 Agent Adapter 一次，Approval 进入等待人工确认。
+3. Worker 领取一个 queued Task：Skill 每次领取运行一轮。交互 Skill 返回 awaiting_input 后释放 Worker，收到回复后同一 Task Run 重新排队。Approval 则等待人工确认或退回。
 4. Task 成功后，Scheduler 检查依赖它的 Task；当所有直接依赖均 succeeded 时，将其从 blocked 转为 queued。
 5. 上游 Task 失败时，当前 Execution 失败，其余 queued / blocked Task 标记为 cancelled；当前版本采用 fail-fast。
 6. 所有 Task succeeded 后，Workflow 根 Task Run 和 Execution 才能进入 succeeded。
@@ -110,7 +111,7 @@ Workflow Task 是引擎控制的调度单元；Agent 子步骤是可选展示记
 
 每次 Agent 调用都会获得当前 Task Run ID。事件 API 校验 Execution token 和 Task Run 归属 / 运行状态，避免一个 Task 的事件被错误挂到其他 Task。
 
-TRAE CLI 的 --json 输出按原始行保存为 Agent stream，不对未公开的 CLI JSON 字段作假设。进度上报协议是平台自己的稳定契约。
+TRAE CLI 的 --json 输出按原始行保存为 Agent stream，多轮 Skill 从 `thread.started/thread_id` 或 `session.started/session_id` 读取会话标识，恢复时校验与前一轮一致。进度上报协议是平台自己的稳定契约。
 
 Worker 将解析到的绝对 Skill 路径传给 Agent；不解析内部阶段，不强制上报，不限制产物为 Markdown。
 
@@ -124,7 +125,7 @@ Task Run 状态：queued、blocked、running、waiting、succeeded、failed、ca
 
 人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。确认请求必须绑定具体审批 Task Run ID；旧页面提交被拒绝。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
 
-超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。Approval Task 没有审批等待时限。
+超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。超时按单轮 CLI 运行计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
 
 重试支持两种粒度：
 

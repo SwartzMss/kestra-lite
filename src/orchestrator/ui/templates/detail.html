@@ -17,7 +17,7 @@
 {% endblock %}
 {% block content %}
 {% macro artifact_row(artifact, show_metadata=true) %}
-      <li data-artifact-id="{{ artifact.id }}">
+      <li id="artifact-row-{{ artifact.id }}" data-artifact-id="{{ artifact.id }}">
         <div class="artifact-row">
           <span class="artifact-name">{{ icon('file') }} {{ '最终结果' if artifact.task_type == 'workflow' and artifact.name == 'Final output' else artifact.name }}</span>
           {% if show_metadata %}<small class="muted">{{ artifact.size_label }} · 尝试 {{ artifact.attempt or 1 }}</small>{% endif %}
@@ -57,8 +57,7 @@
     <p class="muted">当前任务：{{ pending_input.phase_name }} · 第 {{ pending_input.turn }} 轮</p>
     <pre>{{ pending_input.message }}</pre>
     {# 本轮正文已在上方展示，轮次副本仍保留在产物页。 #}
-    {% set turn_copy = pending_input.phase_name ~ " - 第 " ~ pending_input.turn ~ " 轮.md" %}
-    {% set business_artifacts = pending_input.artifacts | rejectattr('name', 'equalto', turn_copy) | list %}
+    {% set business_artifacts = pending_input.artifacts | rejectattr('id', 'equalto', pending_input.turn_artifact_id) | list %}
     {% if business_artifacts %}
     <ul class="artifact-list pending-artifacts">
       {% for artifact in business_artifacts %}{{ artifact_row(artifact_by_id.get(artifact.id, artifact), false) }}{% endfor %}
@@ -260,9 +259,11 @@
 
   function renderArtifacts(artifacts) {
     if (!artifactList) return;
-    artifactList.replaceChildren();
+    if (artifacts.length) document.getElementById("no-artifacts")?.remove();
     for (const artifact of artifacts) {
+      if (document.getElementById("artifact-row-" + artifact.id)) continue;
       const item = document.createElement("li");
+      item.id = "artifact-row-" + artifact.id;
       item.dataset.artifactId = String(artifact.id);
       const row = document.createElement("div");
       row.className = "artifact-row";
@@ -298,7 +299,7 @@
     }
     const count = document.getElementById("artifact-count");
     if (count) count.textContent = artifacts.length + " 个文件";
-    if (!artifacts.length) addText(artifactList, "li", "muted", "暂无产物。");
+
   }
 
   root.addEventListener("click", async event => {

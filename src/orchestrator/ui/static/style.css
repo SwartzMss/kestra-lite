@@ -309,7 +309,7 @@ summary { cursor: pointer; }
 .task-run-heading .state { font-size: .78rem; }
 .event-stream { min-height: 10rem; max-height: 38rem; overflow: auto; white-space: pre-wrap; }
 .artifact-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
-.artifact-list li { display: grid; gap: .65rem; min-width: 0; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
+.artifact-list > li { display: grid; gap: .65rem; min-width: 0; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
 .artifact-row { display: grid; grid-template-columns: minmax(0, 1fr) 11rem 7rem; align-items: center; gap: .8rem; min-width: 0; }
 .artifact-name { min-width: 0; overflow-wrap: anywhere; }
 .artifact-row > small { text-align: end; font-variant-numeric: tabular-nums; }

@@ -305,6 +305,12 @@ def execution_detail(
             pending_input = json.loads(execution["pending_input_json"])
         except (TypeError, ValueError):
             pending_input = None
+    if pending_input and pending_input.get("kind") == "skill_interaction" and "turn_artifact_id" not in pending_input:
+        # Older pending requests identify the generated copy by its archive path.
+        filename = f"task-run-{pending_input['task_run_id']}-turn-{pending_input['turn']}.md"
+        pending_input["turn_artifact_id"] = next(
+            (row["id"] for row in artifacts if Path(row["path"]).name == filename), None
+        )
     return templates.TemplateResponse(
         request=request,
         name="detail.html",
