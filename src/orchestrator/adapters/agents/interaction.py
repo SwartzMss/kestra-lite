@@ -46,12 +46,83 @@ def session_from_event(line):
     return None
 
 
-def parse_turn(raw, session_id):
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _skip_quoted_string(raw, start):
+    index = start + 1
+    while index < len(raw):
+        if raw[index] == "\\":
+            index += 2
+        elif raw[index] == '"':
+            return index + 1
+        else:
+            index += 1
+    return len(raw)
+
+
+def _extract_json(raw):
+    """Extract exactly one status envelope from strict JSON or mixed prose/Markdown output."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise RuntimeError("TRAE CLI returned an empty structured Skill output.")
+
+    decoder = json.JSONDecoder(
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_json_constant,
+    )
     try:
-        value = json.loads(raw)
-    except ValueError as error:
-        raise RuntimeError("TRAE CLI returned invalid structured Skill output.") from error
+        value = json.loads(
+            raw,
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_json_constant,
+        )
+    except (TypeError, ValueError):
+        value = None
+    if isinstance(value, dict):
+        return value
+
+    candidates = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == '"':
+            # Do not mistake a JSON example quoted inside prose for the actual response.
+            index = _skip_quoted_string(raw, index)
+            continue
+        if char not in "{[":
+            index += 1
+            continue
+        try:
+            candidate, end = decoder.raw_decode(raw, index)
+        except (TypeError, ValueError):
+            index += 1
+            continue
+        if isinstance(candidate, dict) and ({"status", "message"} & candidate.keys()):
+            candidates.append(candidate)
+        # Skip nested objects and braces inside message strings; only inspect sibling values.
+        index = end
+
+    if len(candidates) > 1:
+        raise RuntimeError("TRAE CLI returned multiple structured Skill outputs; refusing ambiguous status.")
+    if not candidates:
+        raise RuntimeError("TRAE CLI returned invalid structured Skill output.")
+    return candidates[0]
+
+
+def parse_turn(raw, session_id):
+    value = _extract_json(raw)
     if (not isinstance(value, dict) or set(value) != {"status", "message"}
+            or value["status"] not in {"completed", "awaiting_input", "failed"}
             or not isinstance(value["message"], str) or not value["message"].strip()):
         raise RuntimeError("Invalid structured Skill output.")
     if value["status"] == "failed":

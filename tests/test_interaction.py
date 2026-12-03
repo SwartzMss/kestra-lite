@@ -24,6 +24,74 @@ class InteractionTests(unittest.TestCase):
             with self.subTest(raw=raw, sid=sid), self.assertRaises((ValueError, RuntimeError)):
                 parse_turn(raw, sid)
 
+    def test_parse_turn_extracts_json_fence_after_prose(self):
+        raw = """资料收集摘要：已经扫描模块接口并整理出待确认项。
+```json
+{"status":"awaiting_input","message":"请确认收集结果"}
+```
+"""
+        self.assertEqual(parse_turn(raw, "session-1"),
+                         SkillTurn("awaiting_input", "请确认收集结果", "session-1"))
+
+    def test_parse_turn_extracts_plain_fence_and_tolerates_prose_braces(self):
+        raw = """已分析 {module} 模块，字段说明见下文。
+```
+{"status":"completed","message":"完成，保留 {request_id} 原样"}
+```
+"""
+        self.assertEqual(parse_turn(raw, "session-1"),
+                         SkillTurn("completed", "完成，保留 {request_id} 原样", "session-1"))
+
+    def test_parse_turn_accepts_json_embedded_in_prose(self):
+        raw = '收集已完成，下面是本轮状态： {"status":"awaiting_input","message":"请确认 {A, B}"}'
+        self.assertEqual(parse_turn(raw, "session-1"),
+                         SkillTurn("awaiting_input", "请确认 {A, B}", "session-1"))
+
+    def test_parse_turn_rejects_multiple_status_objects(self):
+        raw = """示例：
+```json
+{"status":"completed","message":"example"}
+```
+实际结果：
+```json
+{"status":"awaiting_input","message":"confirm"}
+```
+"""
+        with self.assertRaisesRegex(RuntimeError, "multiple structured"):
+            parse_turn(raw, "session-1")
+
+    def test_parse_turn_rejects_partial_extra_and_duplicate_fields(self):
+        invalid = [
+            '{"status":"completed"}',
+            '{"status":"unknown","message":"x"}',
+            '{"status":"completed","message":"x","extra":true}',
+            '{"status":"completed","status":"awaiting_input","message":"x"}',
+            '{"status":"completed","message":"x","nested":{"key":NaN}}',
+        ]
+        for raw in invalid:
+            with self.subTest(raw=raw), self.assertRaises(RuntimeError):
+                parse_turn(raw, "session-1")
+
+    def test_parse_turn_ignores_quoted_json_example(self):
+        raw = '说明："{"status":"completed","message":"example"}"。\n实际状态： {"status":"awaiting_input","message":"confirm"}'
+        self.assertEqual(parse_turn(raw, "session-1"),
+                         SkillTurn("awaiting_input", "confirm", "session-1"))
+
+    def test_interactive_prompt_requires_one_plain_json_object(self):
+        prompt = TraeAdapter._build_prompt({
+            "id": 1, "task_run_id": 2, "skill_name": "test", "prompt": "work",
+            "interactive": True,
+        }, "python event_cli.py")
+        prompt += (
+            '\\n本轮最终回复必须且只能是一个 JSON 对象，格式为 '
+            '{"status":"awaiting_input","message":"用户可读正文"}。'
+            'status 必须且只能从 awaiting_input、completed、failed 中选择一个；'
+            'message 必须是非空字符串。不要输出 JSON 之外的文字。'
+        )
+        self.assertIn('"status":"awaiting_input"', prompt)
+        self.assertIn("不要输出 JSON 之外的文字", prompt)
+        self.assertIn("status 必须且只能从 awaiting_input、completed、failed 中选择一个", prompt)
+
     def test_resume_syntax_requires_explicit_help_support(self):
         self.assertEqual(resume_candidates("Commands:\n  resume   Resume a session", ""), ["subcommand"])
         self.assertEqual(resume_candidates("Options:\n  --resume <SESSION_ID>", ""), ["exec-option"])

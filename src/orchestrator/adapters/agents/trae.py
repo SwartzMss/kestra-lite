@@ -56,7 +56,15 @@ class TraeAdapter(AgentAdapter):
         if interactive:
             if expected_session:
                 prompt = "用户对上一轮请求的真实回复：\n" + state["reply"] + "\n请在原会话中按 Skill 说明继续，仅完成当前 Task。"
-            prompt += "\n\n每轮返回符合 JSON Schema 的结果：需要用户回复时 status=awaiting_input，真正完成时 status=completed，失败时 status=failed；message 为用户可读正文。不得自行代替用户确认，不得将等待确认标记为完成。"
+            prompt += (
+                '\n\n本轮最终回复必须且只能是一个 JSON 对象，格式为 '
+                '{"status":"awaiting_input","message":"用户可读正文"}。'
+                'status 必须且只能从 awaiting_input、completed、failed 中选择一个；'
+                'message 必须是非空字符串。不要输出 JSON 之外的文字，不要使用 Markdown 代码围栏，'
+                '不要先写摘要再给 JSON；整个最终消息必须能被 json.loads 直接解析。'
+                '需要用户回复时使用 awaiting_input，当前 Task 真正完成时使用 completed，执行失败时使用 failed。'
+                '不得自行代替用户确认，不得将等待确认标记为完成。'
+            )"
         exec_args = ["exec"]
         if interactive:
             mode = self._preflight(executable, on_output)
