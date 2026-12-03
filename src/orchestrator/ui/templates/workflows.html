@@ -47,13 +47,13 @@
       <noscript><p class="error-text">工作流定义编辑器需要启用 JavaScript。</p></noscript>
     </form>
   </section>
-  <script src="/static/workflow-builder.js?v=1955a81eb39d" defer></script>
+  <script src="/static/workflow-builder.js?v=15ff3dbf59c6" defer></script>
   {% else %}
   <section class="surface execution-list">
     <div class="section-heading"><h2>Workflow 列表</h2><span class="muted">{{ workflows|length }} 个</span></div>
     <div class="table-scroll" role="region" aria-label="Workflow 列表" tabindex="0">
       <table>
-        <thead><tr><th scope="col">Workflow</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">Workflow</th><th scope="col">Task 数量</th><th scope="col">Execution 次数</th><th scope="col">最近执行</th><th scope="col" class="workflow-actions-column">操作</th></tr></thead>
         <tbody>
         {% for item in workflows %}
         <tr>
@@ -61,7 +61,7 @@
           <td>{{ item.task_count }}</td>
           <td>{{ item.execution_count }}</td>
           <td>{{ item.last_execution_at|beijing_time }}</td>
-          <td>
+          <td class="workflow-action-cell">
             <form class="workflow-row-actions" method="post" action="/workflows/{{ item.id }}/executions">
               <input type="hidden" name="token" value="{{ csrf }}">
               <button class="ghost" type="submit">{{ icon('play') }} 运行</button>

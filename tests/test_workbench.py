@@ -557,6 +557,79 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
         self.assertTrue(any(a["name"] == "Final output" for a in store.get_artifacts(execution_id)))
 
+    def test_worker_collects_only_changed_declared_files_for_each_task(self):
+        workspace = self.data_dir / "workspace"
+        reports = workspace / "reports"
+        reports.mkdir(parents=True)
+        (reports / "input.pdf").write_bytes(b"unchanged")
+        rules = ["*.xlsx", "report.xlsx", "reports/*.pdf"]
+        workflow_id = store.create_workflow("reports", [
+            {"id": "first", "skill": "skill-a", "output_files": rules},
+            {"id": "second", "skill": "skill-b", "output_files": rules, "depends_on": ["first"]},
+        ])
+        run = store.create_workflow_execution(workflow_id, str(workspace))
+        downstream_files = []
+
+        class Adapter:
+            def run(self, task, on_output):
+                if task["skill_name"] == "skill-a":
+                    (workspace / "report.xlsx").write_bytes(b"first")
+                    def report(path):
+                        return web_module.receive_agent_event(
+                            run, web_module.AgentEvent(event="artifact", task_run_id=task["task_run_id"], path=path),
+                            authorization="Bearer " + task["event_token"],
+                        )["artifact_id"]
+
+                    report("report.xlsx")
+                    (reports / "summary.pdf").write_bytes(b"draft")
+                    report("reports/summary.pdf")
+                    (workspace / "scratch.txt").write_text("temporary")
+                    (reports / "summary.pdf").write_bytes(b"old")
+                else:
+                    downstream_files.extend(task["dependency_outputs"][0]["artifacts"])
+                    path = reports / "summary.pdf"
+                    old = path.stat()
+                    path.write_bytes(b"new")
+                    os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+                return "done"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=Adapter()):
+            execute(store.claim())
+        self.assertEqual(store.get_execution(run)["status"], "succeeded")
+        archives = store.get_artifacts(run)
+        self.assertEqual([a["name"] for a in archives].count("report.xlsx"), 1)
+        pdf = [a for a in archives if a["name"] == "reports/summary.pdf"]
+        self.assertEqual({Path(a["path"]).read_bytes() for a in pdf}, {b"old", b"new"})
+        self.assertEqual(len({a["task_run_id"] for a in pdf}), 2)
+        self.assertFalse(any(a["name"] in {"scratch.txt", "reports/input.pdf"} for a in archives))
+        self.assertEqual([a["name"] for a in downstream_files].count("report.xlsx"), 1)
+        draft = next(a for a in downstream_files if a["name"] == "summary.pdf")
+        self.assertEqual(Path(draft["path"]).read_bytes(), b"draft")
+        self.assertIn("reports/summary.pdf", [a["name"] for a in downstream_files])
+        self.assertEqual(len(list((store.DATA / "artifacts" / str(run)).iterdir())), len(archives))
+        self.assertEqual(Path(web_module.download_artifact(run, pdf[0]["id"]).filename).name, "summary.pdf")
+
+    @unittest.skipUnless(os.name == "nt", "Windows file handle validation")
+    def test_archive_rejects_mismatched_open_handle_before_reading(self):
+        from orchestrator import output_files
+
+        workspace = self.data_dir / "workspace"
+        workspace.mkdir()
+        source = workspace / "report.xlsx"
+        source.write_bytes(b"sample")
+        archive = self.data_dir / "staging"
+        with patch.object(output_files, "_windows_handle_path", return_value=self.data_dir / "other.xlsx"), \
+                patch.object(output_files, "fingerprint") as read:
+            with self.assertRaises(ValueError), output_files.archive_file(workspace, source, archive, source.name):
+                self.fail("unexpected archive")
+        read.assert_not_called()
+        self.assertEqual(list(archive.iterdir()), [])
+
+    def test_output_file_patterns_reject_paths_outside_workspace(self):
+        for pattern in ["../secret", "/absolute/report.xlsx", r"C:\temp\file", r"..\file", "**/*.pdf"]:
+            with self.subTest(pattern=pattern), self.assertRaises(ValueError):
+                store.validate_workflow_tasks([{"id": "run", "skill": "skill-a", "output_files": [pattern]}])
+
     def test_deleted_workflow_blocks_launch_and_preserves_executions(self):
         execution, task = self.create_and_claim()
         workflow_id = execution["workflow_id"]

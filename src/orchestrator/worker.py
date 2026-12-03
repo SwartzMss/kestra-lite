@@ -10,6 +10,7 @@ from pathlib import Path
 
 from orchestrator.adapters.agents import get_agent_adapter
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
+from orchestrator import output_files
 from orchestrator.skills import resolve_skill
 from orchestrator.storage import store
 
@@ -180,6 +181,9 @@ def execute(execution):
             skill = resolve_skill(definition["skill"])
             task_execution["skill_path"] = skill["path"]
             adapter = get_agent_adapter(definition["agent"])
+            patterns = definition.get("output_files", [])
+            workspace = Path(task_execution["workspace"]).resolve()
+            before = output_files.snapshot(workspace, patterns)
             output = adapter.run(task_execution, record_output)
             if _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
@@ -194,6 +198,15 @@ def execute(execution):
                 raise RuntimeError(
                     "TRAE CLI returned an empty final message; Task cannot succeed without output."
                 )
+            if patterns:
+                after = output_files.snapshot(workspace, patterns)
+                archive_dir = store.DATA / "artifacts" / str(execution_id)
+                with output_files.archive_changes(workspace, before, after, archive_dir) as records:
+                    if records:
+                        _retry_sqlite_busy(
+                            lambda: store.add_artifacts(execution_id, task_run_id, records),
+                            "register task output files",
+                        )
             _write_artifact(
                 execution_id,
                 task_run_id,

@@ -68,7 +68,8 @@
     return JSON.stringify(tasks.map(task => {
       const common = {id: task.id, type: task.type, name: taskName(task), depends_on: [...task.depends_on]};
       return task.type === "approval" ? {...common, message: task.message} :
-        {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds};
+        {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
+          ...(task.output_files?.length ? {output_files: task.output_files} : {})};
     }), null, pretty ? 2 : 0);
   }
 
@@ -202,6 +203,14 @@
         const prompt = input(task, "prompt", "textarea", 20000);
         prompt.placeholder = "留空时按 Skill 的说明执行";
         field(card, "Prompt（选填）", prompt, task.id + "-prompt");
+        const outputs = element("textarea");
+        outputs.rows = 2;
+        outputs.placeholder = "每行一个，例如 *.xlsx 或 reports/*.pdf";
+        outputs.value = (task.output_files || []).join("\n");
+        outputs.addEventListener("input", () => {
+          edit(task, "output_files", outputs.value.split("\n").map(line => line.trim()).filter(Boolean));
+        });
+        field(card, "输出文件（选填）", outputs, task.id + "-outputs");
         const timeout = input(task, "timeout_seconds", "number");
         timeout.min = "1"; timeout.max = "86400"; timeout.step = "1"; timeout.placeholder = "不限制";
         field(card, "超时（秒，选填）", timeout, task.id + "-timeout");
