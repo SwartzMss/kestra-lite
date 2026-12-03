@@ -59,11 +59,29 @@ def parse_turn(raw, session_id):
     return SkillTurn(value["status"], value["message"], session_id)
 
 
-def resume_arguments(help_text, session_id):
-    """Only try an explicit resume syntax advertised by this installed exec help."""
+def resume_candidates(exec_help, global_help):
+    """Return only syntaxes advertised by the installed CLI; help is not proof of resume semantics."""
+    option = r"(?m)^\s*(?:-[A-Za-z],\s*)?--resume(?:[\s=\[]|$)"
+    modes = []
+    if re.search(r"(?m)^\s+resume\s{2,}\S", exec_help):
+        modes.append("subcommand")
+    if re.search(option, exec_help):
+        modes.append("exec-option")
+    if re.search(option, global_help):
+        modes.append("global-option")
+    return modes
+
+
+def resume_command(mode, session_id):
     validate_session_id(session_id)
-    if re.search(r"(?m)^\s+resume\s{2,}\S", help_text):
-        return ["resume", session_id]
-    if re.search(r"(?m)^\s+(?:-[A-Za-z],\s*)?--resume(?:[\s=\[]|$)", help_text):
-        return ["--resume=" + session_id]
-    raise RuntimeError("本机 traecli exec --help 未声明非交互式 resume；无法安全恢复原会话。请保留日志并验证 CLI 能力。")
+    if mode == "subcommand":
+        return ["exec", "resume", session_id]
+    if mode == "exec-option":
+        return ["exec", "--resume=" + session_id]
+    if mode == "global-option":
+        return ["--resume=" + session_id, "exec"]
+    raise ValueError("Unsupported resume mode.")
+
+
+def has_exec_schema(help_text):
+    return "--output-schema" in help_text and "--json" in help_text

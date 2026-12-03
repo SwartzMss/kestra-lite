@@ -627,7 +627,7 @@ def claim():
                 continue
 
             root_claimed = db.execute(
-                """UPDATE task_runs SET status = 'running', started_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                """UPDATE task_runs SET status = 'running', started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))
                    WHERE id = ? AND status = 'queued'""",
                 (root["id"],),
             )
@@ -657,12 +657,14 @@ def _task_artifacts(db, execution_id, task):
     result = {}
     while task and task["id"] not in visited:
         visited.add(task["id"])
+        output = json.loads(task["output_json"] or "{}")
+        active = output.get("active_artifact_ids")
         for row in db.execute(
             "SELECT id, name, path FROM artifacts WHERE execution_id = ? AND task_run_id = ? ORDER BY id",
             (execution_id, task["id"]),
         ):
-            result[row["id"]] = dict(row)
-        output = json.loads(task["output_json"] or "{}")
+            if active is None or row["id"] in active:
+                result[row["id"]] = dict(row)
         source_id = task["reused_from_task_run_id"] or output.get("approved_task_run_id")
         if not source_id:
             break
@@ -761,7 +763,16 @@ def claim_next_task(execution_id):
         return result
 
 
-def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn):
+def task_file_versions(task_run_id):
+    """All archived source versions; resolve the active digest against the actual workspace."""
+    with connection() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT source_path, digest, artifact_id FROM artifact_sources WHERE task_run_id = ?",
+            (task_run_id,),
+        )]
+
+
+def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *, active_artifact_ids=None):
     """Suspend a Skill Task between CLI invocations, not between Workflow nodes."""
     from orchestrator.adapters.agents.interaction import validate_session_id
 
@@ -789,9 +800,14 @@ def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn
                    "phase_id": definition["id"], "phase_name": task["name"],
                    "request_id": secrets.token_urlsafe(24), "turn": turn, "message": message,
                    "artifacts": [{"id": item["id"], "name": item["name"]}
-                                 for item in _task_artifacts(db, execution_id, task)]}
+                                 for item in db.execute("SELECT id, name FROM artifacts WHERE execution_id = ? AND task_run_id = ? ORDER BY id",
+                                                        (execution_id, task_run_id))
+                                 if active_artifact_ids is None or item["id"] in active_artifact_ids]}
+        output = {"text": message, "interaction": state}
+        if active_artifact_ids is not None:
+            output["active_artifact_ids"] = active_artifact_ids
         db.execute("UPDATE task_runs SET status = 'waiting', output_json = ? WHERE id = ?",
-                   (json.dumps({"text": message, "interaction": state}, ensure_ascii=False), task_run_id))
+                   (json.dumps(output, ensure_ascii=False), task_run_id))
         db.execute("UPDATE task_runs SET status = 'waiting' WHERE id = ?", (root["id"],))
         db.execute("""UPDATE executions SET status = 'awaiting_input', pending_input_json = ?,
                    event_token_hash = '' WHERE id = ?""", (json.dumps(pending, ensure_ascii=False), execution_id))
@@ -984,7 +1000,7 @@ def _finish_agent_steps(db, task_run_id, status, error):
     )
 
 
-def complete_task_run(execution_id, task_run_id, output_text, *, interaction=None):
+def complete_task_run(execution_id, task_run_id, output_text, *, interaction=None, active_artifact_ids=None):
     with connection(write=True) as db:
         execution = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
@@ -1009,7 +1025,9 @@ def complete_task_run(execution_id, task_run_id, output_text, *, interaction=Non
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-            (json.dumps({"text": output_text, **({"interaction": interaction} if interaction else {})}, ensure_ascii=False), task_run_id),
+            (json.dumps({"text": output_text, **({"interaction": interaction} if interaction else {}),
+                         **({"active_artifact_ids": active_artifact_ids} if active_artifact_ids is not None else {})},
+                        ensure_ascii=False), task_run_id),
         )
         _finish_agent_steps(
             db, task_run_id, "cancelled", "Agent finished before reporting this step as complete."

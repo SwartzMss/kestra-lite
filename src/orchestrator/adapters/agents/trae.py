@@ -16,7 +16,9 @@ from orchestrator.adapters.agents.base import (
     AgentExecutionCancelled,
 )
 from orchestrator.config import web_base_url
-from orchestrator.adapters.agents.interaction import TURN_SCHEMA, parse_turn, session_from_event, resume_arguments
+from orchestrator.adapters.agents.interaction import (
+    TURN_SCHEMA, parse_turn, session_from_event, resume_candidates, resume_command, has_exec_schema,
+)
 
 
 POST_EXIT_DRAIN_SECONDS = 1.0
@@ -55,14 +57,11 @@ class TraeAdapter(AgentAdapter):
             if expected_session:
                 prompt = "用户对上一轮请求的真实回复：\n" + state["reply"] + "\n请在原会话中按 Skill 说明继续，仅完成当前 Task。"
             prompt += "\n\n每轮返回符合 JSON Schema 的结果：需要用户回复时 status=awaiting_input，真正完成时 status=completed，失败时 status=failed；message 为用户可读正文。不得自行代替用户确认，不得将等待确认标记为完成。"
-        resume_args = []
-        if expected_session:
-            try:
-                help_result = subprocess.run([executable, "exec", "--help"], capture_output=True, text=True,
-                                             encoding="utf-8", errors="replace", timeout=15, check=True)
-            except (OSError, subprocess.SubprocessError) as error:
-                raise RuntimeError("无法验证 TRAE CLI 非交互式恢复能力。") from error
-            resume_args = resume_arguments(help_result.stdout + "\n" + help_result.stderr, expected_session)
+        exec_args = ["exec"]
+        if interactive:
+            mode = self._preflight(executable, on_output)
+            if expected_session:
+                exec_args = resume_command(mode, expected_session)
 
         with TemporaryDirectory(prefix="kestra-lite-") as directory:
             output_path = Path(directory) / "last-message.md"
@@ -72,8 +71,7 @@ class TraeAdapter(AgentAdapter):
                 sandbox_mode,
                 "--ask-for-approval",
                 "never",
-                "exec",
-                *resume_args,
+                *exec_args,
                 "--json",
                 "--skip-git-repo-check",
                 "--output-last-message",
@@ -196,8 +194,40 @@ class TraeAdapter(AgentAdapter):
             if not output:
                 raise RuntimeError("TRAE CLI 返回了空的最终消息。")
             if interactive:
-                return parse_turn(output, session_id)
+                try:
+                    if not session_id:
+                        raise RuntimeError("TRAE CLI JSONL 缺少可识别的 Session ID；请检查 thread.started/session.started 事件。")
+                    return parse_turn(output, session_id)
+                except (ValueError, RuntimeError):
+                    on_output("[Kestra Lite] 未能解析交互结果，原始最终消息：" + output[:12000])
+                    raise
             return output
+
+    @staticmethod
+    def _preflight(executable, on_output):
+        """Probe argument parsing with --help only; never start a model turn during detection."""
+        def read_help(args):
+            try:
+                result = subprocess.run([executable, *args, "--help"], capture_output=True,
+                                        text=True, encoding="utf-8", errors="replace", timeout=8)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise RuntimeError("无法读取 TRAE CLI 帮助，请验证 CLI 版本及安装。") from error
+            return result.returncode, result.stdout + "\n" + result.stderr
+
+        code, exec_help = read_help(["exec"])
+        if code or not has_exec_schema(exec_help):
+            raise RuntimeError("本机 traecli exec --help 未确认 --json / --output-schema，无法启动多轮交互。")
+        _, global_help = read_help([])
+        candidates = resume_candidates(exec_help, global_help)
+        for mode in candidates:
+            args = resume_command(mode, "kestra-help-probe")
+            code, help_text = read_help(args)
+            if code == 0 and has_exec_schema(help_text):
+                on_output("[Kestra Lite] CLI 多轮交互参数预检通过：" + mode + "（仅验证帮助解析，实际恢复仍需验证）")
+                return mode
+        on_output("[Kestra Lite] exec --help：\n" + exec_help[:6000])
+        on_output("[Kestra Lite] traecli --help：\n" + global_help[:6000])
+        raise RuntimeError("本机 TRAE CLI 未确认支持非交互式 resume；已在首轮执行前停止。请查看日志中的 CLI 帮助。")
 
     @staticmethod
     def _terminate_process(process):
