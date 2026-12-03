@@ -70,6 +70,7 @@ def _task_io(raw, *, is_output=False):
         visible = {
             "skill": value.get("skill"),
             "prompt": value.get("prompt") or "未填写",
+            "执行模式": "多轮交互（实验）" if value.get("interactive") else None,
             "输出文件": "\n".join(value.get("output_files", [])),
             "depends_on": value.get("depends_on") or "无",
             "timeout_seconds": value.get("timeout_seconds") or "不限时",
@@ -140,6 +141,11 @@ def flow_view(execution, task_runs, confirmations=None):
                     duration_label = "< 1s"
                 else:
                     duration_label = _duration_text(duration)
+            active_label = None
+            if definition.get("interactive"):
+                interaction = json.loads(task["output_json"] or "{}").get("interaction", {})
+                if isinstance(interaction.get("active_seconds"), (int, float)):
+                    active_label = _duration_text(interaction["active_seconds"])
             rows.append({
                 **task,
                 "depth": depth,
@@ -150,6 +156,8 @@ def flow_view(execution, task_runs, confirmations=None):
                 "start_time": started,
                 "duration": duration,
                 "duration_label": duration_label,
+                "interactive": bool(definition.get("interactive")),
+                "active_label": active_label,
                 "input_view": _task_io(task["input_json"]),
                 "output_view": _task_io(task["output_json"], is_output=True),
             })

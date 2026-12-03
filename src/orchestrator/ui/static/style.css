@@ -132,7 +132,10 @@ fieldset label { margin-inline-end: .8rem; }
   border: 1px solid var(--input-line); border-inline-start: 3px solid var(--run-color);
   border-radius: var(--radius); background: var(--surface);
 }
-.flow-node-name { display: flex; align-items: center; gap: .55rem; color: var(--text); overflow-wrap: anywhere; }
+.flow-node-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .55rem; min-width: 0; }
+.flow-node-name { display: flex; align-items: center; gap: .55rem; min-width: 0; max-width: 100%; color: var(--text); overflow-wrap: anywhere; }
+.flow-node-name strong { min-width: 0; }
+.flow-node-kind { flex: 0 0 auto; color: var(--dim); border: 1px solid var(--input-line); border-radius: .3rem; padding: .08rem .4rem; font-size: .75rem; line-height: 1.4; white-space: nowrap; }
 .flow-topology.single-step .flow-node { background: var(--canvas); }
 .phase-flow { container-type: inline-size; }
 .phase-flow-label { margin-block: 0 .8rem; font-weight: 600; }
@@ -309,8 +312,30 @@ summary { cursor: pointer; }
 .task-run-heading .state { font-size: .78rem; }
 .event-stream { min-height: 10rem; max-height: 38rem; overflow: auto; white-space: pre-wrap; }
 .artifact-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
-.artifact-list li { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
-.artifact-list li small { margin-inline-start: auto; }
+.artifact-list > li { display: grid; gap: .65rem; min-width: 0; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
+.artifact-row { display: grid; grid-template-columns: minmax(0, 1fr) 11rem 7rem; align-items: center; gap: .8rem; min-width: 0; }
+.artifact-name { min-width: 0; overflow-wrap: anywhere; }
+.artifact-row > small { text-align: end; font-variant-numeric: tabular-nums; }
+.artifact-actions { display: flex; align-items: center; justify-content: flex-end; gap: .7rem; }
+.pending-artifacts .artifact-row { grid-template-columns: minmax(0, 1fr) auto; }
+.artifact-actions button { min-height: 1.9rem; padding: .15rem .55rem; font-size: .84rem; }
+.artifact-preview { min-width: 0; max-width: 100%; padding: .9rem; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); background: var(--canvas); overflow: auto; }
+.artifact-preview[hidden] { display: none; }
+.markdown-preview { min-width: 0; color: var(--text); line-height: 1.7; overflow-wrap: anywhere; }
+.markdown-preview > :first-child { margin-top: 0; }
+.markdown-preview > :last-child { margin-bottom: 0; }
+.markdown-preview h1, .markdown-preview h2, .markdown-preview h3,
+.markdown-preview h4, .markdown-preview h5, .markdown-preview h6 { margin: 1.15em 0 .5em; line-height: 1.35; }
+.markdown-preview p, .markdown-preview ul, .markdown-preview ol { margin-block: .65em; }
+.markdown-preview ul, .markdown-preview ol { padding-inline-start: 1.5rem; }
+.markdown-preview blockquote { margin: .8rem 0; padding: .2rem .9rem; border-inline-start: 3px solid var(--input-line); color: var(--muted); }
+.markdown-preview pre { max-width: 100%; overflow: auto; white-space: pre; }
+.markdown-preview code:not(pre code) { padding: .12rem .3rem; border-radius: .25rem; background: var(--raised); font-family: var(--mono); }
+.markdown-preview table { display: block; max-width: 100%; overflow-x: auto; white-space: normal; }
+.markdown-preview th, .markdown-preview td { white-space: normal; }
+.markdown-preview img { max-width: 100%; height: auto; }
+.markdown-preview a { overflow-wrap: anywhere; }
+.artifact-text-preview { max-height: 32rem; overflow: auto; }
 .state.queued .state-dot { background: #8986a2; }
 .state.running .state-dot { background: #6563f3; }
 .state.succeeded .state-dot { background: var(--success); }
@@ -319,7 +344,11 @@ summary { cursor: pointer; }
 .state-dot { width: .48rem; height: .48rem; border-radius: 50%; display: inline-block; }
 @media (max-width: 43rem) {
   .section-heading { padding-inline: .75rem; }
-  .artifact-list li small { margin-inline-start: 0; }
+  .artifact-row { grid-template-columns: minmax(0, 1fr) auto; gap: .45rem .8rem; }
+  .artifact-row > .artifact-name { grid-column: 1 / -1; }
+  .artifact-row > small { text-align: start; }
+  .artifact-actions { grid-column: 2; }
+  .pending-artifacts .artifact-row > .artifact-name { grid-column: 1; }
 }
 
 

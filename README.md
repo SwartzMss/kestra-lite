@@ -62,7 +62,7 @@ python3 -m venv .venv
 - **确认并继续**：意见可留空。最终稿节点会收到草案和确认意见。
 - **退回上游任务修改**：填写具体修改要求，例如「补上活动开始时间」。Worker 会把上一版草案和意见交给上游 Skill 重跑，之后再次等待确认。各次尝试的产物均可追溯。
 
-每个 Workflow 支持 1–20 个节点。一个 Skill Task 对应一次 TRAE CLI 调用，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，可以在 Workflows 列表中编辑已保存的流程，改动适用于之后新建的执行。
+每个 Workflow 支持 1–20 个节点。默认一个 Skill Task 对应一次 TRAE CLI 调用，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，可以在 Workflows 列表中编辑已保存的流程，改动适用于之后新建的执行。
 
 ## 接入自己的 Skill
 
@@ -76,15 +76,30 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 
 **脚本和资源随 Skill 安装，任务输出写入工作区。** Worker 将选中的 `SKILL.md` 绝对路径传给 TRAE CLI。例如，Skill 的 `scripts/collect.py` 可以按自身位置读取随附样例，再把 `report.csv` 写到当前工作目录。同一次 Execution 的节点、审批恢复和重试都使用这个工作区；再次点击「运行」会创建新的空目录。
 
+新建 Execution 同时分配独立的 `scratch/run-*`（位于数据目录下，与工作区分离）。平台在首轮、用户回复后恢复及自动续跑时注入目录约定和环境变量 `KESTRA_WORKSPACE`、`KESTRA_SCRATCH`。Git clone、源码副本和临时下载放在 Scratch，业务文档及声明产物写入 Workspace；不改变工作目录或系统 TEMP/TMP。Scratch 在等待回复、失败及重试期间保留，删除 Execution 时独立清理，失败在下次启动重试。已有执行记录不迁移临时文件或自动分配新 Scratch。Windows 沿用现有 CLI 沙箱策略；Unix 不扩大实际沙箱权限，如果 CLI 无法写入独立 Scratch，需要报告限制，独立目录的实机可写性尚需验证。
+
 | 想得到的结果 | Skill 如何配合 |
 | --- | --- |
 | 自动保存最终文本 | 返回非空的最终消息。Worker 自动归档为 `<任务名> - 输出.md`，整次执行另有 `最终结果.md`。直接下游节点会收到上游文本和归档文件引用。 |
 | 下载 Excel、图片等文件 | 在 Skill Task 的「输出文件」中每行填一个相对路径或文件名模式，如 `*.xlsx`、`reports/*.pdf`。Worker 在任务成功返回正文后归档本任务新增或内容有变化的匹配文件；同一路径匹配多条规则只收集一次。目录名需明确，文件名支持通配符。没有匹配文件时正常继续，单文件上限为 50 MiB。 |
 | 在「流程」中显示 Skill 内部进度 | 使用同一事件工具调用 `step-start`、`step-complete` 或 `step-fail`。普通 Skill 只返回最终消息也可以运行。 |
 
-归档文件可在「产物」页下载，依赖该任务的节点也会收到归档引用。已有 Skill 直接向工作区写文件即可。需要在任务运行中主动登记时，仍可调用平台注入的事件工具 `artifact --path report.csv`。同一次任务尝试中，主动上报和自动收集遇到路径、内容都相同的文件时，共用一个产物。若上报后内容发生变化，最终归档会保留更新后的文件，两份内容均可下载。
+归档文件可在「产物」页下载。UTF-8 编码、大小不超过 2 MiB 的 Markdown 和纯文本还可在产物页或待回复面板直接预览。依赖该任务的节点也会收到归档引用。已有 Skill 直接向工作区写文件即可。需要在任务运行中主动登记时，仍可调用平台注入的事件工具 `artifact --path report.csv`。同一次任务尝试中，主动上报和自动收集遇到路径、内容都相同的文件时，共用一个产物。若上报后内容发生变化，最终归档会保留更新后的文件，两份内容均可下载。
 
 要检验进度上报，安装并运行 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke)，Prompt 填「运行样例脚本」。最终消息应为 `KESTRA_MULTISTAGE_SMOKE_OK: 3 items`，同时在「流程」中应看到 `read`、`validate`、`summarize` 三个子步骤均成功。
+
+## 实验功能：Skill 多轮交互
+
+本实验分支在 Skill Task 的「执行模式」中新增「多轮交互（实验）」。普通任务保持原有单轮执行，已有 Workflow 无需迁移。
+
+1. 安装 [kestra-interaction-smoke](examples/skills/kestra-interaction-smoke) 到用户级 Skill 目录。
+2. 创建只包含一个 Skill Task 的 Workflow，选择该 Skill，开启多轮交互，输出文件填入 `draft.md` 和 `final.md`（各占一行）。无需额外 Approval Task。
+3. 运行后应在概览显示第 1 轮 Skill 请求，并可预览含有 `KESTRA_INTERACTION_DRAFT` 的草稿。此时产物中还没有 `final.md`。填写确认或修改意见并提交。若 Skill 再次提问，继续回复。
+4. 确认后，同一个 Task Run 应变为成功。在「产物」页预览或下载 `final.md`，核对正文包含 `KESTRA_INTERACTION_OK`。
+
+若交互 Skill 在最终回复中返回进度状态 `in_progress`，Worker 会在原会话和工作区自动续跑一次，沿用本轮剩余超时预算。这次调用会消耗额外的 CLI 用量。续跑后仍返回该状态则任务失败。只有 `completed` 会放行下游。
+
+实验限制：TRAE CLI 官方文档明确支持 `exec --output-schema`，但未保证非交互式会话恢复语法。Adapter 在第一轮及每次恢复前读取本机帮助，探测 `exec resume`、`exec --resume`、全局 `--resume ... exec` 参数位置，仅通过帮助解析的候选才进入执行。帮助解析不是实际恢复验证，不自动开启新会话。JSONL Session ID 目前只识别 `thread.started/thread_id` 与 `session.started/session_id` 两种候选格式，实际 CLI 输出及恢复命令尚需验证。若恢复不受支持或 Session ID 缺失/不一致，Task 会明确失败；日志和已归档文件仍可查阅。等待状态可跨 Worker 重启，恢复运行中途异常退出仍按现有失败重试机制处理。超时按每轮 Skill 交互计算。时间线区分总跨度（含等待）与已结束轮次执行时间。失败时尽力保留本轮已生成的声明产物；历史版本保留在产物页，传给下游的仅为当前工作区仍存在且匹配归档摘要的文件及最终正文。
 
 ## 配置与运行记录
 
@@ -100,8 +115,8 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 
 在 Workflows 列表点击「删除」并确认后，该 Workflow 会从列表移除，已有执行仍可继续，历史记录和产物仍可查看。
 
-在「执行记录」中可以查看状态、取消执行或重试失败任务。任务级重试会复用不受影响的成功结果；整次重试会从头执行。删除已结束的执行会一并清理该次的工作区和归档产物。
+在「执行记录」中可以查看状态、取消执行或重试失败任务。任务级重试会复用不受影响的成功结果；整次重试会从头执行。删除已结束的执行会分别清理该次的工作区、临时资源和归档产物。
 
-**运行权限**：Windows 上 TRAE CLI 使用 `danger-full-access`，可访问运行账号有权限读写的其他文件，请使用可信 Skill。Linux / macOS 上新执行请求 `workspace-write`。各平台的 CLI 审批策略均为 `never`；业务上的人工确认由 Workflow 中的确认节点处理。
+**运行权限**：Windows 上 TRAE CLI 使用 `danger-full-access`，可访问运行账号有权限读写的其他文件，请使用可信 Skill。Linux / macOS 上新执行请求 `workspace-write`。各平台的 CLI 审批策略均为 `never`。多轮 Skill 提问时，在概览页填写回复以继续当前 Task；独立 Approval 节点提供确认和退回上游修改两个操作。
 
 调度规则、状态转换、重试和恢复机制见 [设计文档](DESIGN.md)。

@@ -20,17 +20,19 @@
   {% endif %}
 </section>
 {% endmacro %}
-{% set kinds = {'workflow_task': '任务', 'agent_step': '子步骤'} %}
+{% set kinds = {'workflow_task': 'Skill', 'agent_step': '子步骤'} %}
 {% macro node(task, show_dependencies=true) %}
   {% set kind = '人工确认' if task.task_kind == 'approval' else kinds.get(task.task_type) %}
   <li class="flow-node {{ task.status }}" style="--depth: {{ [task.depth, 4]|min }}" data-task-run-id="{{ task.id }}">
-    <a href="#run-{{ task.id }}" class="flow-node-name">
-      <span class="flow-node-dot" aria-hidden="true"></span><strong>{{ task.name }}</strong>
-    </a>
+    <div class="flow-node-heading">
+      <a href="#run-{{ task.id }}" class="flow-node-name">
+        <span class="flow-node-dot" aria-hidden="true"></span><strong>{{ task.name }}</strong>
+      </a>
+      {% if kind %}<span class="flow-node-kind">{{ kind }}</span>{% endif %}
+    </div>
     <span class="state {{ task.status }}">{{ statuses.get(task.status, task.status) }}</span>
-    {% if kind or task.attempt > 1 or task.confirm_after or (show_dependencies and task.prerequisites) %}
+    {% if task.attempt > 1 or task.confirm_after or (show_dependencies and task.prerequisites) %}
     <div class="flow-node-meta">
-      {% if kind %}<span>{{ kind }}</span>{% endif %}
       {% if task.attempt > 1 %}<span>第 {{ task.attempt }} 次尝试</span>{% endif %}
       {% if task.confirm_after %}{{ confirmation_label(task) }}{% endif %}
       {% if show_dependencies and task.prerequisites %}
@@ -77,7 +79,7 @@
         {% if task.confirm_after %}<small>{{ confirmation_label(task) }}</small>{% endif %}
       </th>
       <td><span class="state {{ task.status }}">{{ statuses.get(task.status, task.status) }}</span></td>
-      <td class="mono">{{ task.duration_label }}</td>
+      <td class="mono">{{ task.duration_label }}{% if task.interactive and task.duration is not none %}<br><small class="muted">含等待{% if task.active_label is not none %} · 已结束轮次执行 {{ task.active_label }}{% endif %}</small>{% endif %}</td>
       <td>{% if task.duration is not none %}<div class="gantt-track" title="第 {{ task.offset_label }} 开始，耗时 {{ task.duration_label }}"><span class="visually-hidden">第 {{ task.offset_label }} 开始</span><span class="gantt-bar" aria-hidden="true" style="--offset: {{ task.offset }}%; --width: {{ task.width }}%"></span></div>{% else %}—{% endif %}</td>
     </tr>
     <tr id="run-details-{{ task.id }}" class="gantt-detail-row" hidden>

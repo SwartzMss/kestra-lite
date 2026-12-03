@@ -69,7 +69,8 @@
       const common = {id: task.id, type: task.type, name: taskName(task), depends_on: [...task.depends_on]};
       return task.type === "approval" ? {...common, message: task.message} :
         {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
-          ...(task.output_files?.length ? {output_files: task.output_files} : {})};
+          ...(task.output_files?.length ? {output_files: task.output_files} : {}),
+          ...(task.interactive === true ? {interactive: true} : {})};
     }), null, pretty ? 2 : 0);
   }
 
@@ -203,6 +204,11 @@
         const prompt = input(task, "prompt", "textarea", 20000);
         prompt.placeholder = "留空时按 Skill 的说明执行";
         field(card, "Prompt（选填）", prompt, task.id + "-prompt");
+        const mode = element("select");
+        mode.append(new Option("单轮执行", "single"), new Option("多轮交互（实验）", "interactive"));
+        mode.value = task.interactive ? "interactive" : "single";
+        mode.addEventListener("change", () => edit(task, "interactive", mode.value === "interactive"));
+        field(card, "执行模式", mode, task.id + "-mode");
         const outputs = element("textarea");
         outputs.rows = 2;
         outputs.placeholder = "每行一个，例如 *.xlsx 或 reports/*.pdf";

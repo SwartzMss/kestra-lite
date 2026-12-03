@@ -126,6 +126,26 @@ def archive_file(root, path, archive_dir, name, expected=None):
         raise
 
 
+def active_artifact_ids(root, versions):
+    """Select only archived digests that match existing files, including a revert to an older digest."""
+    by_path = {}
+    for version in versions:
+        by_path.setdefault(version["source_path"], {})[version["digest"]] = version["artifact_id"]
+    result = []
+    for source, digests in by_path.items():
+        path = root / source
+        if not path.is_relative_to(root) or path.resolve() != path or not path.is_file():
+            continue
+        try:
+            with open_source(root, path) as stream:
+                _, digest = fingerprint(stream, path)
+        except (OSError, ValueError):
+            continue
+        if digest in digests:
+            result.append(digests[digest])
+    return sorted(result)
+
+
 @contextmanager
 def archive_changes(root, before, after, archive_dir):
     with ExitStack() as stack:

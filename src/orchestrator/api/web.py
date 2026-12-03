@@ -11,6 +11,7 @@ from fastapi import FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -23,6 +24,49 @@ from orchestrator.storage import store
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui"
 CSRF = secrets.token_urlsafe(32)
+ARTIFACT_PREVIEW_LIMIT = 2 * 1024 * 1024
+MARKDOWN_RENDERER = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
+
+
+def _artifact_preview_kind(artifact):
+    row = dict(artifact)
+    suffixes = {
+        Path(str(row.get("name") or "")).suffix.lower(),
+        Path(str(row.get("path") or "")).suffix.lower(),
+    }
+    media_type = str(row.get("media_type") or "").split(";", 1)[0].strip().lower()
+    if suffixes & {".md", ".markdown"} or media_type == "text/markdown":
+        return "markdown"
+    if suffixes & {".txt", ".text"} or media_type == "text/plain":
+        return "text"
+    return None
+
+
+def _artifact_size_label(size):
+    """Human-readable file size, using 1024-byte unit steps."""
+    units = ("B", "KB", "MB", "GB", "TB", "PB", "EB")
+    unit = 0
+    value = size
+    while value >= 1024 and unit < len(units) - 1:
+        value /= 1024
+        unit += 1
+    if unit == 0:
+        return f"{size} B"
+    # Avoid rounding a value below the next unit threshold to 1024.
+    if unit < len(units) - 1 and round(value, 2) >= 1024:
+        value = 1023.99
+    label = f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"{label} {units[unit]}"
+
+
+def _artifacts_for_ui(artifacts):
+    rows = []
+    for artifact in artifacts:
+        row = dict(artifact)
+        row["preview_kind"] = _artifact_preview_kind(row)
+        row["size_label"] = _artifact_size_label(row["size"])
+        rows.append(row)
+    return rows
 STATUS = {
     "queued": "排队中",
     "blocked": "等待依赖",
@@ -254,13 +298,19 @@ def execution_detail(
     event_rows = store.get_events(execution_id, limit=store.EVENT_PAGE_SIZE + 1)
     initial_has_more_events = len(event_rows) > store.EVENT_PAGE_SIZE
     events = _event_rows(event_rows[:store.EVENT_PAGE_SIZE])
-    artifacts = store.get_artifacts(execution_id)
+    artifacts = _artifacts_for_ui(store.get_artifacts(execution_id))
     pending_input = None
     if execution["pending_input_json"]:
         try:
             pending_input = json.loads(execution["pending_input_json"])
         except (TypeError, ValueError):
             pending_input = None
+    if pending_input and pending_input.get("kind") == "skill_interaction" and "turn_artifact_id" not in pending_input:
+        # Older pending requests identify the generated copy by its archive path.
+        filename = f"task-run-{pending_input['task_run_id']}-turn-{pending_input['turn']}.md"
+        pending_input["turn_artifact_id"] = next(
+            (row["id"] for row in artifacts if Path(row["path"]).name == filename), None
+        )
     return templates.TemplateResponse(
         request=request,
         name="detail.html",
@@ -273,6 +323,7 @@ def execution_detail(
             "events": events,
             "initial_has_more_events": initial_has_more_events,
             "artifacts": artifacts,
+            "artifact_by_id": {artifact["id"]: artifact for artifact in artifacts},
             "pending_input": pending_input,
             "tab": tab,
             "tabs": TABS,
@@ -295,9 +346,11 @@ def execution_snapshot(execution_id: int, after: int = 0, view: str = ""):
     elif view == "overview":
         snapshot["overview"] = execution_overview(snapshot["execution"], snapshot["task_runs"])
     snapshot["events"] = _event_rows(snapshot["events"])
+    snapshot["artifacts"] = _artifacts_for_ui(snapshot["artifacts"])
     snapshot["reporting_incomplete"] = phase_reporting_incomplete(snapshot["execution"], snapshot["task_runs"])
     snapshot["execution"]["status_label"] = STATUS[snapshot["execution"]["status"]]
     snapshot["execution"].pop("workspace", None)
+    snapshot["execution"].pop("scratch_path", None)
     return JSONResponse(snapshot)
 
 
@@ -352,6 +405,32 @@ def receive_agent_event(
         raise HTTPException(422, str(error)) from error
 
 
+@app.get("/api/executions/{execution_id}/artifacts/{artifact_id}/preview")
+def preview_artifact(execution_id: int, artifact_id: int):
+    artifact = store.get_artifact(execution_id, artifact_id)
+    if artifact is None:
+        raise HTTPException(404, "找不到这个 Artifact。")
+    path = Path(artifact["path"])
+    if not path.is_file():
+        raise HTTPException(404, "Artifact 文件已不存在。")
+    kind = _artifact_preview_kind(artifact)
+    if kind is None:
+        raise HTTPException(415, "该文件类型暂不支持在线预览。")
+    try:
+        with path.open("rb") as source:
+            raw = source.read(ARTIFACT_PREVIEW_LIMIT + 1)
+    except OSError as error:
+        raise HTTPException(404, "无法读取 Artifact 文件。") from error
+    if len(raw) > ARTIFACT_PREVIEW_LIMIT:
+        raise HTTPException(413, "文件超过在线预览大小限制，请下载后查看。")
+    try:
+        content = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError as error:
+        raise HTTPException(415, "文件不是有效的 UTF-8 文本，无法在线预览。") from error
+    rendered = MARKDOWN_RENDERER.render(content) if kind == "markdown" else None
+    return JSONResponse({"kind": kind, "content": content, "html": rendered})
+
+
 @app.get("/executions/{execution_id}/artifacts/{artifact_id}")
 def download_artifact(execution_id: int, artifact_id: int):
     artifact = store.get_artifact(execution_id, artifact_id)
@@ -382,6 +461,20 @@ def confirm_execution(
     protect(token)
     try:
         store.resume_execution(execution_id, decision, response, gate_task_run_id=gate_task_run_id)
+    except store.Conflict as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return redirect_execution(execution_id)
+
+
+@app.post("/executions/{execution_id}/reply")
+def reply_skill(execution_id: int, token: str = Form(max_length=128),
+                gate_task_run_id: int = Form(gt=0), request_id: str = Form(max_length=128),
+                response: str = Form(max_length=8000)):
+    protect(token)
+    try:
+        store.reply_skill_interaction(execution_id, gate_task_run_id, request_id, response)
     except store.Conflict as error:
         raise HTTPException(409, str(error)) from error
     except ValueError as error:

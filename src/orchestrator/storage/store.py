@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS executions (
     skill_name TEXT NOT NULL,
     agent TEXT NOT NULL,
     workspace TEXT NOT NULL,
+    scratch_path TEXT NOT NULL DEFAULT '',
     sandbox_mode TEXT NOT NULL DEFAULT 'read-only',
     managed_workspace INTEGER NOT NULL DEFAULT 0,
     prompt TEXT NOT NULL,
@@ -74,7 +75,8 @@ CREATE TABLE IF NOT EXISTS task_runs (
 CREATE TABLE IF NOT EXISTS deleted_executions (
     id INTEGER PRIMARY KEY,
     cleanup_pending INTEGER NOT NULL DEFAULT 1,
-    workspace_path TEXT NOT NULL DEFAULT ''
+    workspace_path TEXT NOT NULL DEFAULT '',
+    scratch_path TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS execution_events (
     id INTEGER PRIMARY KEY,
@@ -149,10 +151,10 @@ def initialize():
     _migrate_legacy_executions()
     with connection() as db:
         pending_cleanup = db.execute(
-            "SELECT id, workspace_path FROM deleted_executions WHERE cleanup_pending = 1"
+            "SELECT id, workspace_path, scratch_path FROM deleted_executions WHERE cleanup_pending = 1"
         ).fetchall()
     for row in pending_cleanup:
-        _purge_execution_files(row["id"], row["workspace_path"])
+        _purge_execution_files(row["id"], row["workspace_path"], row["scratch_path"])
 
 
 def _migrate_execution_workspace():
@@ -162,9 +164,13 @@ def _migrate_execution_workspace():
             db.execute("ALTER TABLE executions ADD COLUMN sandbox_mode TEXT NOT NULL DEFAULT 'read-only'")
         if "managed_workspace" not in executions:
             db.execute("ALTER TABLE executions ADD COLUMN managed_workspace INTEGER NOT NULL DEFAULT 0")
+        if "scratch_path" not in executions:
+            db.execute("ALTER TABLE executions ADD COLUMN scratch_path TEXT NOT NULL DEFAULT ''")
         deleted = {row["name"] for row in db.execute("PRAGMA table_info(deleted_executions)")}
         if "workspace_path" not in deleted:
             db.execute("ALTER TABLE deleted_executions ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''")
+        if "scratch_path" not in deleted:
+            db.execute("ALTER TABLE deleted_executions ADD COLUMN scratch_path TEXT NOT NULL DEFAULT ''")
 
 
 def _migrate_task_run_reuse_metadata():
@@ -354,7 +360,7 @@ def validate_workflow_tasks(tasks):
     for index, raw in enumerate(tasks):
         if not isinstance(raw, dict):
             raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
-        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "output_files", "type", "message"}
+        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "output_files", "type", "message", "interactive"}
         if unknown_fields:
             raise ValueError(
                 f"Task #{index + 1} 包含不支持的字段：{', '.join(sorted(unknown_fields))}"
@@ -374,7 +380,7 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task '{task_id}' 的 type 必须是 skill 或 approval。")
         raw_name = raw.get("name") or task_id
         if kind == "approval":
-            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds", "output_files"}:
+            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds", "output_files", "interactive"}:
                 raise ValueError(f"Approval '{task_id}' 不接受 Agent 执行字段。")
             dependencies = raw.get("depends_on")
             message = raw.get("message", "请确认上游任务结果，是否继续？")
@@ -421,6 +427,9 @@ def validate_workflow_tasks(tasks):
             or not 1 <= timeout_seconds <= 86400
         ):
             raise ValueError(f"Task '{task_id}' 的 timeout_seconds 必须是 1 到 86400 的整数。")
+        interactive = raw.get("interactive", False)
+        if not isinstance(interactive, bool):
+            raise ValueError(f"Task '{task_id}' 的 interactive 必须是布尔值。")
         output_files = validate_patterns(raw.get("output_files", []))
         normalized.append({
             "id": task_id,
@@ -429,6 +438,7 @@ def validate_workflow_tasks(tasks):
             "agent": agent,
             "prompt": prompt,
             **({"output_files": output_files} if output_files else {}),
+            **({"interactive": True} if interactive else {}),
             "depends_on": depends_on,
             "timeout_seconds": timeout_seconds,
             "type": "skill",
@@ -497,19 +507,19 @@ def update_workflow(workflow_id, name, tasks):
             raise LookupError("Workflow 不存在或已删除。")
 
 
-def _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode="read-only", managed_workspace=False):
+def _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode="read-only", managed_workspace=False, scratch_path=""):
     workflow_id = workflow["id"]
     skill_name = workflow["name"]
     agent = workflow["agent"]
     execution_id = db.execute(
         """INSERT INTO executions
            (id, workflow_id, workflow_name, skill_name, agent, workspace, sandbox_mode,
-            managed_workspace, prompt, event_token_hash)
+            managed_workspace, scratch_path, prompt, event_token_hash)
            VALUES (MAX(
                COALESCE((SELECT MAX(id) FROM executions), 0),
                COALESCE((SELECT MAX(id) FROM deleted_executions), 0)
-           ) + 1, ?, ?, ?, ?, ?, ?, ?, ?, '')""",
-        (workflow_id, workflow["name"], skill_name, agent, workspace, sandbox_mode, managed_workspace, prompt),
+           ) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')""",
+        (workflow_id, workflow["name"], skill_name, agent, workspace, sandbox_mode, managed_workspace, scratch_path, prompt),
     ).lastrowid
     root_id = db.execute(
         """INSERT INTO task_runs
@@ -560,22 +570,53 @@ def delete_workflow(workflow_id):
             raise LookupError("Workflow 不存在或已删除。")
 
 
+def _allocate_scratch(workspace):
+    """Allocate a platform-owned directory separate from the managed output root."""
+    workspace = Path(workspace).resolve(strict=True)
+    root = DATA.resolve() / "scratch"
+    if not workspace.name.startswith("run-") or not workspace.is_dir():
+        raise OSError("Invalid managed workspace")
+    if root.is_symlink() or root.is_relative_to(workspace) or workspace.is_relative_to(root):
+        raise OSError("Scratch and Workspace must be separate directories.")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.resolve(strict=True) != root:
+        raise OSError("Invalid scratch root")
+    scratch = root / workspace.name
+    scratch.mkdir(exist_ok=False)
+    return scratch
+
+
 def create_workflow_execution(workflow_id, workspace, *, sandbox_mode="read-only", managed_workspace=False):
     if sandbox_mode not in SANDBOX_MODES:
         raise ValueError("不支持的工作区权限。")
     if managed_workspace and sandbox_mode != "workspace-write":
         raise ValueError("新建工作区必须使用 workspace-write 模式。")
-    with connection(write=True) as db:
-        workflow = db.execute(
-            "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow' AND deleted_at IS NULL",
-            (workflow_id,),
-        ).fetchone()
-        if workflow is None:
-            raise Conflict("Workflow 不存在。")
-        definition = json.loads(workflow["definition_json"])
-        tasks = validate_workflow_tasks(definition.get("tasks"))
-        prompt = f"执行 Workflow：{workflow['name']}"
-        return _insert_execution(db, workflow, workspace, prompt, tasks, sandbox_mode, managed_workspace)
+    scratch = None
+    try:
+        with connection(write=True) as db:
+            workflow = db.execute(
+                "SELECT * FROM workflows WHERE id = ? AND agent = 'workflow' AND deleted_at IS NULL",
+                (workflow_id,),
+            ).fetchone()
+            if workflow is None:
+                raise Conflict("Workflow 不存在。")
+            definition = json.loads(workflow["definition_json"])
+            tasks = validate_workflow_tasks(definition.get("tasks"))
+            prompt = f"执行 Workflow：{workflow['name']}"
+            if managed_workspace:
+                scratch = _allocate_scratch(workspace)
+            execution_id = _insert_execution(
+                db, workflow, workspace, prompt, tasks, sandbox_mode, managed_workspace,
+                str(scratch) if scratch is not None else "",
+            )
+        return execution_id
+    except BaseException:
+        if scratch is not None:
+            try:
+                scratch.rmdir()
+            except OSError:
+                logging.getLogger(__name__).warning("Could not roll back scratch allocation.", exc_info=True)
+        raise
 
 
 def claim():
@@ -623,7 +664,7 @@ def claim():
                 continue
 
             root_claimed = db.execute(
-                """UPDATE task_runs SET status = 'running', started_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                """UPDATE task_runs SET status = 'running', started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))
                    WHERE id = ? AND status = 'queued'""",
                 (root["id"],),
             )
@@ -653,12 +694,14 @@ def _task_artifacts(db, execution_id, task):
     result = {}
     while task and task["id"] not in visited:
         visited.add(task["id"])
+        output = json.loads(task["output_json"] or "{}")
+        active = output.get("active_artifact_ids")
         for row in db.execute(
             "SELECT id, name, path FROM artifacts WHERE execution_id = ? AND task_run_id = ? ORDER BY id",
             (execution_id, task["id"]),
         ):
-            result[row["id"]] = dict(row)
-        output = json.loads(task["output_json"] or "{}")
+            if active is None or row["id"] in active:
+                result[row["id"]] = dict(row)
         source_id = task["reused_from_task_run_id"] or output.get("approved_task_run_id")
         if not source_id:
             break
@@ -724,7 +767,7 @@ def claim_next_task(execution_id):
         if ready is None:
             return None
         db.execute(
-            """UPDATE task_runs SET status = 'running', started_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+            """UPDATE task_runs SET status = 'running', started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))
                WHERE id = ? AND status = 'queued'""",
             (ready["id"],),
         )
@@ -751,8 +794,98 @@ def claim_next_task(execution_id):
         resume_state = json.loads(ready["output_json"] or "{}")
         definition["revision_feedback"] = resume_state.get("revision_feedback", "")
         definition["revision_artifacts"] = resume_state.get("revision_artifacts", [])
+        if definition.get("interactive"):
+            definition["interaction"] = resume_state.get("interaction", {})
         result["definition"] = definition
         return result
+
+
+def task_file_versions(task_run_id):
+    """All archived source versions; resolve the active digest against the actual workspace."""
+    with connection() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT source_path, digest, artifact_id FROM artifact_sources WHERE task_run_id = ?",
+            (task_run_id,),
+        )]
+
+
+def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *,
+                           active_artifact_ids=None, active_seconds=None, turn_artifact_id=None):
+    """Suspend a Skill Task between CLI invocations, not between Workflow nodes."""
+    from orchestrator.adapters.agents.interaction import validate_session_id
+
+    validate_session_id(session_id)
+    if not isinstance(message, str) or not message.strip() or not isinstance(turn, int) or turn < 1:
+        raise ValueError("Invalid interaction result.")
+    with connection(write=True) as db:
+        execution = db.execute("SELECT status FROM executions WHERE id = ?", (execution_id,)).fetchone()
+        task = db.execute("SELECT * FROM task_runs WHERE id = ? AND execution_id = ? AND status = 'running' AND task_type = 'workflow_task'",
+                          (task_run_id, execution_id)).fetchone()
+        if not execution or execution["status"] != "running" or not task:
+            raise Conflict("Skill Task is no longer running.")
+        definition = json.loads(task["input_json"])
+        if not definition.get("interactive") or definition.get("type") != "skill":
+            raise Conflict("Task is not interactive.")
+        root = db.execute("SELECT * FROM task_runs WHERE id = ? AND status = 'running' AND task_type = 'workflow'",
+                          (task["parent_id"],)).fetchone()
+        if not root:
+            raise Conflict("Workflow root is not running.")
+        output = json.loads(task["output_json"] or "{}")
+        previous = output.get("interaction", {})
+        if turn != previous.get("turn", 0) + 1 or previous.get("session_id", session_id) != session_id:
+            raise Conflict("Skill session or turn has changed.")
+        state = {"session_id": session_id, "turn": turn}
+        if active_seconds is not None:
+            state["active_seconds"] = active_seconds
+        pending = {"kind": "skill_interaction", "task_run_id": task_run_id,
+                   "phase_id": definition["id"], "phase_name": task["name"],
+                   "request_id": secrets.token_urlsafe(24), "turn": turn, "message": message,
+                   "artifacts": [{"id": item["id"], "name": item["name"]}
+                                 for item in db.execute("SELECT id, name FROM artifacts WHERE execution_id = ? AND task_run_id = ? ORDER BY id",
+                                                        (execution_id, task_run_id))
+                                 if active_artifact_ids is None or item["id"] in active_artifact_ids]}
+        pending["turn_artifact_id"] = turn_artifact_id
+        output.update(text=message, interaction=state)
+        if active_artifact_ids is not None:
+            output["active_artifact_ids"] = active_artifact_ids
+        db.execute("UPDATE task_runs SET status = 'waiting', output_json = ? WHERE id = ?",
+                   (json.dumps(output, ensure_ascii=False), task_run_id))
+        db.execute("UPDATE task_runs SET status = 'waiting' WHERE id = ?", (root["id"],))
+        db.execute("""UPDATE executions SET status = 'awaiting_input', pending_input_json = ?,
+                   event_token_hash = '' WHERE id = ?""", (json.dumps(pending, ensure_ascii=False), execution_id))
+        _event(db, execution_id, "execution.awaiting_input", pending, task_run_id)
+
+
+def reply_skill_interaction(execution_id, task_run_id, request_id, response):
+    response = str(response).strip()
+    if not response or len(response) > 8000:
+        raise ValueError("请输入 1–8000 字符的 Skill 回复。")
+    with connection(write=True) as db:
+        execution = db.execute("SELECT status, pending_input_json FROM executions WHERE id = ?", (execution_id,)).fetchone()
+        if not execution or execution["status"] != "awaiting_input":
+            raise Conflict("Execution is not waiting for a Skill reply.")
+        pending = json.loads(execution["pending_input_json"] or "{}")
+        if (pending.get("kind") != "skill_interaction" or pending.get("task_run_id") != task_run_id
+                or not request_id or pending.get("request_id") != request_id):
+            raise Conflict("确认请求已变化，请刷新页面后重新回复。")
+        task = db.execute("SELECT * FROM task_runs WHERE id = ? AND execution_id = ? AND status = 'waiting'",
+                          (task_run_id, execution_id)).fetchone()
+        if not task or not json.loads(task["input_json"]).get("interactive"):
+            raise Conflict("Interactive Task no longer exists.")
+        root = db.execute("SELECT id FROM task_runs WHERE id = ? AND status = 'waiting'", (task["parent_id"],)).fetchone()
+        if not root:
+            raise Conflict("Workflow root is not waiting.")
+        output = json.loads(task["output_json"])
+        state = output.get("interaction", {})
+        if not state.get("session_id") or state.get("turn") != pending.get("turn"):
+            raise Conflict("Skill session is missing or changed.")
+        state["reply"] = response
+        db.execute("UPDATE task_runs SET status = 'queued', output_json = ? WHERE id = ?",
+                   (json.dumps(output, ensure_ascii=False), task_run_id))
+        db.execute("UPDATE task_runs SET status = 'queued' WHERE id = ?", (root["id"],))
+        db.execute("""UPDATE executions SET status = 'queued', pending_input_json = '', event_token_hash = ''
+                   WHERE id = ?""", (execution_id,))
+        _event(db, execution_id, "skill.replied", {"turn": state["turn"], "response": response}, task_run_id)
 
 
 def pause_approval(execution_id, task_run_id):
@@ -909,7 +1042,7 @@ def _finish_agent_steps(db, task_run_id, status, error):
     )
 
 
-def complete_task_run(execution_id, task_run_id, output_text):
+def complete_task_run(execution_id, task_run_id, output_text, *, interaction=None, active_artifact_ids=None):
     with connection(write=True) as db:
         execution = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
@@ -934,7 +1067,9 @@ def complete_task_run(execution_id, task_run_id, output_text):
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-            (json.dumps({"text": output_text}, ensure_ascii=False), task_run_id),
+            (json.dumps({"text": output_text, **({"interaction": interaction} if interaction else {}),
+                         **({"active_artifact_ids": active_artifact_ids} if active_artifact_ids is not None else {})},
+                        ensure_ascii=False), task_run_id),
         )
         _finish_agent_steps(
             db, task_run_id, "cancelled", "Agent finished before reporting this step as complete."
@@ -1205,11 +1340,15 @@ def request_cancel_execution(execution_id):
             if root is None:
                 raise Conflict("Queued or waiting Workflow root Task Run does not exist.")
             db.execute(
-                """UPDATE task_runs SET status = 'cancelled',
-                   error = 'Execution was cancelled by user.',
-                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
-                   AND attempt = ? AND status IN ('queued', 'blocked', 'waiting', 'running')""",
-                (execution_id, root["attempt"]),
+                """WITH RECURSIVE subtree(id) AS (
+                       SELECT ?
+                       UNION ALL
+                       SELECT child.id FROM task_runs child JOIN subtree ON child.parent_id = subtree.id
+                   )
+                   UPDATE task_runs SET status = 'cancelled', error = 'Execution was cancelled by user.',
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id IN (SELECT id FROM subtree)
+                   AND status IN ('queued', 'blocked', 'waiting', 'running')""",
+                (root["id"],),
             )
             db.execute(
                 """UPDATE executions SET status = 'cancelled', pending_input_json = '',
@@ -1298,7 +1437,7 @@ def finish_cancel_execution(execution_id, root_task_run_id):
 
 
 
-def fail_task_run(execution_id, task_run_id, error):
+def fail_task_run(execution_id, task_run_id, error, *, turn_seconds=None):
     error = str(error)[:4000]
     with connection(write=True) as db:
         execution = db.execute(
@@ -1307,16 +1446,22 @@ def fail_task_run(execution_id, task_run_id, error):
         if execution is None or execution["status"] != "running":
             raise Conflict("Execution is no longer running.")
         task = db.execute(
-            """SELECT attempt FROM task_runs WHERE id = ? AND execution_id = ?
+            """SELECT attempt, output_json FROM task_runs WHERE id = ? AND execution_id = ?
                AND task_type = 'workflow_task' AND status = 'running'""",
             (task_run_id, execution_id),
         ).fetchone()
         if task is None:
             raise Conflict("Only a running Workflow Task can fail.")
+        output_json = task["output_json"]
+        if turn_seconds is not None:
+            output = json.loads(output_json or "{}")
+            interaction = output.setdefault("interaction", {})
+            interaction["active_seconds"] = interaction.get("active_seconds", 0) + turn_seconds
+            output_json = json.dumps(output, ensure_ascii=False)
         db.execute(
-            """UPDATE task_runs SET status = 'failed', error = ?,
+            """UPDATE task_runs SET status = 'failed', error = ?, output_json = ?,
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-            (error, task_run_id),
+            (error, output_json, task_run_id),
         )
         _finish_agent_steps(db, task_run_id, "failed", error)
         db.execute(
@@ -1414,7 +1559,7 @@ def recover_worker():
                                    WHERE p.execution_id = ? AND p.task_type = 'skill_phase'
                                    AND root.status IN ('queued', 'waiting') LIMIT 1""",
                                 (execution["id"],)).fetchone()
-            if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") != "approval")) or legacy:
+            if (execution["status"] == "awaiting_input" and (not isinstance(pending, dict) or pending.get("kind") not in {"approval", "skill_interaction"})) or legacy:
                 error = "旧版 Skill 阶段执行已停止；请创建独立 Task Workflow 后重新执行。"
                 db.execute("""UPDATE task_runs SET status = CASE WHEN status IN ('running', 'waiting') OR task_type = 'workflow'
                            THEN 'failed' ELSE 'cancelled' END, error = ?,
@@ -1751,44 +1896,52 @@ def check_execution_deletable(execution):
 def delete_execution(execution_id):
     with connection(write=True) as db:
         execution = db.execute(
-            "SELECT status, workspace, managed_workspace FROM executions WHERE id = ?", (execution_id,)
+            "SELECT status, workspace, managed_workspace, scratch_path FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
         check_execution_deletable(execution)
         workspace_path = execution["workspace"] if execution["managed_workspace"] else ""
+        scratch_path = execution["scratch_path"]
         db.execute(
-            "INSERT INTO deleted_executions (id, workspace_path) VALUES (?, ?)",
-            (execution_id, workspace_path),
+            "INSERT INTO deleted_executions (id, workspace_path, scratch_path) VALUES (?, ?, ?)",
+            (execution_id, workspace_path, scratch_path),
         )
         db.execute("DELETE FROM artifacts WHERE execution_id = ?", (execution_id,))
         db.execute("DELETE FROM execution_events WHERE execution_id = ?", (execution_id,))
         db.execute("DELETE FROM task_runs WHERE execution_id = ?", (execution_id,))
         db.execute("DELETE FROM executions WHERE id = ?", (execution_id,))
-    _purge_execution_files(execution_id, workspace_path)
+    _purge_execution_files(execution_id, workspace_path, scratch_path)
 
 
-def _purge_execution_files(execution_id, workspace_path=""):
-    try:
-        artifact_dir = DATA / "artifacts" / str(execution_id)
-        _remove_execution_directory(artifact_dir, DATA.resolve() / "artifacts")
-        if workspace_path:
-            workspace = Path(workspace_path)
-            if not workspace.name.startswith("run-"):
-                raise OSError("Unexpected managed workspace name.")
-            # The absolute managed path was allocated by the server at launch.
-            # Its original parent stays valid if the deployment changes roots.
-            if not workspace.is_absolute():
-                raise OSError("Expected absolute managed workspace path.")
-            _remove_execution_directory(workspace, workspace.parent)
-    except (OSError, RuntimeError):
-        logging.getLogger(__name__).warning(
-            "Could not remove files for deleted Execution #%s; will retry at startup.",
-            execution_id, exc_info=True,
-        )
-        return
-    with connection(write=True) as db:
-        db.execute(
-            "UPDATE deleted_executions SET cleanup_pending = 0 WHERE id = ?", (execution_id,)
-        )
+def _purge_execution_files(execution_id, workspace_path="", scratch_path=""):
+    failures = False
+    targets = [("artifacts", DATA.resolve() / "artifacts" / str(execution_id))]
+    if workspace_path:
+        targets.append(("workspace", Path(workspace_path)))
+    if scratch_path:
+        targets.append(("scratch", Path(scratch_path)))
+    for kind, directory in targets:
+        try:
+            if kind == "artifacts":
+                parent = DATA.resolve() / "artifacts"
+            else:
+                if not directory.is_absolute() or not directory.name.startswith("run-"):
+                    raise OSError("Unexpected managed directory path.")
+                if kind == "scratch" and directory.parent.name != "scratch":
+                    raise OSError("Unexpected scratch root.")
+                # Persisted absolute paths remain valid if configuration changes.
+                parent = directory.parent
+            _remove_execution_directory(directory, parent)
+        except (OSError, RuntimeError):
+            failures = True
+            logging.getLogger(__name__).warning(
+                "Could not remove %s for deleted Execution #%s; will retry at startup.",
+                kind, execution_id, exc_info=True,
+            )
+    if not failures:
+        with connection(write=True) as db:
+            db.execute(
+                "UPDATE deleted_executions SET cleanup_pending = 0 WHERE id = ?", (execution_id,)
+            )
 
 
 def _remove_execution_directory(directory, parent):

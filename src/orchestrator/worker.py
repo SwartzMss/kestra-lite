@@ -10,6 +10,7 @@ from pathlib import Path
 
 from orchestrator.adapters.agents import get_agent_adapter
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
+from orchestrator.adapters.agents.interaction import SkillTurn
 from orchestrator import output_files
 from orchestrator.skills import resolve_skill
 from orchestrator.storage import store
@@ -51,7 +52,7 @@ def _write_artifact(execution_id, task_run_id, name, output, filename):
     output_path = artifact_dir / filename
     output_path.write_text(output, encoding="utf-8")
     try:
-        _retry_sqlite_busy(
+        return _retry_sqlite_busy(
             lambda: store.add_artifact(
                 execution_id,
                 task_run_id,
@@ -165,6 +166,8 @@ def execute(execution):
             "timeout_seconds": definition.get("timeout_seconds"),
             "revision_feedback": definition.get("revision_feedback", ""),
             "revision_artifacts": definition.get("revision_artifacts", []),
+            "interactive": definition.get("interactive", False),
+            "interaction": definition.get("interaction", {}),
             "should_cancel": lambda: _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
                 f"check cancellation for Execution #{execution_id}",
@@ -177,6 +180,7 @@ def execute(execution):
                 f"persist output for Execution #{execution_id}",
             )
 
+        turn_seconds = None
         try:
             skill = resolve_skill(definition["skill"])
             task_execution["skill_path"] = skill["path"]
@@ -184,7 +188,36 @@ def execute(execution):
             patterns = definition.get("output_files", [])
             workspace = Path(task_execution["workspace"]).resolve()
             before = output_files.snapshot(workspace, patterns)
-            output = adapter.run(task_execution, record_output)
+            def collect_files():
+                if not patterns:
+                    return
+                after = output_files.snapshot(workspace, patterns)
+                archive_dir = store.DATA / "artifacts" / str(execution_id)
+                with output_files.archive_changes(workspace, before, after, archive_dir) as records:
+                    if records:
+                        _retry_sqlite_busy(
+                            lambda: store.add_artifacts(execution_id, task_run_id, records),
+                            "register task output files",
+                        )
+
+            turn_started = time.monotonic() if task_execution["interactive"] else None
+            try:
+                output = adapter.run(task_execution, record_output)
+                turn_seconds = time.monotonic() - turn_started if turn_started is not None else None
+            except AgentExecutionCancelled:
+                raise
+            except Exception:
+                if turn_started is not None:
+                    turn_seconds = time.monotonic() - turn_started
+                if task_execution["interactive"] and not store.is_execution_cancelling(execution_id):
+                    try:
+                        collect_files()
+                    except Exception as archive_error:
+                        try:
+                            record_output(f"[Kestra Lite] 失败后归档文件异常：{archive_error}")
+                        except Exception:
+                            pass
+                raise
             if _retry_sqlite_busy(
                 lambda: store.is_execution_cancelling(execution_id),
                 f"check cancellation for Execution #{execution_id}",
@@ -194,20 +227,46 @@ def execute(execution):
                     f"finalize cancellation for Execution #{execution_id}",
                 )
                 return
+            if task_execution["interactive"]:
+                # Preserve files even if a structured result from an adapter is invalid.
+                collect_files()
+            interaction = None
+            turn = None
+            if task_execution["interactive"]:
+                if not isinstance(output, SkillTurn):
+                    raise RuntimeError("Interactive Skill did not return a structured turn.")
+                state = task_execution["interaction"]
+                if state.get("session_id") and output.session_id != state["session_id"]:
+                    raise RuntimeError("TRAE returned a different session.")
+                turn = state.get("turn", 0) + 1
+                interaction = {"session_id": output.session_id, "turn": turn,
+                               "active_seconds": state.get("active_seconds", 0) + turn_seconds}
+                waiting = output.status == "awaiting_input"
+                output = output.message
+            else:
+                waiting = False
             if not isinstance(output, str) or not output.strip():
                 raise RuntimeError(
                     "TRAE CLI returned an empty final message; Task cannot succeed without output."
                 )
-            if patterns:
-                after = output_files.snapshot(workspace, patterns)
-                archive_dir = store.DATA / "artifacts" / str(execution_id)
-                with output_files.archive_changes(workspace, before, after, archive_dir) as records:
-                    if records:
-                        _retry_sqlite_busy(
-                            lambda: store.add_artifacts(execution_id, task_run_id, records),
-                            "register task output files",
-                        )
-            _write_artifact(
+            active = None
+            if task_execution["interactive"]:
+                versions = _retry_sqlite_busy(lambda: store.task_file_versions(task_run_id), "read archived file versions")
+                active = output_files.active_artifact_ids(workspace, versions)
+            else:
+                collect_files()
+            if waiting:
+                turn_artifact = _write_artifact(execution_id, task_run_id, f"{task['name']} - 第 {turn} 轮.md",
+                                                output, f"task-run-{task_run_id}-turn-{turn}.md")
+                _retry_sqlite_busy(
+                    lambda: store.pause_skill_interaction(execution_id, task_run_id, interaction["session_id"], output, turn,
+                                                          active_artifact_ids=active + [turn_artifact],
+                                                          turn_artifact_id=turn_artifact,
+                                                          active_seconds=interaction["active_seconds"]),
+                    "pause interactive Skill Task",
+                )
+                return
+            final_artifact = _write_artifact(
                 execution_id,
                 task_run_id,
                 f"{task['name']} - 输出",
@@ -215,7 +274,8 @@ def execute(execution):
                 f"task-run-{task_run_id}.md",
             )
             _retry_sqlite_busy(
-                lambda: store.complete_task_run(execution_id, task_run_id, output),
+                lambda: store.complete_task_run(execution_id, task_run_id, output,
+                    **({"interaction": interaction, "active_artifact_ids": active + [final_artifact]} if interaction else {})),
                 f"complete Task Run #{task_run_id}",
             )
         except AgentExecutionCancelled:
@@ -237,7 +297,7 @@ def execute(execution):
             detail = f"{type(error).__name__}: {error}"
             try:
                 _retry_sqlite_busy(
-                    lambda: store.fail_task_run(execution_id, task_run_id, detail),
+                    lambda: store.fail_task_run(execution_id, task_run_id, detail, turn_seconds=turn_seconds),
                     f"fail Task Run #{task_run_id}",
                 )
             except store.Conflict:

@@ -1,5 +1,5 @@
 {% macro execution_effect(managed) -%}
-将永久删除本次执行的记录、日志、产物{% if managed %}和独立工作区{% endif %}。
+将永久删除本次执行的记录、日志、产物{% if managed %}、独立工作区和临时资源{% endif %}。
 {%- endmacro %}
 {% macro workflow_effect() -%}
 删除后无法再运行此 Workflow。已有执行记录、日志和产物会保留，已创建的执行可以继续。

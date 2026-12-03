@@ -242,6 +242,13 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(by_external_id[f"agent:{task_id}:inspect"]["parent_id"], parent_id)
         self.assertEqual(by_external_id[f"workflow:run"]["status"], "succeeded")
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        from starlette.requests import Request
+
+        request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
+        flow_html = web_module.execution_detail(request, execution_id, tab="flow").body.decode("utf-8")
+        self.assertEqual(flow_html.count('<span class="flow-node-kind">子步骤</span>'), 2)
+        self.assertEqual(flow_html.count('<span class="flow-node-kind">Skill</span>'), 1)
+        self.assertNotIn('<div class="flow-node-meta">', flow_html)
 
     def test_event_token_is_rejected_after_execution_finishes(self):
         execution, task = self.create_and_claim()
@@ -648,6 +655,100 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(web_module.download_artifact(execution["id"], artifact).path.read_text(), "saved")
         store.complete_task_run(execution["id"], task["id"], "ok")
 
+    def test_artifact_size_label_uses_adaptive_units(self):
+        for size, label in (
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1024, "1 KB"),
+            (5607, "5.48 KB"),
+            (1024 ** 2 - 1, "1023.99 KB"),
+            (1024 ** 2, "1 MB"),
+            (1572864, "1.5 MB"),
+            (1024 ** 3, "1 GB"),
+            (1024 ** 4, "1 TB"),
+        ):
+            with self.subTest(size=size):
+                self.assertEqual(web_module._artifact_size_label(size), label)
+
+    def test_artifact_size_label_matches_initial_page_and_snapshot(self):
+        from starlette.requests import Request
+
+        execution, task = self.create_and_claim()
+        path = self.data_dir / "report.md"
+        path.write_bytes(b"x" * 5607)
+        artifact_id = store.add_artifact(
+            execution["id"], task["id"], path.name, path, "text/markdown", path.stat().st_size,
+        )
+        request = Request({"type": "http", "path": f"/executions/{execution['id']}", "headers": []})
+        page = web_module.execution_detail(request, execution["id"], tab="outputs").body.decode("utf-8")
+        self.assertIn("5.48 KB · 尝试 1", page)
+        self.assertNotIn("5607 bytes", page)
+        snapshot = json.loads(web_module.execution_snapshot(execution["id"]).body)
+        artifact = next(a for a in snapshot["artifacts"] if a["id"] == artifact_id)
+        self.assertEqual(artifact["size_label"], "5.48 KB")
+        self.assertEqual(artifact["size"], 5607)
+        self.assertEqual(store.get_artifact(execution["id"], artifact_id)["size"], 5607)
+
+    def test_artifact_preview_renders_markdown_safely(self):
+        execution, task = self.create_and_claim()
+        path = self.data_dir / "report.md"
+        path.write_text(
+            "# Report\n\n| Name | Status |\n| --- | --- |\n| API | ready |"
+            "\n\n~~~python\nprint('ok')\n~~~"
+            "\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))",
+            encoding="utf-8",
+        )
+        artifact_id = store.add_artifact(
+            execution["id"], task["id"], "report.md", path, "text/markdown", path.stat().st_size,
+        )
+        payload = json.loads(web_module.preview_artifact(execution["id"], artifact_id).body)
+        self.assertEqual(payload["kind"], "markdown")
+        self.assertIn("<h1>Report</h1>", payload["html"])
+        self.assertIn("<table>", payload["html"])
+        self.assertIn("<pre><code", payload["html"])
+        self.assertIn("&lt;script&gt;", payload["html"])
+        self.assertNotIn("<script>", payload["html"])
+        self.assertNotIn('href="javascript:', payload["html"])
+
+    def test_artifact_preview_returns_plain_text_and_rejects_unsupported_types(self):
+        execution, task = self.create_and_claim()
+        text_path = self.data_dir / "notes.txt"
+        text_path.write_text("line one\nline two", encoding="utf-8")
+        text_id = store.add_artifact(
+            execution["id"], task["id"], "notes.txt", text_path, "text/plain", text_path.stat().st_size,
+        )
+        payload = json.loads(web_module.preview_artifact(execution["id"], text_id).body)
+        self.assertEqual(payload, {"kind": "text", "content": "line one\nline two", "html": None})
+
+        csv_path = self.data_dir / "report.csv"
+        csv_path.write_text("a,b\n1,2", encoding="utf-8")
+        csv_id = store.add_artifact(
+            execution["id"], task["id"], "report.csv", csv_path, "text/csv", csv_path.stat().st_size,
+        )
+        with self.assertRaises(Exception) as error:
+            web_module.preview_artifact(execution["id"], csv_id)
+        self.assertEqual(error.exception.status_code, 415)
+
+    def test_artifact_preview_marks_supported_files_in_outputs_tab(self):
+        from starlette.requests import Request
+
+        execution, task = self.create_and_claim()
+        markdown_path = self.data_dir / "draft.md"
+        markdown_path.write_text("# Draft", encoding="utf-8")
+        store.add_artifact(execution["id"], task["id"], "draft.md", markdown_path, "text/markdown", 7)
+        csv_path = self.data_dir / "data.csv"
+        csv_path.write_text("a,b", encoding="utf-8")
+        store.add_artifact(execution["id"], task["id"], "data.csv", csv_path, "text/csv", 3)
+
+        request = Request({"type": "http", "path": f"/executions/{execution['id']}", "headers": []})
+        response = web_module.execution_detail(request, execution["id"], tab="outputs")
+        page = response.body.decode("utf-8")
+        self.assertIn("artifact-preview-toggle", page)
+        self.assertIn("data-preview-url=", page)
+        self.assertIn("draft.md", page)
+        self.assertIn("data.csv", page)
+        self.assertEqual(page.count('class="secondary artifact-preview-toggle"'), 1)
+
     def test_artifact_download_names(self):
         execution, task = self.create_and_claim()
         for archive, label, expected in (
@@ -841,8 +942,9 @@ class WorkbenchStoreTests(unittest.TestCase):
                     output_path.write_text("模块入口是 main。", encoding="utf-8")
                     return process
 
-                with tempfile.TemporaryDirectory() as workspace:
+                with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as scratch:
                     expected_cwd = Path(workspace).resolve()
+                    expected_scratch = Path(scratch).resolve()
                     with (
                         patch("orchestrator.adapters.agents.trae.shutil.which", return_value="/usr/bin/traecli"),
                         patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=fake_popen),
@@ -852,6 +954,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                             "event_token": "event-token",
                             "task_run_id": 9,
                             "workspace": workspace,
+                            "scratch_path": str(expected_scratch),
                             "skill_name": "module-map",
                             "prompt": prompt,
                             "sandbox_mode": requested_mode,
@@ -872,6 +975,11 @@ class WorkbenchStoreTests(unittest.TestCase):
                 self.assertEqual(observed["cwd"], expected_cwd)
                 self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
                 self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
+                self.assertEqual(observed["env"]["KESTRA_WORKSPACE"], str(expected_cwd))
+                self.assertEqual(observed["env"]["KESTRA_SCRATCH"], str(expected_scratch))
+                self.assertIn(str(expected_cwd), process.stdin.content)
+                self.assertIn(str(expected_scratch), process.stdin.content)
+                self.assertIn("不要 clone 到 Workspace", process.stdin.content)
                 self.assertIn("用户任务：\n" + prompt, process.stdin.content)
                 self.assertIn("step-start --id", process.stdin.content)
                 self.assertIn("event_cli.py", process.stdin.content)
@@ -881,6 +989,35 @@ class WorkbenchStoreTests(unittest.TestCase):
                     ['{"type":"thread.started"}', '{"type":"turn.completed"}'],
                 )
                 self.assertEqual(result, "模块入口是 main。")
+
+    def test_trae_resume_and_progress_continuation_restate_scratch_contract(self):
+        with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as scratch:
+            workspace = str(Path(workspace).resolve())
+            scratch = str(Path(scratch).resolve())
+            execution = {
+                "workspace": workspace, "scratch_path": scratch, "sandbox_mode": "workspace-write",
+                "skill_name": "module-map", "prompt": "analyze", "interactive": True,
+                "interaction": {"session_id": "session-123", "turn": 1, "reply": "确认"},
+            }
+            outputs = [
+                ('{"status":"in_progress","message":"working"}', "session-123"),
+                ('{"status":"completed","message":"done"}', "session-123"),
+            ]
+            with (
+                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
+                patch.object(TraeAdapter, "_preflight", return_value="exec-option"),
+                patch.object(TraeAdapter, "_run_cli", side_effect=outputs) as cli,
+            ):
+                result = TraeAdapter().run(execution, lambda line: None)
+            self.assertEqual(result.status, "completed")
+            self.assertEqual(cli.call_count, 2)
+            for invocation in cli.call_args_list:
+                args = invocation.args
+                self.assertEqual(args[0]["scratch_path"], scratch)
+                self.assertEqual(str(args[3]), workspace)
+                self.assertIn(workspace, args[7])
+                self.assertIn(scratch, args[7])
+                self.assertIn("不要 clone 到 Workspace", args[7])
 
     def test_trae_adapter_reports_missing_cli_before_starting_process(self):
         with tempfile.TemporaryDirectory() as workspace:
@@ -1359,6 +1496,11 @@ class WorkbenchStoreTests(unittest.TestCase):
         new_workspace = Path(execution["workspace"])
         self.assertTrue(new_workspace.parent.samefile(self.data_dir / "workspaces"))
         self.assertEqual(list(new_workspace.iterdir()), [])
+        scratch = Path(execution["scratch_path"])
+        self.assertEqual(scratch.parent, (self.data_dir / "scratch").resolve())
+        self.assertEqual(scratch.name, new_workspace.name)
+        self.assertFalse(scratch.is_relative_to(new_workspace))
+        self.assertEqual(list(scratch.iterdir()), [])
         script = source_skill / "collect.py"
         script.write_text(
             "from pathlib import Path\n"
@@ -1368,6 +1510,8 @@ class WorkbenchStoreTests(unittest.TestCase):
         def run_script(context, record_output):
             installed = Path(context["skill_path"])
             self.assertEqual(Path(context["workspace"]), new_workspace)
+            self.assertEqual(Path(context["scratch_path"]), scratch)
+            (scratch / "source.txt").write_text("temporary", encoding="utf-8")
             if context["skill_name"] == "code-review":
                 self.assertTrue(installed.samefile(source_skill / "SKILL.md"))
                 subprocess.run([sys.executable, str(installed.with_name("collect.py"))],
@@ -1379,9 +1523,53 @@ class WorkbenchStoreTests(unittest.TestCase):
             adapter.return_value.run.side_effect = run_script
             execute(execution)
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertTrue((scratch / "source.txt").is_file())
         store.delete_execution(execution_id)
         self.assertFalse(new_workspace.exists())
+        self.assertFalse(scratch.exists())
         self.assertEqual(source_file.read_text(encoding="utf-8"), "original")
+
+    def test_managed_scratch_cleanup_is_independent_and_retried(self):
+        workflow_id = store.create_workflow("scratch cleanup", [{"id": "run", "skill": "skill-a"}])
+        response = web_module.create_workflow_execution(workflow_id, web_module.CSRF)
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        execution = store.get_execution(execution_id)
+        workspace = Path(execution["workspace"])
+        scratch = Path(execution["scratch_path"])
+        archive = self.data_dir / "artifacts" / str(execution_id)
+        archive.mkdir(parents=True)
+        (scratch / "locked.git").write_text("temporary", encoding="utf-8")
+        store.request_cancel_execution(execution_id)
+        remove = store._remove_execution_directory
+
+        def locked(directory, parent):
+            if directory == scratch:
+                raise PermissionError("simulated Windows lock")
+            return remove(directory, parent)
+
+        with patch.object(store, "_remove_execution_directory", side_effect=locked):
+            store.delete_execution(execution_id)
+        self.assertFalse(workspace.exists())
+        self.assertFalse(archive.exists())
+        self.assertTrue(scratch.exists())
+        with store.connection() as db:
+            row = db.execute("SELECT * FROM deleted_executions WHERE id = ?", (execution_id,)).fetchone()
+            self.assertEqual(row["cleanup_pending"], 1)
+            self.assertEqual(row["scratch_path"], str(scratch))
+        store.initialize()
+        self.assertFalse(scratch.exists())
+        with store.connection() as db:
+            self.assertEqual(db.execute("SELECT cleanup_pending FROM deleted_executions WHERE id = ?", (execution_id,)).fetchone()[0], 0)
+
+    def test_scratch_allocation_rolls_back_on_execution_insert_failure(self):
+        workflow_id = store.create_workflow("scratch rollback", [{"id": "run", "skill": "skill-a"}])
+        workspace = self.data_dir / "workspaces" / "run-rollback"
+        workspace.mkdir(parents=True)
+        with patch.object(store, "_insert_execution", side_effect=RuntimeError("insert failed")):
+            with self.assertRaisesRegex(RuntimeError, "insert failed"):
+                store.create_workflow_execution(workflow_id, str(workspace), sandbox_mode="workspace-write", managed_workspace=True)
+        self.assertFalse((self.data_dir / "scratch" / workspace.name).exists())
+        self.assertTrue(workspace.exists())
 
     def test_running_execution_cancel_waits_for_worker_finalization(self):
         execution, task = self.create_and_claim()
@@ -1514,6 +1702,8 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIn("<h3>输入</h3>", flow_html)
         self.assertIn("<dt>Prompt</dt>", flow_html)
         self.assertIn("<dd>A</dd>", flow_html)
+        self.assertIn('<span class="flow-node-kind">Skill</span>', flow_html)
+        self.assertNotIn('<div class="flow-node-meta">', flow_html)
 
     def test_confirm_and_retry_redirect_to_flow(self):
         for decision in ("approve", "revise"):
@@ -1604,6 +1794,180 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(calls[-1]["dependency_outputs"][0]["artifacts"][0]["id"], gate["artifacts"][0]["id"])
         self.assertTrue(all("skill_phases" not in call for call in calls))
 
+    def test_interactive_skill_multi_turn_keeps_task_and_artifacts(self):
+        from starlette.requests import Request
+        from orchestrator.adapters.agents.interaction import SkillTurn
+
+        workflow_id = store.create_workflow("interactive", [
+            {"id": "collect", "name": "收集", "skill": "skill-a", "interactive": True,
+             "output_files": ["draft.md", "final.md", "收集 - 第 1 轮.md"]},
+            {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
+        ])
+        response = web_module.create_workflow_execution(workflow_id, web_module.CSRF)
+        execution_id = int(urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1])
+        created = store.get_execution(execution_id)
+        self_dir = Path(created["workspace"])
+        scratch = Path(created["scratch_path"])
+        calls = []
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                self.assert_scratch(execution)
+                calls.append(execution)
+                if not execution["interactive"]:
+                    return "downstream result"
+                previous = execution["interaction"]
+                turn = previous.get("turn", 0) + 1
+                if turn == 1:
+                    (scratch / "draft.md").write_text("source-only", encoding="utf-8")
+                else:
+                    assert (scratch / "draft.md").read_text(encoding="utf-8") == "source-only"
+                if turn < 3:
+                    (self_dir / "draft.md").write_text(f"draft {turn}", encoding="utf-8")
+                    (self_dir / "收集 - 第 1 轮.md").write_text("temporary", encoding="utf-8")
+                    return SkillTurn("awaiting_input", f"question {turn}", "session-123")
+                # A revert must use the old archived digest, not simply the highest artifact ID.
+                (self_dir / "draft.md").write_text("draft 1", encoding="utf-8")
+                (self_dir / "收集 - 第 1 轮.md").unlink()
+                (self_dir / "final.md").write_text("final", encoding="utf-8")
+                return SkillTurn("completed", "final result", "session-123")
+
+            def assert_scratch(self, execution):
+                assert Path(execution["scratch_path"]) == scratch
+                assert Path(execution["workspace"]) == self_dir
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+            first = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            self.assertEqual(first["kind"], "skill_interaction")
+            self.assertEqual(first["turn"], 1)
+            self.assertEqual(len(first["artifacts"]), 3)
+            task_id = first["task_run_id"]
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
+            overview = web_module.execution_detail(request, execution_id).body.decode("utf-8")
+            self.assertIn("回复 Skill", overview)
+            self.assertIn(first["request_id"], overview)
+            self.assertIn("question 1", overview)
+            turn_copy = f"{first['phase_name']} - 第 1 轮.md"
+            turn_artifact = next(a for a in first["artifacts"] if a["id"] == first["turn_artifact_id"])
+            turn_url = f"/executions/{execution_id}/artifacts/{turn_artifact['id']}"
+            self.assertNotIn(turn_url, overview)
+            self.assertIn(turn_copy, overview)  # The same-named business file remains visible.
+            for name in ("draft.md", "收集 - 第 1 轮.md"):
+                artifact = next(a for a in first["artifacts"] if a["name"] == name and a["id"] != turn_artifact["id"])
+                artifact_url = f"/executions/{execution_id}/artifacts/{artifact['id']}"
+                self.assertIn(name, overview)
+                self.assertIn(f'href="{artifact_url}"', overview)
+                self.assertIn(f'data-preview-url="/api{artifact_url}/preview"', overview)
+            outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
+            self.assertIn(turn_copy, outputs)
+            self.assertIn(f'href="{turn_url}"', outputs)
+            self.assertEqual(web_module.download_artifact(execution_id, turn_artifact["id"]).path.read_text(encoding="utf-8"), "question 1")
+            flow = web_module.execution_detail(request, execution_id, tab="flow").body.decode("utf-8")
+            self.assertNotIn('id="skill-response"', flow)
+            with self.assertRaises(store.Conflict):
+                store.resume_execution(execution_id, "approve", gate_task_run_id=task_id)
+            with self.assertRaises(ValueError):
+                store.reply_skill_interaction(execution_id, task_id, first["request_id"], " ")
+            store.recover_worker()
+            self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
+            self.assertEqual(store.get_execution(execution_id)["scratch_path"], str(scratch))
+            self.assertEqual((scratch / "draft.md").read_text(encoding="utf-8"), "source-only")
+            response = web_module.reply_skill(execution_id, web_module.CSRF, task_id, first["request_id"], "修改")
+            self.assertEqual(response.status_code, 303)
+            with self.assertRaises(store.Conflict):
+                store.reply_skill_interaction(execution_id, task_id, first["request_id"], "duplicate")
+            execute(store.claim())
+            second = json.loads(store.get_execution(execution_id)["pending_input_json"])
+            self.assertEqual(second["task_run_id"], task_id)
+            self.assertEqual(second["turn"], 2)
+            self.assertNotEqual(first["request_id"], second["request_id"])
+            self.assertEqual(len(second["artifacts"]), 3)
+            self.assertEqual(len(store.get_artifacts(execution_id)), 5)
+            second_copy = f"{second['phase_name']} - 第 2 轮.md"
+            second_overview = web_module.execution_detail(request, execution_id).body.decode("utf-8")
+            self.assertIn("question 2", second_overview)
+            revised_draft = next(a for a in second["artifacts"] if a["name"] == "draft.md")
+            self.assertIn("draft.md", second_overview)
+            self.assertIn(f'data-preview-url="/api/executions/{execution_id}/artifacts/{revised_draft["id"]}/preview"', second_overview)
+            self.assertNotIn(second_copy, second_overview)
+            outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
+            self.assertIn(turn_copy, outputs)
+            self.assertIn(second_copy, outputs)
+            with self.assertRaises(store.Conflict):
+                store.reply_skill_interaction(execution_id, task_id, first["request_id"], "stale")
+            store.reply_skill_interaction(execution_id, task_id, second["request_id"], "确认")
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual([item["task_run_id"] for item in calls[:3]], [task_id] * 3)
+        self.assertEqual(calls[1]["interaction"]["reply"], "修改")
+        self.assertEqual(calls[2]["interaction"]["reply"], "确认")
+        self.assertEqual(calls[2]["interaction"]["session_id"], "session-123")
+        self.assertEqual(calls[3]["dependency_outputs"][0]["text"], "final result")
+        transferred = calls[3]["dependency_outputs"][0]["artifacts"]
+        self.assertEqual(len(transferred), 3)
+        self.assertIn("final.md", [a["name"] for a in transferred])
+        self.assertNotIn("收集 - 第 1 轮.md", [a["name"] for a in transferred])
+        drafts = [a for a in transferred if a["name"] == "draft.md"]
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(Path(drafts[0]["path"]).read_text(encoding="utf-8"), "draft 1")
+        historical = [a for a in store.get_artifacts(execution_id) if a["name"] == "draft.md"]
+        self.assertEqual(len(historical), 2)
+        task = next(row for row in store.get_task_runs(execution_id) if row["id"] == task_id)
+        interaction = json.loads(task["output_json"])["interaction"]
+        self.assertEqual(interaction["session_id"], "session-123")
+        self.assertEqual(interaction["turn"], 3)
+        self.assertGreaterEqual(interaction["active_seconds"], 0)
+        self.assertEqual(task["attempt"], 1)
+        self.assertTrue(scratch.exists())
+        self.assertNotIn("source-only", [Path(a["path"]).read_text(encoding="utf-8") for a in historical])
+        store.delete_execution(execution_id)
+        self.assertFalse(scratch.exists())
+        self.assertFalse(self_dir.exists())
+
+    def test_interactive_skill_failure_preserves_declared_files(self):
+        from orchestrator.adapters.agents.interaction import parse_turn
+
+        workflow_id = store.create_workflow("interactive error", [
+            {"id": "collect", "skill": "skill-a", "interactive": True, "output_files": ["draft.md"]},
+            {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                (Path(execution["workspace"]) / "draft.md").write_text("recover me", encoding="utf-8")
+                return parse_turn('{"metadata":{"status":"completed","message":"example"}', "session-1")
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            with patch("orchestrator.worker.time.monotonic", side_effect=[10, 15]):
+                execute(store.claim())
+        execution = store.get_execution(execution_id)
+        self.assertEqual(execution["status"], "failed")
+        self.assertIn("unclosed JSON", execution["error"])
+        collect, downstream = [row for row in store.get_task_runs(execution_id) if row["task_type"] == "workflow_task"]
+        self.assertEqual(json.loads(collect["output_json"])["interaction"]["active_seconds"], 5)
+        self.assertIsNone(downstream["started_at"])
+        artifacts = store.get_artifacts(execution_id)
+        self.assertEqual([a["name"] for a in artifacts], ["draft.md"])
+        self.assertEqual(Path(artifacts[0]["path"]).read_text(encoding="utf-8"), "recover me")
+
+    def test_interactive_skill_waiting_can_be_cancelled(self):
+        workflow_id = store.create_workflow("interactive cancellation", [
+            {"id": "collect", "skill": "skill-a", "interactive": True},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        store.claim()
+        task = store.claim_next_task(execution_id)
+        for event in ("step_started", "step_completed", "step_started"):
+            store.record_agent_event(execution_id, {"event": event, "task_run_id": task["id"], "step_id": "edit"})
+        store.pause_skill_interaction(execution_id, task["id"], "session-1", "question", 1)
+        pending = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        self.assertEqual(store.request_cancel_execution(execution_id), "cancelled")
+        steps = [row for row in store.get_task_runs(execution_id) if row["task_type"] == "agent_step"]
+        self.assertEqual([step["status"] for step in steps], ["succeeded", "cancelled"])
+        with self.assertRaises(store.Conflict):
+            store.reply_skill_interaction(execution_id, task["id"], pending["request_id"], "continue")
+        self.assertIsNone(store.claim())
+
     def test_execution_tabs_keep_header_and_approval_only_in_overview(self):
         from starlette.requests import Request
 
@@ -1677,12 +2041,13 @@ class WorkbenchStoreTests(unittest.TestCase):
 
     def test_revision_feedback_survives_failed_task_retry(self):
         workflow = store.create_workflow("retry-revision", [
-            {"id": "collect", "skill": "skill-a", "prompt": "Collect"},
+            {"id": "collect", "skill": "skill-a", "interactive": True},
             {"id": "review", "type": "approval", "depends_on": ["collect"]},
         ])
         execution_id = store.create_workflow_execution(workflow, str(self.data_dir))
         store.claim()
         first = store.claim_next_task(execution_id)
+        store.add_artifact(execution_id, first["id"], "draft.md", self.data_dir / "draft.md", "text/markdown", 0)
         store.complete_task_run(execution_id, first["id"], "draft")
         gate = store.claim_next_task(execution_id)
         with self.assertRaises(store.Conflict):
@@ -1691,10 +2056,16 @@ class WorkbenchStoreTests(unittest.TestCase):
         store.resume_execution(execution_id, "revise", "fix interface", gate_task_run_id=gate["id"])
         store.claim()
         revised = store.claim_next_task(execution_id)
+        store.pause_skill_interaction(execution_id, revised["id"], "session-1", "continue?", 1)
+        pending = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        store.reply_skill_interaction(execution_id, revised["id"], pending["request_id"], "yes")
+        store.claim()
+        store.claim_next_task(execution_id)
         store.fail_task_run(execution_id, revised["id"], "temporary error")
         store.retry_task_run(execution_id, revised["id"])
         store.claim()
         retried = store.claim_next_task(execution_id)
+        self.assertEqual(retried["definition"]["revision_artifacts"][0]["name"], "draft.md")
         self.assertIn("fix interface", retried["definition"]["revision_feedback"])
 
     def test_cancel_waiting_approval_does_not_start_downstream(self):
