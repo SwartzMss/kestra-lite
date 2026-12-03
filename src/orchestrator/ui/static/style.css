@@ -116,7 +116,6 @@ fieldset label { margin-inline-end: .8rem; }
 .overview-facts dt { color: var(--muted); }
 .overview-facts dd { margin: .25rem 0 0; font-size: 1.15rem; font-weight: 650; }
 .overview-facts small:not([hidden]) { display: block; margin-block-start: .25rem; color: var(--waiting); font-weight: 400; }
-.overview-input { margin-block-start: .85rem; }
 .flow-topology {
   list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem;
 }

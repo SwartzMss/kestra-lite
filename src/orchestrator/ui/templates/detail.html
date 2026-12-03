@@ -84,9 +84,6 @@
       <div><dt>已用时间</dt><dd id="overview-elapsed">{{ overview.elapsed_label }}</dd></div>
       <div><dt id="overview-kind">{{ overview.kind }}进度</dt><dd><span id="overview-completed">{{ ('已完成 ' ~ overview.completed ~ ' / ' ~ overview.total) if overview.total else '等待步骤' }}</span><small id="overview-unreported"{% if not overview.unreported %} hidden{% endif %}>{{ overview.unreported }} 个未上报</small></dd></div>
     </dl>
-    {% if task_input %}
-    <details class="overview-input"><summary>任务输入</summary><pre>{{ task_input }}</pre></details>
-    {% endif %}
   </section>
   <section class="surface panel result-panel" id="execution-result" aria-labelledby="result-title"{% if execution.status == 'failed' or not execution.output_text %} hidden{% endif %}>
     <h2 id="result-title">最终结果</h2>
