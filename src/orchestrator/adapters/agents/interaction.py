@@ -40,13 +40,42 @@ def _reject_json_constant(value):
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
-def parse_acp_turn(raw, session_id, *, interactive):
-    """Accept exactly one business JSON object; never infer status from prose."""
+_FENCE_LINE = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[^\r\n]*")
+_JSON_OPEN = re.compile(r'\{\s*(?:"|\})')
+
+
+def _load_result(raw):
+    if not isinstance(raw, str):
+        raise RuntimeError("Expected one JSON result object.")
+    def decode(text):
+        return json.loads(text, object_pairs_hook=_unique_object,
+                          parse_constant=_reject_json_constant)
     try:
-        value = json.loads(raw, object_pairs_hook=_unique_object,
-                           parse_constant=_reject_json_constant)
-    except (TypeError, ValueError, RecursionError) as error:
+        return decode(raw)
+    except (ValueError, RecursionError):
+        pass
+    # Exactly one explicit Markdown JSON fence, closed at the end of the reply.
+    # A second fence or JSON-looking object in the prefix is ambiguous; reject
+    # rather than infer which result the model intended.
+    markers = list(_FENCE_LINE.finditer(raw))
+    if len(markers) != 2:
+        raise RuntimeError("Expected one JSON result object.")
+    opening, closing = markers
+    prefix = raw[:opening.start()]
+    if (opening.group().strip() != "```json"
+            or closing.group().strip() != "```"
+            or raw[closing.end():].strip()
+            or _JSON_OPEN.search(prefix)):
+        raise RuntimeError("Expected one JSON result object.")
+    try:
+        return decode(raw[opening.end():closing.start()])
+    except (ValueError, RecursionError) as error:
         raise RuntimeError("Expected one JSON result object.") from error
+
+
+def parse_acp_turn(raw, session_id, *, interactive):
+    """Accept a bare JSON object or a sole terminal json fence after prose."""
+    value = _load_result(raw)
     if (not isinstance(value, dict) or set(value) != {"status", "message"}
             or not isinstance(value["status"], str)
             or not isinstance(value["message"], str) or not value["message"].strip()):

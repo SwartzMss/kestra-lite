@@ -5,10 +5,11 @@ import json
 import time
 
 from acp import Client, connect_to_agent
-from acp.schema import ClientCapabilities, DeniedOutcome, RequestPermissionResponse, TextContentBlock
+from acp.schema import AllowedOutcome, ClientCapabilities, DeniedOutcome, RequestPermissionResponse, TextContentBlock
 
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.acp_process import AgentProcess
+from orchestrator.adapters.agents.acp_launch import allows_tool_approval
 from orchestrator.adapters.agents.interaction import validate_session_id
 
 
@@ -16,7 +17,8 @@ MAX_TURN_TEXT = 2 * 1024 * 1024  # characters, includes intermediate messages
 
 
 class KestraClient(Client):
-    def __init__(self, on_output):
+    def __init__(self, on_output, *, sandbox="read-only", permission_mode="default"):
+        self.auto_approve = allows_tool_approval(sandbox, permission_mode)
         self.on_output = on_output
         self.session_id = None
         self.phase = "setup"
@@ -40,9 +42,25 @@ class KestraClient(Client):
             self.last_flush = time.monotonic()
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
+        # Business approval is independent of tool approval. Grant only for
+        # the current prompt and a workspace-write auto/bypass policy.
+        reason = "policy"
+        if self.session_id is None or session_id != self.session_id:
+            self.protocol_error = "ACP permission request belongs to a different or unknown session"
+            reason = "session"
+        elif self.phase != "prompt":
+            reason = "phase"
+        elif self.auto_approve:
+            reason = "no_allow_option"
+            for preferred in ("allow_once", "allow_always"):
+                option = next((o for o in options if o.kind == preferred), None)
+                if option is not None:
+                    self.emit("agent.permission.granted", session_id=session_id,
+                              option_id=option.option_id, kind_selected=preferred)
+                    return RequestPermissionResponse(
+                        outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
         self.permission_denied = True
-        self.emit("agent.permission.denied", session_id=session_id)
-        # No tool approval is inferred from a business confirmation.
+        self.emit("agent.permission.denied", session_id=session_id, reason=reason)
         return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
     async def session_update(self, session_id, update, **kwargs):
@@ -128,9 +146,10 @@ async def _request(awaitable, *, should_cancel, deadline, proc, client, stderr_t
 
 
 async def run_turn(command, *, workspace, env, prompt, expected_session, interactive,
-                   should_cancel, timeout_seconds, on_output):
+                   should_cancel, timeout_seconds, on_output,
+                   sandbox="read-only", permission_mode="default"):
     """Run one prompt; session/load is required for durable human waits."""
-    client = KestraClient(on_output)
+    client = KestraClient(on_output, sandbox=sandbox, permission_mode=permission_mode)
     deadline = time.monotonic() + timeout_seconds if timeout_seconds else None
     if should_cancel():
         raise AgentExecutionCancelled("Execution cancelled by user.")

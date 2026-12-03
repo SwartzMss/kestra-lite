@@ -9,7 +9,7 @@ from pathlib import Path
 
 from orchestrator.adapters.agents.base import AgentAdapter
 from orchestrator.adapters.agents.prompt import _directory_context, _build_prompt
-from orchestrator.adapters.agents.acp_launch import build_acp_command
+from orchestrator.adapters.agents.acp_launch import build_acp_command, resolve_permission_mode, allows_tool_approval
 from orchestrator.adapters.agents.acp_events import EventSink, CancelMonitor
 from orchestrator.adapters.agents.acp_client import run_turn
 from orchestrator.adapters.agents.interaction import parse_acp_turn
@@ -37,7 +37,8 @@ class TraeAcpAdapter(AgentAdapter):
         sandbox = execution.get("sandbox_mode", "read-only")
         if sandbox not in {"read-only", "workspace-write"}:
             raise ValueError("不支持的工作区权限。")
-        command = build_acp_command(executable, sandbox, scratch)
+        mode = resolve_permission_mode(sandbox)
+        command = build_acp_command(executable, sandbox, scratch, mode)
         env = os.environ.copy()
         env.update(KESTRA_LITE_EVENT_URL=f"{web_base_url()}/api/executions/{execution['id']}/events",
                    KESTRA_LITE_EVENT_TOKEN=execution["event_token"],
@@ -61,18 +62,22 @@ class TraeAcpAdapter(AgentAdapter):
             prompt = _build_prompt(execution, helper)
         prompt += (
             "\n\n### 平台结果契约（适用于本轮，独立于 Skill 的业务正文）\n"
-            "最终回复只能是单个 JSON 对象，字段为 status 和 message。"
+            "最终回复必须包含唯一一个结果 JSON 对象，字段为 status 和 message。"
             "若 Skill 要求仅输出正文、原样文本、Markdown 或 JSON，将该业务结果作为 message 字符串原样封装；"
-            "不改变 Skill 要求的交付文件格式。进度通过工具或事件上报，不在最终 JSON 前后添加文字。"
+            "不改变 Skill 要求的交付文件格式。进度通过工具或事件上报。"
+            "如果 Skill 要求先输出摘要或确认卡，可在正文末尾单独放置唯一一个 ```json 围栏，独占起止行，闭合后不得有正文。"
+            "没有额外正文时直接返回裸 JSON。前置正文不得包含其他 JSON 对象或代码围栏。"
             'status 仅可为 "completed"、"failed"'
             + (' 或 "awaiting_input"。需要用户回复时返回 awaiting_input。' if interactive
                else '。当前任务不允许内部人工等待；无法继续时返回 failed。')
             + "message 必须为非空字符串。真正完成当前 Skill 后返回 completed；失败返回 failed。"
-            "不要使用 Markdown 围栏或 in_progress 结束本轮，不代替用户确认。"
+            "不要输出多个 JSON 对象或以 in_progress 结束本轮，不代替用户确认。"
         )
         on_output("[Kestra Lite] ACP v1；请求沙箱 " + sandbox
-                  + "，权限模式 " + command[command.index("--permission-mode") + 1]
-                  + "，拒绝额外工具授权，实际隔离能力需在目标环境验证。")
+                  + "，权限模式 " + mode
+                  + ("，内部高信任部署自动批准工具授权" if allows_tool_approval(sandbox, mode)
+                     else "，拒绝额外工具授权")
+                  + "，实际隔离能力需在目标环境验证。")
         with EventSink(on_output) as events, CancelMonitor(execution.get("should_cancel")) as cancel:
             def should_cancel():
                 events.check()
@@ -81,7 +86,8 @@ class TraeAcpAdapter(AgentAdapter):
                 command, workspace=str(workspace), env=env, prompt=prompt,
                 expected_session=expected, interactive=interactive,
                 should_cancel=should_cancel,
-                timeout_seconds=execution.get("timeout_seconds"), on_output=events.emit))
+                timeout_seconds=execution.get("timeout_seconds"), on_output=events.emit,
+                sandbox=sandbox, permission_mode=mode))
         try:
             parsed = parse_acp_turn(output, session_id, interactive=interactive)
         except (ValueError, RuntimeError) as error:

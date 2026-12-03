@@ -33,6 +33,7 @@ function createStageLogs(container) {
         case "agent.tool.updated": return `[工具] ${p.title || p.tool_call_id || ""} ${p.status || ""}`;
         case "agent.plan.updated": return "[计划] " + (p.entries || []).map(e => `${e.content} (${e.status})`).join("\n");
         case "agent.permission.denied": return "[权限] 已拒绝额外工具授权";
+        case "agent.permission.granted": return "[权限] 已自动批准工具授权";
         case "agent.turn.completed": return `[轮次结束] ${p.stop_reason}`;
         default: return line;
       }
