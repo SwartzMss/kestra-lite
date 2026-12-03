@@ -241,6 +241,8 @@ def execute(execution):
                 turn = state.get("turn", 0) + 1
                 interaction = {"session_id": output.session_id, "turn": turn,
                                "active_seconds": state.get("active_seconds", 0) + turn_seconds}
+                if output.protocol:
+                    interaction["protocol"] = output.protocol
                 waiting = output.status == "awaiting_input"
                 output = output.message
             else:
@@ -262,7 +264,8 @@ def execute(execution):
                     lambda: store.pause_skill_interaction(execution_id, task_run_id, interaction["session_id"], output, turn,
                                                           active_artifact_ids=active + [turn_artifact],
                                                           turn_artifact_id=turn_artifact,
-                                                          active_seconds=interaction["active_seconds"]),
+                                                          active_seconds=interaction["active_seconds"],
+                                                          protocol=interaction.get("protocol")),
                     "pause interactive Skill Task",
                 )
                 return

@@ -17,6 +17,7 @@ class SkillTurn:
     status: str
     message: str
     session_id: str
+    protocol: str | None = None
 
     def __post_init__(self):
         validate_session_id(self.session_id)

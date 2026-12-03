@@ -1,5 +1,7 @@
 # Kestra Lite
 
+> ACP 实验分支：Skill Task 统一使用 TRAE ACP v1，交互任务依赖跨进程 session/load。真实 TRAE 权限隔离及 Session 恢复仍待验证，请仅在隔离测试环境使用。旧 Exec 实现仅保留用于回归对照，不自动回退。详见 [ACP 改造设计](docs/acp-runtime-design.md)。
+
 Kestra Lite 是一个在本机编排和运行 TRAE Skill 的 Web 工作台。你可以把「生成草案 → 人工确认 → 生成最终稿」保存成一个 Workflow，之后每次点「运行」就会创建一次独立的执行（Execution），可以查看进度、退回修改和下载结果。
 
 ## 跑通第一个 Workflow
