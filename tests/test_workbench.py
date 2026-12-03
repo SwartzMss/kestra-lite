@@ -1485,11 +1485,13 @@ class WorkbenchStoreTests(unittest.TestCase):
                 artifact = next(a for a in first["artifacts"] if a["name"] == name and a["id"] != turn_artifact["id"])
                 artifact_url = f"/executions/{execution_id}/artifacts/{artifact['id']}"
                 self.assertIn(name, overview)
-                self.assertIn(f'href="{artifact_url}"', overview)
+                self.assertNotIn(f'href="{artifact_url}"', overview)
                 self.assertIn(f'data-preview-url="/api{artifact_url}/preview"', overview)
             outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
             self.assertIn(turn_copy, outputs)
             self.assertIn(f'href="{turn_url}"', outputs)
+            for artifact in first["artifacts"]:
+                self.assertIn(f'href="/executions/{execution_id}/artifacts/{artifact["id"]}"', outputs)
             self.assertEqual(web_module.download_artifact(execution_id, turn_artifact["id"]).path.read_text(encoding="utf-8"), "question 1")
             flow = web_module.execution_detail(request, execution_id, tab="flow").body.decode("utf-8")
             self.assertNotIn('id="skill-response"', flow)
@@ -1518,6 +1520,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             revised_draft = next(a for a in second["artifacts"] if a["name"] == "draft.md")
             self.assertIn("draft.md", second_overview)
             self.assertIn(f'data-preview-url="/api/executions/{execution_id}/artifacts/{revised_draft["id"]}/preview"', second_overview)
+            self.assertNotIn(f'href="/executions/{execution_id}/artifacts/{revised_draft["id"]}"', second_overview)
             self.assertNotIn(second_copy, second_overview)
             outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
             self.assertIn(turn_copy, outputs)
@@ -1618,6 +1621,42 @@ class WorkbenchStoreTests(unittest.TestCase):
         with self.assertRaises(store.Conflict):
             store.reply_skill_interaction(execution_id, task["id"], pending["request_id"], "continue")
         self.assertIsNone(store.claim())
+
+    def test_approval_overview_previews_without_download_links(self):
+        from starlette.requests import Request
+
+        workflow_id = store.create_workflow("preview approval", [
+            {"id": "collect", "skill": "skill-a", "output_files": ["draft.md", "data.csv"]},
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                workspace = Path(execution["workspace"])
+                (workspace / "draft.md").write_text("# Draft", encoding="utf-8")
+                (workspace / "data.csv").write_text("a,b", encoding="utf-8")
+                return "draft"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+        execution = store.get_execution(execution_id)
+        self.assertEqual(execution["status"], "awaiting_input")
+        pending = json.loads(execution["pending_input_json"])
+        request = Request({"type": "http", "path": f"/executions/{execution_id}", "headers": []})
+        overview = web_module.execution_detail(request, execution_id).body.decode("utf-8")
+        outputs = web_module.execution_detail(request, execution_id, tab="outputs").body.decode("utf-8")
+        for artifact in pending["artifacts"]:
+            url = f"/executions/{execution_id}/artifacts/{artifact['id']}"
+            self.assertNotIn(f'href="{url}"', overview)
+            self.assertIn(f'href="{url}"', outputs)
+            if artifact["name"] == "data.csv":
+                self.assertNotIn(f'data-preview-url="/api{url}/preview"', overview)
+                self.assertIn("不支持在线预览", overview)
+            else:
+                self.assertIn(f'data-preview-url="/api{url}/preview"', overview)
+        self.assertIn("draft.md", overview)
+        self.assertIn("data.csv", overview)
 
     def test_execution_tabs_keep_header_and_approval_only_in_overview(self):
         from starlette.requests import Request
