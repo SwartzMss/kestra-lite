@@ -64,7 +64,7 @@ class TraeAdapter(AgentAdapter):
                 '不要先写摘要再给 JSON；整个最终消息必须能被 json.loads 直接解析。'
                 '需要用户回复时使用 awaiting_input，当前 Task 真正完成时使用 completed，执行失败时使用 failed。'
                 '不得自行代替用户确认，不得将等待确认标记为完成。'
-            )"
+            )
         exec_args = ["exec"]
         if interactive:
             mode = self._preflight(executable, on_output)

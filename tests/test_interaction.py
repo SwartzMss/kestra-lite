@@ -47,6 +47,11 @@ class InteractionTests(unittest.TestCase):
         self.assertEqual(parse_turn(raw, "session-1"),
                          SkillTurn("awaiting_input", "请确认 {A, B}", "session-1"))
 
+    def test_parse_turn_ignores_json_quoted_in_prose(self):
+        raw = '说明：“{"status":"completed","message":"example"}”。\\n实际状态： {"status":"awaiting_input","message":"confirm"}'
+        self.assertEqual(parse_turn(raw, "session-1"),
+                         SkillTurn("awaiting_input", "confirm", "session-1"))
+
     def test_parse_turn_rejects_multiple_status_objects(self):
         raw = """示例：
 ```json

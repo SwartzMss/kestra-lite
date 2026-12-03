@@ -59,17 +59,29 @@ def _reject_json_constant(value):
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
-def _skip_quoted_string(raw, start):
+def _skip_quoted_string(raw, start, decoder):
+    opening = raw[start]
+    closing = {"“": "”", "‘": "’", "「": "」", "『": "』"}.get(opening, opening)
+
+    # A prose quote may wrap a literal JSON object, whose own keys also use double quotes.
+    if opening == '"' and start + 1 < len(raw) and raw[start + 1] in "{[":
+        try:
+            _, end = decoder.raw_decode(raw, start + 1)
+        except (TypeError, ValueError):
+            pass
+        else:
+            if end < len(raw) and raw[end] == closing:
+                return end + 1
+
     index = start + 1
     while index < len(raw):
-        if raw[index] == "\\":
+        if opening == '"' and raw[index] == "\\\\":
             index += 2
-        elif raw[index] == '"':
-            return index + 1
+        elif raw.startswith(closing, index):
+            return index + len(closing)
         else:
             index += 1
     return len(raw)
-
 
 def _extract_json(raw):
     """Extract exactly one status envelope from strict JSON or mixed prose/Markdown output."""
@@ -95,9 +107,9 @@ def _extract_json(raw):
     index = 0
     while index < len(raw):
         char = raw[index]
-        if char == '"':
+        if char in '"“‘「『':
             # Do not mistake a JSON example quoted inside prose for the actual response.
-            index = _skip_quoted_string(raw, index)
+            index = _skip_quoted_string(raw, index, decoder)
             continue
         if char not in "{[":
             index += 1
