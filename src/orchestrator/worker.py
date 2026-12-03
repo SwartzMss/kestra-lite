@@ -199,8 +199,10 @@ def execute(execution):
                             "register task output files",
                         )
 
+            turn_started = time.monotonic() if task_execution["interactive"] else None
             try:
                 output = adapter.run(task_execution, record_output)
+                turn_seconds = time.monotonic() - turn_started if turn_started is not None else None
             except AgentExecutionCancelled:
                 raise
             except Exception:
@@ -234,7 +236,8 @@ def execute(execution):
                 if state.get("session_id") and output.session_id != state["session_id"]:
                     raise RuntimeError("TRAE returned a different session.")
                 turn = state.get("turn", 0) + 1
-                interaction = {"session_id": output.session_id, "turn": turn}
+                interaction = {"session_id": output.session_id, "turn": turn,
+                               "active_seconds": state.get("active_seconds", 0) + turn_seconds}
                 waiting = output.status == "awaiting_input"
                 output = output.message
             else:
@@ -254,7 +257,8 @@ def execute(execution):
                                                 output, f"task-run-{task_run_id}-turn-{turn}.md")
                 _retry_sqlite_busy(
                     lambda: store.pause_skill_interaction(execution_id, task_run_id, interaction["session_id"], output, turn,
-                                                          active_artifact_ids=active + [turn_artifact]),
+                                                          active_artifact_ids=active + [turn_artifact],
+                                                          active_seconds=interaction["active_seconds"]),
                     "pause interactive Skill Task",
                 )
                 return

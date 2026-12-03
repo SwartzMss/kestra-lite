@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from orchestrator.adapters.agents.interaction import SkillTurn, parse_turn, resume_arguments, session_from_event
+from orchestrator.adapters.agents.interaction import SkillTurn, parse_turn, resume_candidates, resume_command, session_from_event
 from orchestrator.adapters.agents.trae import TraeAdapter
 
 
@@ -25,12 +25,42 @@ class InteractionTests(unittest.TestCase):
                 parse_turn(raw, sid)
 
     def test_resume_syntax_requires_explicit_help_support(self):
-        self.assertEqual(resume_arguments("Commands:\n  resume   Resume a session", "session-1"),
-                         ["resume", "session-1"])
-        self.assertEqual(resume_arguments("Options:\n  --resume <SESSION_ID>", "session-1"),
-                         ["--resume=session-1"])
-        with self.assertRaises(RuntimeError):
-            resume_arguments("Options:\n  --json   Output JSONL", "session-1")
+        self.assertEqual(resume_candidates("Commands:\n  resume   Resume a session", ""), ["subcommand"])
+        self.assertEqual(resume_candidates("Options:\n  --resume <SESSION_ID>", ""), ["exec-option"])
+        self.assertEqual(resume_candidates("--json", "Options:\n  --resume[=SESSION_ID]"), ["global-option"])
+        self.assertEqual(resume_candidates("--json", "Commands:\n  resume   Resume a session"), [])
+        self.assertEqual(resume_command("subcommand", "session-1"), ["exec", "resume", "session-1"])
+        self.assertEqual(resume_command("exec-option", "session-1"), ["exec", "--resume=session-1"])
+        self.assertEqual(resume_command("global-option", "session-1"), ["--resume=session-1", "exec"])
+
+    def test_preflight_checks_global_position_and_rejects_unavailable_resume(self):
+        schema_help = "--json\n--output-schema <FILE>"
+        def run_help(command, **kwargs):
+            if command == ["traecli", "--help"]:
+                return SimpleNamespace(returncode=0, stdout="  --resume[=SESSION_ID]", stderr="")
+            if command == ["traecli", "exec", "--help"]:
+                return SimpleNamespace(returncode=0, stdout=schema_help, stderr="")
+            self.assertEqual(command, ["traecli", "--resume=kestra-help-probe", "exec", "--help"])
+            return SimpleNamespace(returncode=0, stdout=schema_help, stderr="")
+        with patch("orchestrator.adapters.agents.trae.subprocess.run", side_effect=run_help):
+            self.assertEqual(TraeAdapter._preflight("traecli", lambda line: None), "global-option")
+        logs = []
+        with patch("orchestrator.adapters.agents.trae.subprocess.run",
+                   return_value=SimpleNamespace(returncode=0, stdout=schema_help, stderr="")):
+            with self.assertRaisesRegex(RuntimeError, "首轮"):
+                TraeAdapter._preflight("traecli", logs.append)
+        self.assertTrue(any("exec --help" in line for line in logs))
+
+    def test_interactive_adapter_checks_capability_before_first_process(self):
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"
+        ), patch("orchestrator.adapters.agents.trae.subprocess.run",
+                 return_value=SimpleNamespace(returncode=0, stdout="--json\n--output-schema", stderr="")
+        ), patch("orchestrator.adapters.agents.trae.subprocess.Popen") as popen:
+            with self.assertRaisesRegex(RuntimeError, "首轮"):
+                TraeAdapter().run({"workspace": workspace, "skill_name": "test", "prompt": "work",
+                                   "interactive": True}, lambda line: None)
+            popen.assert_not_called()
 
     def test_adapter_invokes_structured_first_and_resumed_turn(self):
         class Stdin(io.StringIO):
@@ -68,7 +98,7 @@ class InteractionTests(unittest.TestCase):
             patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli")
         ), patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=popen), patch(
             "orchestrator.adapters.agents.trae.subprocess.run",
-            return_value=SimpleNamespace(stdout="Options:\n  --resume <SESSION_ID>", stderr="")
+            return_value=SimpleNamespace(returncode=0, stdout="Options:\n  --resume <SESSION_ID>\n  --json\n  --output-schema <FILE>", stderr="")
         ):
             execution = {"id": 1, "event_token": "token", "task_run_id": 2, "workspace": workspace,
                          "skill_name": "test", "prompt": "work", "interactive": True}

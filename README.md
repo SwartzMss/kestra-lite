@@ -62,7 +62,7 @@ python3 -m venv .venv
 - **确认并继续**：意见可留空。最终稿节点会收到草案和确认意见。
 - **退回上游任务修改**：填写具体修改要求，例如「补上活动开始时间」。Worker 会把上一版草案和意见交给上游 Skill 重跑，之后再次等待确认。各次尝试的产物均可追溯。
 
-每个 Workflow 支持 1–20 个节点。一个 Skill Task 对应一次 TRAE CLI 调用，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，可以在 Workflows 列表中编辑已保存的流程，改动适用于之后新建的执行。
+每个 Workflow 支持 1–20 个节点。默认一个 Skill Task 对应一次 TRAE CLI 调用，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，可以在 Workflows 列表中编辑已保存的流程，改动适用于之后新建的执行。
 
 ## 接入自己的 Skill
 
@@ -95,7 +95,7 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 3. 运行后应在概览显示第 1 轮 Skill 请求，并可下载草稿。填写确认或修改意见并提交。若 Skill 再次提问，继续回复。
 4. 最终应归档 `final.md`，同一个 Task Run 成功，下游才开始。
 
-实验限制：TRAE CLI 官方文档明确支持 `exec --output-schema`，但未保证非交互式会话恢复语法。Adapter 仅使用本机 `traecli exec --help` 声明的 `resume` 子命令或 `--resume` 选项，不自动开启新会话。JSONL Session ID 目前只识别 `thread.started/thread_id` 与 `session.started/session_id` 两种候选格式，实际 CLI 输出及恢复命令尚需验证。若恢复不受支持或 Session ID 缺失/不一致，Task 会明确失败；日志和已归档文件仍可查阅。等待状态可跨 Worker 重启，恢复运行中途异常退出仍按现有失败重试机制处理。超时按单轮 CLI 调用计算。
+实验限制：TRAE CLI 官方文档明确支持 `exec --output-schema`，但未保证非交互式会话恢复语法。Adapter 在第一轮及每次恢复前读取本机帮助，探测 `exec resume`、`exec --resume`、全局 `--resume ... exec` 参数位置，仅通过帮助解析的候选才进入执行。帮助解析不是实际恢复验证，不自动开启新会话。JSONL Session ID 目前只识别 `thread.started/thread_id` 与 `session.started/session_id` 两种候选格式，实际 CLI 输出及恢复命令尚需验证。若恢复不受支持或 Session ID 缺失/不一致，Task 会明确失败；日志和已归档文件仍可查阅。等待状态可跨 Worker 重启，恢复运行中途异常退出仍按现有失败重试机制处理。超时按单轮 CLI 调用计算。时间线区分总跨度（含等待）与已结束轮次执行时间。失败时尽力保留本轮已生成的声明产物；历史版本保留在产物页，传给下游的仅为当前工作区仍存在且匹配归档摘要的文件及最终正文。
 
 ## 配置与运行记录
 

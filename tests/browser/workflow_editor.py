@@ -304,6 +304,50 @@ def run_test():
                 expect(page.locator("#execution-flow")).to_be_visible()
                 page.locator('a[href="?tab=overview"]').click()
                 expect(page.locator("#execution-title")).to_contain_text(workflow_name)
+                # Browser round trip for Skill-internal interaction, separate from Approval Task.
+                from orchestrator.storage import store
+                with patch.object(store, "DB", database), patch.object(store, "DATA", root / "data"):
+                    previous_id = int(execution_url.split("?")[0].rsplit("/", 1)[-1])
+                    store.request_cancel_execution(previous_id)
+                    interactive_id = store.create_workflow("交互冒烟", [
+                        {"id": "run", "skill": "collect-docs", "interactive": True},
+                    ])
+                    run_id = store.create_workflow_execution(interactive_id, str(workspace))
+                    page.goto(f"{url}/executions/{run_id}?tab=flow")
+                    expect(page.locator("#overview-approval-hint")).to_be_hidden()
+                    execution = store.claim()
+                    assert execution["id"] == run_id
+                    task = store.claim_next_task(run_id)
+                    store.pause_skill_interaction(run_id, task["id"], "browser-session", "第一轮问题", 1)
+                    expect(page.locator("#overview-approval-hint")).to_be_visible()
+                    page.locator('a[href="?tab=overview"]').click()
+                    expect(page.get_by_role("heading", name="等待 Skill 回复")).to_be_visible()
+                    expect(page.get_by_text("第一轮问题", exact=True)).to_be_visible()
+                    first_request = page.locator('input[name="request_id"]').input_value()
+                    page.get_by_label("回复 Skill").fill("修改草稿")
+                    page.get_by_role("button", name="提交回复并继续").click()
+                    expect(page.locator("#skill-response")).to_have_count(0)
+                    resumed = store.claim()
+                    resumed_task = store.claim_next_task(run_id)
+                    assert resumed_task["id"] == task["id"]
+                    assert resumed_task["definition"]["interaction"]["reply"] == "修改草稿"
+                    store.pause_skill_interaction(run_id, task["id"], "browser-session", "第二轮问题", 2)
+                    expect(page.locator("#overview-approval-hint")).to_be_visible()
+                    page.locator('a[href="?tab=overview"]').click()
+                    expect(page.get_by_text("第二轮问题", exact=True)).to_be_visible()
+                    assert page.locator('input[name="request_id"]').input_value() != first_request
+                    page.get_by_label("回复 Skill").fill("确认")
+                    page.get_by_role("button", name="提交回复并继续").click()
+                    expect(page.locator("#overview-approval-hint")).to_be_hidden()
+                    resumed = store.claim()
+                    resumed_task = store.claim_next_task(run_id)
+                    assert resumed_task["id"] == task["id"]
+                    assert resumed_task["definition"]["interaction"]["reply"] == "确认"
+                    store.complete_task_run(run_id, task["id"], "最终完成")
+                    store.complete_execution(run_id, resumed["root_task_run_id"], "最终完成")
+                    page.locator('a[href="?tab=overview"]').click()
+                    expect(page.locator("#execution-status")).to_contain_text("成功")
+                    expect(page.locator("#final-output")).to_have_text("最终完成")
                 assert not errors, errors
                 browser.close()
         finally:

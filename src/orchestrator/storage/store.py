@@ -772,7 +772,7 @@ def task_file_versions(task_run_id):
         )]
 
 
-def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *, active_artifact_ids=None):
+def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *, active_artifact_ids=None, active_seconds=None):
     """Suspend a Skill Task between CLI invocations, not between Workflow nodes."""
     from orchestrator.adapters.agents.interaction import validate_session_id
 
@@ -796,6 +796,8 @@ def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn
         if turn != previous.get("turn", 0) + 1 or previous.get("session_id", session_id) != session_id:
             raise Conflict("Skill session or turn has changed.")
         state = {"session_id": session_id, "turn": turn}
+        if active_seconds is not None:
+            state["active_seconds"] = active_seconds
         pending = {"kind": "skill_interaction", "task_run_id": task_run_id,
                    "phase_id": definition["id"], "phase_name": task["name"],
                    "request_id": secrets.token_urlsafe(24), "turn": turn, "message": message,

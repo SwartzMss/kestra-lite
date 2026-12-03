@@ -1610,7 +1610,7 @@ class WorkbenchStoreTests(unittest.TestCase):
 
         workflow_id = store.create_workflow("interactive", [
             {"id": "collect", "skill": "skill-a", "interactive": True,
-             "output_files": ["draft.md", "final.md"]},
+             "output_files": ["draft.md", "final.md", "obsolete.md"]},
             {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
         ])
         execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
@@ -1624,7 +1624,11 @@ class WorkbenchStoreTests(unittest.TestCase):
                 turn = previous.get("turn", 0) + 1
                 if turn < 3:
                     (self_dir / "draft.md").write_text(f"draft {turn}", encoding="utf-8")
+                    (self_dir / "obsolete.md").write_text("temporary", encoding="utf-8")
                     return SkillTurn("awaiting_input", f"question {turn}", "session-123")
+                # A revert must use the old archived digest, not simply the highest artifact ID.
+                (self_dir / "draft.md").write_text("draft 1", encoding="utf-8")
+                (self_dir / "obsolete.md").unlink()
                 (self_dir / "final.md").write_text("final", encoding="utf-8")
                 return SkillTurn("completed", "final result", "session-123")
         self_dir = self.data_dir
@@ -1633,7 +1637,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             first = json.loads(store.get_execution(execution_id)["pending_input_json"])
             self.assertEqual(first["kind"], "skill_interaction")
             self.assertEqual(first["turn"], 1)
-            self.assertEqual(len(first["artifacts"]), 2)
+            self.assertEqual(len(first["artifacts"]), 3)
             task_id = first["task_run_id"]
             self.assertEqual(len(calls), 1)
             self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
@@ -1659,7 +1663,8 @@ class WorkbenchStoreTests(unittest.TestCase):
             self.assertEqual(second["task_run_id"], task_id)
             self.assertEqual(second["turn"], 2)
             self.assertNotEqual(first["request_id"], second["request_id"])
-            self.assertEqual(len(second["artifacts"]), 4)
+            self.assertEqual(len(second["artifacts"]), 3)
+            self.assertEqual(len(store.get_artifacts(execution_id)), 5)
             with self.assertRaises(store.Conflict):
                 store.reply_skill_interaction(execution_id, task_id, first["request_id"], "stale")
             store.reply_skill_interaction(execution_id, task_id, second["request_id"], "确认")
@@ -1670,10 +1675,39 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(calls[2]["interaction"]["reply"], "确认")
         self.assertEqual(calls[2]["interaction"]["session_id"], "session-123")
         self.assertEqual(calls[3]["dependency_outputs"][0]["text"], "final result")
-        self.assertIn("final.md", [a["name"] for a in calls[3]["dependency_outputs"][0]["artifacts"]])
+        transferred = calls[3]["dependency_outputs"][0]["artifacts"]
+        self.assertEqual(len(transferred), 3)
+        self.assertIn("final.md", [a["name"] for a in transferred])
+        self.assertNotIn("obsolete.md", [a["name"] for a in transferred])
+        drafts = [a for a in transferred if a["name"] == "draft.md"]
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(Path(drafts[0]["path"]).read_text(encoding="utf-8"), "draft 1")
+        historical = [a for a in store.get_artifacts(execution_id) if a["name"] == "draft.md"]
+        self.assertEqual(len(historical), 2)
         task = next(row for row in store.get_task_runs(execution_id) if row["id"] == task_id)
-        self.assertEqual(json.loads(task["output_json"])["interaction"], {"session_id": "session-123", "turn": 3})
+        interaction = json.loads(task["output_json"])["interaction"]
+        self.assertEqual(interaction["session_id"], "session-123")
+        self.assertEqual(interaction["turn"], 3)
+        self.assertGreaterEqual(interaction["active_seconds"], 0)
         self.assertEqual(task["attempt"], 1)
+
+    def test_interactive_skill_failure_preserves_declared_files(self):
+        workflow_id = store.create_workflow("interactive error", [
+            {"id": "collect", "skill": "skill-a", "interactive": True, "output_files": ["draft.md"]},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(self.data_dir))
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                (Path(execution["workspace"]) / "draft.md").write_text("recover me", encoding="utf-8")
+                raise RuntimeError("invalid JSON")
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+        execution = store.get_execution(execution_id)
+        self.assertEqual(execution["status"], "failed")
+        self.assertIn("invalid JSON", execution["error"])
+        artifacts = store.get_artifacts(execution_id)
+        self.assertEqual([a["name"] for a in artifacts], ["draft.md"])
+        self.assertEqual(Path(artifacts[0]["path"]).read_text(encoding="utf-8"), "recover me")
 
     def test_interactive_skill_waiting_can_be_cancelled(self):
         workflow_id = store.create_workflow("interactive cancellation", [

@@ -216,6 +216,7 @@ class TraeAdapter(AgentAdapter):
 
         code, exec_help = read_help(["exec"])
         if code or not has_exec_schema(exec_help):
+            on_output("[Kestra Lite] exec --help：\n" + exec_help[:6000])
             raise RuntimeError("本机 traecli exec --help 未确认 --json / --output-schema，无法启动多轮交互。")
         _, global_help = read_help([])
         candidates = resume_candidates(exec_help, global_help)
