@@ -8,7 +8,7 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 
 ## ACP Runtime
 
-所有 Skill Task 默认通过 TRAE ACP v1 运行；详细协议和验收要求见 [ACP 改造设计](docs/acp-runtime-design.md)。
+所有 Skill Task 仅通过 TRAE ACP v1 运行；详细协议和验收要求见 [ACP 改造设计](docs/acp-runtime-design.md)。
 
 ## 实验：Skill 内部多轮交互
 
@@ -81,7 +81,7 @@ Web UI -> SQLite -> Worker
 - Web/API：接收 Workflow / Execution 请求、展示状态、接收经过 token 校验的 Agent 事件。
 - Store / Scheduler：维护 Workflow 定义、Task Run 状态、依赖就绪判断和 Execution 生命周期。
 - Worker：领取 Execution，按依赖关系逐个执行就绪 Task。
-- Agent Adapter：隔离 CLI 的启动参数、工作目录和输出流差异。
+- Agent Adapter：封装 ACP 会话、启动参数、工作目录及事件流。
 - Agent / Skill：完成实际 Task；可选通过事件 helper 报告真实子步骤。
 
 当前只有一个本地 Worker。即使 DAG 中存在多个互不依赖的 Task，也按定义顺序串行执行；依赖关系控制可执行性，不代表并行能力。
@@ -129,7 +129,7 @@ Task Run 状态：queued、blocked、running、waiting、succeeded、failed、ca
 
 人工确认规则：Approval Task 到达后，审批节点和根 Task Run 进入 waiting，Execution 进入 awaiting_input。确认请求必须绑定具体审批 Task Run ID；旧页面提交被拒绝。通过后审批节点成功并将意见及上游结果传递给下游；退回创建新 Attempt，重跑上游及受影响节点。
 
-超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。TRAE Adapter 监控 CLI 运行时间，超时后终止 CLI 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。所有 ACP Task 要求明确业务结果；in_progress 和其他无效输出失败，不自动续跑。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
+超时规则：每个 Skill Task 可独立配置 `timeout_seconds`（1–86400 秒）。ACP Adapter 监控单轮执行时间，超时后取消 Prompt 并清理 Agent 进程树并抛出 TimeoutError；当前 Task 和 Execution 进入 failed，后续 Task 不再执行。未配置时不限制 CLI 执行时间。所有 ACP Task 要求明确业务结果；in_progress 和其他无效输出失败，不自动续跑。超时按单轮 Skill 交互计算；等待 Skill 回复或 Approval 决定均无时限。时间线累计正常返回和失败轮次的执行耗时，排除人工等待。
 
 重试支持两种粒度：
 
@@ -156,12 +156,12 @@ Worker 重启后独立审批仍保持 awaiting_input；异常退出留下的 run
 - 条件分支、循环、动态 Task 生成和子 Workflow。
 - YAML DSL、拖拽式 DAG 编辑器。
 - 定时触发。
-- Codex CLI / Claude Code 等其他 Agent Adapter；当前只维护 TRAE CLI Adapter。
+- Codex CLI / Claude Code 等其他 Agent Adapter；当前只维护 TRAE ACP Adapter。
 - 复杂权限、用户体系和多租户。
 
 ## 后续演进顺序
 
-1. 稳定 TRAE CLI 执行、Task 调度、人工确认和 Worker 生命周期。
+1. 稳定 TRAE ACP 执行、Task 调度、人工确认和 Worker 生命周期。
 2. 补齐 Event / Artifact 的历史查询、保留策略与磁盘清理。
 3. 增强真实 TRAE CLI 环境下的端到端验证。
-4. 只有真实场景需要时，再评估并行调度或其他 Workflow 能力；当前不扩展其他 Agent CLI。
+4. 只有真实场景需要时，再评估并行调度或其他 Workflow 能力；当前不扩展其他 Agent Runtime。

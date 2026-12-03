@@ -1,6 +1,6 @@
 # Kestra Lite
 
-> ACP 实验分支：Skill Task 统一使用 TRAE ACP v1，交互任务依赖跨进程 session/load。真实 TRAE 权限隔离及 Session 恢复仍待验证，请仅在隔离测试环境使用。旧 Exec 实现仅保留用于回归对照，不自动回退。详见 [ACP 改造设计](docs/acp-runtime-design.md)。
+> ACP 实验分支：Skill Task 统一使用 TRAE ACP v1，交互任务依赖跨进程 session/load。真实 TRAE 权限隔离及 Session 恢复仍待验证，请仅在隔离测试环境使用。ACP 是唯一 Agent 通信协议。详见 [ACP 改造设计](docs/acp-runtime-design.md)。
 
 Kestra Lite 是一个在本机编排和运行 TRAE Skill 的 Web 工作台。你可以把「生成草案 → 人工确认 → 生成最终稿」保存成一个 Workflow，之后每次点「运行」就会创建一次独立的执行（Execution），可以查看进度、退回修改和下载结果。
 
@@ -64,7 +64,7 @@ python3 -m venv .venv
 - **确认并继续**：意见可留空。最终稿节点会收到草案和确认意见。
 - **退回上游任务修改**：填写具体修改要求，例如「补上活动开始时间」。Worker 会把上一版草案和意见交给上游 Skill 重跑，之后再次等待确认。各次尝试的产物均可追溯。
 
-每个 Workflow 支持 1–20 个节点。默认一个 Skill Task 对应一次 TRAE CLI 调用，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，可以在 Workflows 列表中编辑已保存的流程，改动适用于之后新建的执行。
+每个 Workflow 支持 1–20 个节点。普通 Skill Task 对应一个 ACP Session 和一次 Prompt，可设置 1–86400 秒超时。人工确认节点直接依赖一个 Skill Task，等待人工决定期间没有超时限制。当前由单个 Worker 按依赖顺序串行执行，可以在 Workflows 列表中编辑已保存的流程，改动适用于之后新建的执行。
 
 ## 接入自己的 Skill
 
@@ -76,7 +76,7 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 
 `SKILL.md` 使用 UTF-8。安装目录名以字母或数字开头，可包含字母、数字、点、下划线和连字符，最长 80 个字符。Skill 用到的解释器、命令和依赖需要在 Worker 环境中准备好。
 
-**脚本和资源随 Skill 安装，任务输出写入工作区。** Worker 将选中的 `SKILL.md` 绝对路径传给 TRAE CLI。例如，Skill 的 `scripts/collect.py` 可以按自身位置读取随附样例，再把 `report.csv` 写到当前工作目录。同一次 Execution 的节点、审批恢复和重试都使用这个工作区；再次点击「运行」会创建新的空目录。
+**脚本和资源随 Skill 安装，任务输出写入工作区。** Worker 将选中的 `SKILL.md` 绝对路径放入 ACP Prompt。例如，Skill 的 `scripts/collect.py` 可以按自身位置读取随附样例，再把 `report.csv` 写到当前工作目录。同一次 Execution 的节点、审批恢复和重试都使用这个工作区；再次点击「运行」会创建新的空目录。
 
 新建 Execution 同时分配独立的 `scratch/run-*`（位于数据目录下，与工作区分离）。平台在首轮和用户回复后恢复时注入目录约定和环境变量 `KESTRA_WORKSPACE`、`KESTRA_SCRATCH`。Git clone、源码副本和临时下载放在 Scratch，业务文档及声明产物写入 Workspace；不改变工作目录或系统 TEMP/TMP。Scratch 在等待回复、失败及重试期间保留，删除 Execution 时独立清理，失败在下次启动重试。已有执行记录不迁移临时文件或自动分配新 Scratch。ACP 请求执行指定的沙箱权限，不自动扩大 Windows 权限；workspace-write 请求添加 Scratch 可写目录。实际 ACP 参数支持和隔离效果尚需实机验证，失败时不回退到无沙箱模式。
 
@@ -99,9 +99,9 @@ Kestra Lite 只发现运行账号的用户级 Skill，按以下顺序查找，�
 3. 运行后应在概览显示第 1 轮 Skill 请求，并可预览含有 `KESTRA_INTERACTION_DRAFT` 的草稿。此时产物中还没有 `final.md`。填写确认或修改意见并提交。若 Skill 再次提问，继续回复。
 4. 确认后，同一个 Task Run 应变为成功。在「产物」页预览或下载 `final.md`，核对正文包含 `KESTRA_INTERACTION_OK`。
 
-交互 Skill 最终结果必须是单个合法 JSON 对象，in_progress 不再自动续跑；无法确认业务结果则失败，仅 completed 放行下游。
+所有 Skill 最终结果必须是单个合法 JSON 对象，in_progress 不是有效终态；无法确认业务结果则失败，仅 completed 放行下游。
 
-实验限制：ACP initialize 必须声明 loadSession；等待人工时关闭 Agent 并释放 Worker，恢复时启动新进程并加载原 Session，历史重放不作为本轮输出。真实跨进程恢复与权限隔离尚需验证。旧 Exec 等待会话不可自动迁移。失败保留已归档文件；超时按每轮计算，人工等待不计入执行时间。
+交互限制：ACP initialize 必须声明 loadSession；等待人工时关闭 Agent 并释放 Worker，恢复时启动新进程并加载原 Session，历史重放不作为本轮输出。真实跨进程恢复与权限隔离尚需验证。非 ACP 等待会话不支持恢复，请重新执行。失败保留已归档文件；超时按每轮计算，人工等待不计入执行时间。
 
 ## 配置与运行记录
 
