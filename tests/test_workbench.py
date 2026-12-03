@@ -1,7 +1,6 @@
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 import json
-import io
 import os
 import signal
 import sqlite3
@@ -12,10 +11,10 @@ from contextlib import nullcontext
 import threading
 import time
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
-from orchestrator.adapters.agents.trae import TraeAdapter
+from orchestrator.adapters.agents.prompt import _build_prompt
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.api import web as web_module
 from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
@@ -861,7 +860,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             ])
 
     def test_trae_prompt_requires_the_resolved_skill_file(self):
-        prompt = TraeAdapter._build_prompt({
+        prompt = _build_prompt({
             "task_name": "生成组件文档",
             "skill_name": "lp-component-docs",
             "skill_path": "/opt/trae/skills/lp-component-docs/SKILL.md",
@@ -874,7 +873,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIn("不要改用其他目录中的同名 Skill", prompt)
 
     def test_trae_prompt_includes_dependency_outputs(self):
-        prompt = TraeAdapter._build_prompt({
+        prompt = _build_prompt({
             "task_name": "生成模块文档",
             "skill_name": "module-doc",
             "prompt": "根据上游结果生成文档。",
@@ -886,425 +885,6 @@ class WorkbenchStoreTests(unittest.TestCase):
         }, "python event_cli.py")
         self.assertIn("模块入口是 main", prompt)
         self.assertIn("梳理模块主线", prompt)
-
-    def test_trae_adapter_runs_exec_and_captures_jsonl_and_final_message(self):
-        class FakeStdin:
-            def __init__(self):
-                self.content = ""
-                self.closed = False
-
-            def write(self, value):
-                self.content += value
-                return len(value)
-
-            def close(self):
-                self.closed = True
-
-        class FakeProcess:
-            pid = 4321
-
-            def __init__(self):
-                self.stdin = FakeStdin()
-                self.stdout = io.StringIO(
-                    '{"type":"thread.started"}\n'
-                    '{"type":"turn.completed"}\n'
-                )
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc_value, traceback):
-                return False
-
-            def poll(self):
-                return 0
-
-            def wait(self, timeout=None):
-                return 0
-
-            def kill(self):
-                raise AssertionError("A successful process must not be killed.")
-
-        for requested_mode in ("read-only", "workspace-write"):
-            with self.subTest(sandbox_mode=requested_mode, platform=os.name):
-                process = FakeProcess()
-                observed = {}
-                output_lines = []
-                prompt = "梳理模块入口、核心流程和关键接口。"
-
-                def fake_popen(command, **kwargs):
-                    observed["command"] = command
-                    observed["cwd"] = kwargs["cwd"]
-                    observed["env"] = kwargs["env"]
-                    output_path = Path(
-                        command[command.index("--output-last-message") + 1]
-                    )
-                    output_path.write_text("模块入口是 main。", encoding="utf-8")
-                    return process
-
-                with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as scratch:
-                    expected_cwd = Path(workspace).resolve()
-                    expected_scratch = Path(scratch).resolve()
-                    with (
-                        patch("orchestrator.adapters.agents.trae.shutil.which", return_value="/usr/bin/traecli"),
-                        patch("orchestrator.adapters.agents.trae.subprocess.Popen", side_effect=fake_popen),
-                    ):
-                        result = TraeAdapter().run({
-                            "id": 42,
-                            "event_token": "event-token",
-                            "task_run_id": 9,
-                            "workspace": workspace,
-                            "scratch_path": str(expected_scratch),
-                            "skill_name": "module-map",
-                            "prompt": prompt,
-                            "sandbox_mode": requested_mode,
-                        }, output_lines.append)
-
-                command = observed["command"]
-                self.assertEqual(
-                    command[:8],
-                    [
-                        "/usr/bin/traecli", "--sandbox",
-                        "danger-full-access" if os.name == "nt" else requested_mode,
-                        "--ask-for-approval", "never", "exec", "--json",
-                        "--skip-git-repo-check",
-                    ],
-                )
-                self.assertIn("--output-last-message", command)
-                self.assertEqual(command[-1], "-")
-                self.assertEqual(observed["cwd"], expected_cwd)
-                self.assertEqual(observed["env"]["KESTRA_LITE_EVENT_TOKEN"], "event-token")
-                self.assertEqual(observed["env"]["KESTRA_LITE_TASK_RUN_ID"], "9")
-                self.assertEqual(observed["env"]["KESTRA_WORKSPACE"], str(expected_cwd))
-                self.assertEqual(observed["env"]["KESTRA_SCRATCH"], str(expected_scratch))
-                self.assertIn(str(expected_cwd), process.stdin.content)
-                self.assertIn(str(expected_scratch), process.stdin.content)
-                self.assertIn("不要 clone 到 Workspace", process.stdin.content)
-                self.assertIn("用户任务：\n" + prompt, process.stdin.content)
-                self.assertIn("step-start --id", process.stdin.content)
-                self.assertIn("event_cli.py", process.stdin.content)
-                self.assertTrue(process.stdin.closed)
-                self.assertEqual(
-                    output_lines,
-                    ['{"type":"thread.started"}', '{"type":"turn.completed"}'],
-                )
-                self.assertEqual(result, "模块入口是 main。")
-
-    def test_trae_resume_and_progress_continuation_restate_scratch_contract(self):
-        with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as scratch:
-            workspace = str(Path(workspace).resolve())
-            scratch = str(Path(scratch).resolve())
-            execution = {
-                "workspace": workspace, "scratch_path": scratch, "sandbox_mode": "workspace-write",
-                "skill_name": "module-map", "prompt": "analyze", "interactive": True,
-                "interaction": {"session_id": "session-123", "turn": 1, "reply": "确认"},
-            }
-            outputs = [
-                ('{"status":"in_progress","message":"working"}', "session-123"),
-                ('{"status":"completed","message":"done"}', "session-123"),
-            ]
-            with (
-                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
-                patch.object(TraeAdapter, "_preflight", return_value="exec-option"),
-                patch.object(TraeAdapter, "_run_cli", side_effect=outputs) as cli,
-            ):
-                result = TraeAdapter().run(execution, lambda line: None)
-            self.assertEqual(result.status, "completed")
-            self.assertEqual(cli.call_count, 2)
-            for invocation in cli.call_args_list:
-                args = invocation.args
-                self.assertEqual(args[0]["scratch_path"], scratch)
-                self.assertEqual(str(args[3]), workspace)
-                self.assertIn(workspace, args[7])
-                self.assertIn(scratch, args[7])
-                self.assertIn("不要 clone 到 Workspace", args[7])
-
-    def test_trae_adapter_reports_missing_cli_before_starting_process(self):
-        with tempfile.TemporaryDirectory() as workspace:
-            with (
-                patch("orchestrator.adapters.agents.trae.shutil.which", return_value=None),
-                patch("orchestrator.adapters.agents.trae.subprocess.Popen") as popen,
-            ):
-                with self.assertRaisesRegex(RuntimeError, "找不到 traecli"):
-                    TraeAdapter().run({"workspace": workspace}, lambda line: None)
-
-        popen.assert_not_called()
-
-    def test_trae_adapter_reports_nonzero_exit_after_forwarding_jsonl(self):
-        class FakeStdin:
-            def write(self, value):
-                return len(value)
-
-            def close(self):
-                pass
-
-        class FakeProcess:
-            pid = 4322
-
-            def __init__(self):
-                self.stdin = FakeStdin()
-                self.stdout = io.StringIO('{"type":"turn.failed"}\n')
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc_value, traceback):
-                return False
-
-            def poll(self):
-                return 7
-
-            def wait(self, timeout=None):
-                return 7
-
-            def kill(self):
-                raise AssertionError("An exited process must not be killed.")
-
-        process = FakeProcess()
-        output_lines = []
-
-        with tempfile.TemporaryDirectory() as workspace:
-            with (
-                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
-                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
-            ):
-                with self.assertRaisesRegex(RuntimeError, "exit code=7"):
-                    TraeAdapter().run({
-                        "id": 43,
-                        "event_token": "event-token",
-                        "task_run_id": 10,
-                        "workspace": workspace,
-                        "skill_name": "module-map",
-                        "prompt": "梳理模块。",
-                    }, output_lines.append)
-
-        self.assertEqual(output_lines, ['{"type":"turn.failed"}'])
-
-    def test_trae_adapter_terminates_process_when_task_times_out(self):
-        class FakeProcess:
-            pid = 1234
-
-            def __init__(self):
-                self.stopped = threading.Event()
-                self.stdin = io.StringIO()
-                self.stdout = self
-
-            def __iter__(self):
-                while not self.stopped.is_set():
-                    time.sleep(0.005)
-                    yield ""
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc_value, traceback):
-                return False
-
-            def poll(self):
-                return -15 if self.stopped.is_set() else None
-
-            def terminate(self):
-                self.stopped.set()
-
-            def kill(self):
-                self.stopped.set()
-
-            def wait(self, timeout=None):
-                if not self.stopped.is_set():
-                    raise TimeoutError("process is still running")
-                return -15
-
-        process = FakeProcess()
-        with tempfile.TemporaryDirectory() as workspace:
-            with (
-                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
-                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
-                patch.object(
-                    TraeAdapter, "_terminate_process",
-                    side_effect=lambda child: child.terminate(),
-                ),
-            ):
-                with self.assertRaisesRegex(TimeoutError, "0.01 秒"):
-                    TraeAdapter().run({
-                        "id": 1,
-                        "event_token": "token",
-                        "task_run_id": 1,
-                        "workspace": workspace,
-                        "skill_name": "demo",
-                        "prompt": "do work",
-                        "timeout_seconds": 0.01,
-                    }, lambda line: None)
-
-        self.assertTrue(process.stopped.is_set())
-
-    def test_trae_adapter_terminates_process_when_cancel_requested(self):
-        class FakeProcess:
-            pid = 1234
-
-            def __init__(self):
-                self.stopped = threading.Event()
-                self.stdin = io.StringIO()
-                self.stdout = self
-
-            def __iter__(self):
-                while not self.stopped.is_set():
-                    time.sleep(0.005)
-                    yield ""
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc_value, traceback):
-                return False
-
-            def poll(self):
-                return -15 if self.stopped.is_set() else None
-
-            def terminate(self):
-                self.stopped.set()
-
-            def kill(self):
-                self.stopped.set()
-
-            def wait(self, timeout=None):
-                if not self.stopped.is_set():
-                    raise TimeoutError("process is still running")
-                return -15
-
-        process = FakeProcess()
-        with tempfile.TemporaryDirectory() as workspace:
-            with (
-                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
-                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
-                patch.object(
-                    TraeAdapter, "_terminate_process",
-                    side_effect=lambda child: child.terminate(),
-                ),
-            ):
-                with self.assertRaises(AgentExecutionCancelled):
-                    TraeAdapter().run({
-                        "id": 1,
-                        "event_token": "token",
-                        "task_run_id": 1,
-                        "workspace": workspace,
-                        "skill_name": "demo",
-                        "prompt": "do work",
-                        "should_cancel": lambda: True,
-                    }, lambda line: None)
-
-        self.assertTrue(process.stopped.is_set())
-
-    @unittest.skipIf(os.name == "nt", "POSIX process-group behavior")
-    def test_trae_termination_kills_remaining_process_group_after_parent_exits(self):
-        class FakeProcess:
-            pid = 1234
-
-            def __init__(self):
-                self.returncode = None
-
-            def poll(self):
-                return self.returncode
-
-            def wait(self, timeout=None):
-                self.returncode = -signal.SIGTERM
-                return self.returncode
-
-            def terminate(self):
-                self.returncode = -signal.SIGTERM
-
-            def kill(self):
-                self.returncode = -signal.SIGKILL
-
-        process = FakeProcess()
-        with patch("orchestrator.adapters.agents.trae.os.killpg") as killpg:
-            TraeAdapter._terminate_process(process)
-
-        self.assertEqual(
-            killpg.call_args_list,
-            [
-                call(1234, signal.SIGTERM),
-                call(1234, signal.SIGKILL),
-            ],
-        )
-
-    @unittest.skipIf(os.name == "nt", "POSIX process-group behavior")
-    def test_trae_termination_kills_group_when_leader_already_exited(self):
-        class ExitedProcess:
-            pid = 4321
-
-            def poll(self):
-                return 0
-
-            def wait(self, timeout=None):
-                return 0
-
-        process = ExitedProcess()
-        with patch("orchestrator.adapters.agents.trae.os.killpg") as killpg:
-            TraeAdapter._terminate_process(process)
-
-        self.assertEqual(
-            killpg.call_args_list,
-            [
-                call(4321, signal.SIGTERM),
-                call(4321, signal.SIGKILL),
-            ],
-        )
-
-    @unittest.skipIf(os.name == "nt", "POSIX process-group behavior")
-    def test_trae_adapter_stops_descendant_holding_stdout_after_cli_exit(self):
-        class ExitedWithChildProcess:
-            pid = 4322
-
-            def __init__(self):
-                self.stopped = threading.Event()
-                self.stdin = io.StringIO()
-                self.stdout = self
-
-            def __iter__(self):
-                while not self.stopped.is_set():
-                    time.sleep(0.005)
-                    yield ""
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc_value, traceback):
-                return False
-
-            def poll(self):
-                return 0
-
-            def wait(self, timeout=None):
-                return 0
-
-            def terminate(self):
-                self.stopped.set()
-
-            def kill(self):
-                self.stopped.set()
-
-        process = ExitedWithChildProcess()
-
-        def kill_group(pid, sig):
-            process.stopped.set()
-
-        with tempfile.TemporaryDirectory() as workspace:
-            with (
-                patch("orchestrator.adapters.agents.trae.shutil.which", return_value="traecli"),
-                patch("orchestrator.adapters.agents.trae.subprocess.Popen", return_value=process),
-                patch("orchestrator.adapters.agents.trae.os.killpg", side_effect=kill_group),
-            ):
-                with self.assertRaisesRegex(RuntimeError, "child processes kept its output stream open"):
-                    TraeAdapter().run({
-                        "id": 42,
-                        "event_token": "token",
-                        "task_run_id": 10,
-                        "workspace": workspace,
-                        "skill_name": "module-map",
-                        "prompt": "梳理模块。",
-                    }, lambda line: None)
-
-        self.assertTrue(process.stopped.is_set())
 
     def test_worker_sigterm_handler_raises_interrupt_for_adapter_cleanup(self):
         from orchestrator.worker import _handle_sigterm
@@ -1946,7 +1526,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertFalse(self_dir.exists())
 
     def test_interactive_skill_failure_preserves_declared_files(self):
-        from orchestrator.adapters.agents.interaction import parse_turn
+        from orchestrator.adapters.agents.interaction import parse_acp_turn
 
         workflow_id = store.create_workflow("interactive error", [
             {"id": "collect", "skill": "skill-a", "interactive": True, "output_files": ["draft.md"]},
@@ -1956,7 +1536,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         class FakeAdapter:
             def run(self, execution, on_output):
                 (Path(execution["workspace"]) / "draft.md").write_text("recover me", encoding="utf-8")
-                return parse_turn('{"metadata":{"status":"completed","message":"example"}', "session-1")
+                return parse_acp_turn('{"metadata":{"status":"completed","message":"example"}', "session-1", interactive=True)
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             with patch("orchestrator.worker.time.monotonic", side_effect=[10, 15]):
                 execute(store.claim())
@@ -2108,7 +1688,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual([row["status"] for row in rows], ["succeeded", "cancelled", "cancelled"])
 
     def test_all_dependencies_keep_artifact_references_when_text_is_long(self):
-        prompt = TraeAdapter._build_prompt({
+        prompt = _build_prompt({
             "skill_name": "skill-a", "prompt": "Run",
             "dependency_outputs": [
                 {"name": "Long", "task_id": "a", "text": "x" * 40000},

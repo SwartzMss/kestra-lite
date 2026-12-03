@@ -12,7 +12,7 @@ from orchestrator.adapters.agents.prompt import _directory_context, _build_promp
 from orchestrator.adapters.agents.acp_launch import build_acp_command
 from orchestrator.adapters.agents.acp_events import EventSink, CancelMonitor
 from orchestrator.adapters.agents.acp_client import run_turn
-from orchestrator.adapters.agents.interaction import SkillTurn, parse_acp_turn
+from orchestrator.adapters.agents.interaction import parse_acp_turn
 from orchestrator.config import web_base_url
 
 
@@ -86,4 +86,4 @@ class TraeAcpAdapter(AgentAdapter):
             raise RuntimeError("Invalid structured ACP Skill output: " + str(error)) from error
         if not interactive:
             return parsed.message
-        return SkillTurn(parsed.status, parsed.message, parsed.session_id, protocol="acp")
+        return parsed

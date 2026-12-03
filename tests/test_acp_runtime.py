@@ -170,6 +170,14 @@ class AcpAdapterTests(unittest.TestCase):
     def test_registry_defaults_to_acp(self):
         self.assertIsInstance(get_agent_adapter("trae"), TraeAcpAdapter)
 
+    def test_missing_cli_fails_before_transport(self):
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "orchestrator.adapters.agents.trae_acp.shutil.which", return_value=None
+        ), patch("orchestrator.adapters.agents.trae_acp.run_turn") as turn:
+            with self.assertRaisesRegex(RuntimeError, "找不到 traecli"):
+                TraeAcpAdapter().run({"workspace": workspace}, lambda line: None)
+            turn.assert_not_called()
+
     def test_business_turn_and_resume(self):
         with tempfile.TemporaryDirectory() as workspace, patch(
             "orchestrator.adapters.agents.trae_acp.shutil.which", return_value="traecli"
