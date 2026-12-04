@@ -25,6 +25,8 @@ def validate_patterns(patterns):
                 or PureWindowsPath(pattern).drive or ":" in pattern or "\x00" in pattern
                 or "**" in pattern or any(c in "/".join(parts[:-1]) for c in "*?[")):
             raise ValueError("输出文件请使用工作区相对路径，仅文件名支持通配符，例如 reports/*.pdf。")
+        if parts[0].casefold() == ".kestra":
+            raise ValueError("输出文件不能使用平台保留的 .kestra/ 目录。")
         if pattern not in result:
             result.append(pattern)
     return result
