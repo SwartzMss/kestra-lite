@@ -45,8 +45,8 @@
         return gate?.type === "approval" && gate.depends_on.length === 1
           && gate.depends_on[0] === producerId;
       });
-      const latest = approvals.filter(id => !approvals.some(other => other !== id && getAncestors(other).has(id)));
-      for (const sourceId of latest.length ? latest : [producerId]) {
+      // Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
+      for (const sourceId of approvals.length ? approvals : [producerId]) {
         if (!candidates.some(item => item.from_task === sourceId && item.output === inputName)) {
           candidates.push({input: inputName, from_task: sourceId, output: inputName});
         }
