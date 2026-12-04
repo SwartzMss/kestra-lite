@@ -42,7 +42,7 @@ def _initial_context(execution):
     dependency_context = "\n\n".join(dependency_sections) or "当前 Task 没有显式上游依赖。"
     resolved_inputs = execution.get("resolved_inputs", [])
     input_lines = [
-        f"- {item['name']}：{item['path']}\n"
+        f"- {item['name']}：{item.get('path') or item.get('target_path', '')}\n"
         f"  来源：Task {item['from_task']} / Task Run #{item['source_task_run_id']} / Artifact #{item['artifact_id']}\n"
         f"  SHA-256：{item['digest']}"
         for item in resolved_inputs
