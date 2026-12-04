@@ -722,6 +722,25 @@ metadata:
                 "skill_outputs": [{"name": "CON", "path": "reports/result.json"}],
             }])
 
+    def test_skill_output_paths_reject_aliases_and_parent_child_conflicts(self):
+        invalid_outputs = (
+            [
+                {"name": "first", "path": "reports/result.json"},
+                {"name": "second", "path": "REPORTS/RESULT.JSON"},
+            ],
+            [
+                {"name": "first", "path": "reports"},
+                {"name": "second", "path": "reports/result.json"},
+            ],
+        )
+        for outputs in invalid_outputs:
+            with self.subTest(outputs=outputs), self.assertRaisesRegex(ValueError, "路径冲突"):
+                store.validate_workflow_tasks([{
+                    "id": "produce",
+                    "skill": "skill-a",
+                    "skill_outputs": outputs,
+                }])
+
     def test_backend_parallel_approval_candidates_follow_workflow_order(self):
         tasks = store.validate_workflow_tasks([
             {
