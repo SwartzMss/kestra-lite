@@ -657,10 +657,16 @@ metadata:
             )
 
     def test_skill_validation_reports_metadata_and_io_contract_results(self):
-        self.write_skill_contract(
+        valid_path = self.write_skill_contract(
             "valid-skill",
             inputs=[{"name": "source", "required": False}],
             outputs=[{"name": "report", "path": "reports/report.md"}],
+        )
+        valid_path.write_text(
+            valid_path.read_text(encoding="utf-8").replace(
+                "name: valid-skill\\n", "name: valid-skill\\ndescription: Valid test Skill\\n"
+            ),
+            encoding="utf-8",
         )
         legacy_dir = self.data_dir / ".trae" / "skills" / "legacy-skill"
         legacy_dir.mkdir(parents=True, exist_ok=True)
