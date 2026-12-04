@@ -31,7 +31,6 @@
     return result;
   }
   function inputCandidates(tasks, task, inputName, definitions = new Map()) {
-    const byId = new Map(tasks.map(item => [item.id, item]));
     const upstream = ancestors(tasks, task.id);
     const candidates = [];
     // Keep candidate order aligned with the Workflow definition, not DFS Set order.
