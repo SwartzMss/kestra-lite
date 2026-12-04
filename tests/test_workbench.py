@@ -765,6 +765,32 @@ metadata:
             ["review-a", "review-b"],
         )
 
+    def test_optional_skill_inputs_allow_missing_or_ambiguous_sources(self):
+        no_source = store.validate_workflow_tasks([{
+            "id": "report",
+            "skill": "skill-document",
+            "skill_inputs": [{"name": "findings", "required": False}],
+        }])
+        self.assertNotIn("input_bindings", no_source[0])
+
+        ambiguous = store.validate_workflow_tasks([
+            {
+                "id": "source-a", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "a/findings.json"}],
+            },
+            {
+                "id": "source-b", "skill": "skill-b",
+                "skill_outputs": [{"name": "findings", "path": "b/findings.json"}],
+            },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": False}],
+                "depends_on": ["source-a", "source-b"],
+            },
+        ])
+        report = next(task for task in ambiguous if task["id"] == "report")
+        self.assertNotIn("input_bindings", report)
+
     def test_parallel_approval_gates_require_an_explicit_input_source(self):
         tasks = [
             {
