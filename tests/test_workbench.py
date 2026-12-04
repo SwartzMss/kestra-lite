@@ -11,6 +11,8 @@ from contextlib import nullcontext
 import threading
 import time
 import unittest
+
+from starlette.requests import Request
 from unittest.mock import patch
 
 from orchestrator import output_files
@@ -690,7 +692,7 @@ metadata:
         ))
 
     def test_skill_validation_page_and_api_routes_are_registered(self):
-        response = web_module.skill_checks_page(type("Request", (), {})())
+        response = web_module.skill_checks_page(Request({"type": "http", "method": "GET", "path": "/skills", "headers": []}))
         self.assertEqual(response.template.name, "skills.html")
         self.assertEqual(response.context["total"], len(web_module.validate_skills()))
         self.assertEqual(web_module.skill_checks_api()["skills"], web_module.validate_skills())
