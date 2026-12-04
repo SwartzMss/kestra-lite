@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import sys
@@ -66,6 +68,108 @@ def _write_artifact(execution_id, task_run_id, name, output, filename):
     except Exception:
         output_path.unlink(missing_ok=True)
         raise
+
+
+def _materialize_inputs(execution, task_run_id, resolved_inputs):
+    """Copy immutable archived inputs into a Task Run-scoped Workspace directory."""
+    if not resolved_inputs:
+        return None, None
+    workspace = Path(execution["workspace"]).resolve(strict=True)
+    reserved_root = workspace / ".kestra"
+    inputs_root = reserved_root / "inputs"
+    input_dir = inputs_root / f"task-run-{task_run_id}"
+    for directory in (reserved_root, inputs_root, input_dir):
+        if directory.is_symlink() or directory.resolve() != directory:
+            raise RuntimeError("Task 输入目录不能是符号链接或指向 Workspace 之外。")
+    if input_dir.exists():
+        if not input_dir.is_dir():
+            raise RuntimeError("Task 输入路径不是目录。")
+        shutil.rmtree(input_dir)
+    input_dir.mkdir(parents=True, exist_ok=True)
+    if input_dir.resolve(strict=True) != input_dir or not input_dir.is_relative_to(workspace):
+        raise RuntimeError("Task 输入目录解析到 Workspace 之外。")
+
+    artifact_root = (store.DATA / "artifacts" / str(execution["id"])).resolve(strict=True)
+    manifest = []
+    for item in resolved_inputs:
+        name = item["name"]
+        if not store.TASK_ID_PATTERN.fullmatch(name):
+            raise RuntimeError("Task 输入名称格式无效。")
+        source = Path(item["artifact_path"])
+        if (not source.is_absolute() or source.resolve(strict=True) != source
+                or not source.is_file() or not source.is_relative_to(artifact_root)):
+            raise RuntimeError(f"输入 '{name}' 的归档文件不存在或路径不安全。")
+        suffix = Path(item.get("artifact_name", "")).suffix
+        target = input_dir / f"{name}{suffix}"
+        if Path(item["target_path"]) != target:
+            raise RuntimeError(f"输入 '{name}' 的目标路径与平台分配路径不一致。")
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with output_files.open_source(artifact_root, source) as source_stream, target.open("xb") as destination:
+                while chunk := source_stream.read(256 * 1024):
+                    size += len(chunk)
+                    digest.update(chunk)
+                    destination.write(chunk)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        actual_digest = digest.hexdigest()
+        if actual_digest != item.get("digest") or size != item.get("size"):
+            target.unlink(missing_ok=True)
+            raise RuntimeError(f"输入 '{name}' 的归档内容摘要或大小不匹配。")
+        manifest.append({
+            "name": name,
+            "path": str(target),
+            "source_task_id": item["from_task"],
+            "source_task_run_id": item["source_task_run_id"],
+            "artifact_id": item["artifact_id"],
+            "artifact_name": item["artifact_name"],
+            "digest": actual_digest,
+            "media_type": item["media_type"],
+            "size": size,
+        })
+    manifest_path = input_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps({"task_run_id": task_run_id, "inputs": manifest}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return str(input_dir), str(manifest_path)
+
+
+def _named_output_metadata(workspace, task_run_id, outputs):
+    """Resolve each declared output to the exact Artifact archived for this Task Run."""
+    if not outputs:
+        return {}
+    versions = store.task_file_versions(task_run_id)
+    by_path = {}
+    for version in versions:
+        by_path.setdefault(version["source_path"], []).append(version)
+    result = {}
+    for output in outputs:
+        relative = output["path"]
+        path = workspace / relative
+        if not path.is_file() or path.resolve() != path:
+            raise RuntimeError(f"Skill 声明的输出 '{output['name']}' 未生成：{relative}")
+        with output_files.open_source(workspace, path) as source:
+            size, digest = output_files.fingerprint(source, path)
+        source_key = os.path.normcase(str(path.relative_to(workspace))).replace(os.sep, "/")
+        match = next(
+            (version for version in by_path.get(source_key, []) if version["digest"] == digest),
+            None,
+        )
+        if match is None:
+            raise RuntimeError(
+                f"Skill 声明的输出 '{output['name']}' 没有本次 Task Run 的归档版本：{relative}"
+            )
+        result[output["name"]] = {
+            "artifact_id": match["artifact_id"],
+            "path": relative,
+            "digest": digest.hex(),
+            "size": size,
+            "task_run_id": task_run_id,
+        }
+    return result
 
 
 def execute(execution):
@@ -163,6 +267,7 @@ def execute(execution):
             "task_name": task["name"],
             "task_run_id": task_run_id,
             "dependency_outputs": definition.get("dependency_outputs", []),
+            "resolved_inputs": definition.get("resolved_inputs", []),
             "timeout_seconds": definition.get("timeout_seconds"),
             "revision_feedback": definition.get("revision_feedback", ""),
             "revision_artifacts": definition.get("revision_artifacts", []),
@@ -183,8 +288,17 @@ def execute(execution):
         try:
             skill = resolve_skill(definition["skill"])
             task_execution["skill_path"] = skill["path"]
+            inputs_path, input_manifest_path = _materialize_inputs(
+                task_execution, task_run_id, task_execution["resolved_inputs"]
+            )
+            if inputs_path:
+                task_execution["inputs_path"] = inputs_path
+                task_execution["input_manifest_path"] = input_manifest_path
             adapter = get_agent_adapter(definition["agent"])
-            patterns = definition.get("output_files", [])
+            declared_outputs = definition.get("skill_outputs", [])
+            patterns = list(dict.fromkeys(
+                [*definition.get("output_files", []), *(item["path"] for item in declared_outputs)]
+            ))
             workspace = Path(task_execution["workspace"]).resolve()
             before = output_files.snapshot(workspace, patterns)
             def collect_files():
@@ -266,6 +380,7 @@ def execute(execution):
                     "pause interactive Skill Task",
                 )
                 return
+            named_outputs = _named_output_metadata(workspace, task_run_id, declared_outputs)
             final_artifact = _write_artifact(
                 execution_id,
                 task_run_id,
@@ -275,7 +390,8 @@ def execute(execution):
             )
             _retry_sqlite_busy(
                 lambda: store.complete_task_run(execution_id, task_run_id, output,
-                    **({"interaction": interaction, "active_artifact_ids": active + [final_artifact]} if interaction else {})),
+                    **({"interaction": interaction, "active_artifact_ids": active + [final_artifact]} if interaction else {}),
+                    named_outputs=named_outputs),
                 f"complete Task Run #{task_run_id}",
             )
         except AgentExecutionCancelled:
