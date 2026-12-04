@@ -332,14 +332,14 @@
         mode.value = task.interactive ? "interactive" : "single";
         mode.addEventListener("change", () => edit(task, "interactive", mode.value === "interactive"));
         field(card, "执行模式", mode, task.id + "-mode");
-        const outputs = element("textarea");
-        outputs.rows = 2;
-        outputs.placeholder = "每行一个，例如 *.xlsx 或 reports/*.pdf";
-        outputs.value = (task.output_files || []).join("\n");
-        outputs.addEventListener("input", () => {
-          edit(task, "output_files", outputs.value.split("\n").map(line => line.trim()).filter(Boolean));
+        const outputFilesEditor = element("textarea");
+        outputFilesEditor.rows = 2;
+        outputFilesEditor.placeholder = "每行一个，例如 *.xlsx 或 reports/*.pdf";
+        outputFilesEditor.value = (task.output_files || []).join("\n");
+        outputFilesEditor.addEventListener("input", () => {
+          edit(task, "output_files", outputFilesEditor.value.split("\n").map(line => line.trim()).filter(Boolean));
         });
-        field(card, "输出文件（选填）", outputs, task.id + "-outputs");
+        field(card, "输出文件（选填）", outputFilesEditor, task.id + "-outputs");
         const timeout = input(task, "timeout_seconds", "number");
         timeout.min = "1"; timeout.max = "86400"; timeout.step = "1"; timeout.placeholder = "不限制";
         field(card, "超时（秒，选填）", timeout, task.id + "-timeout");
