@@ -53,6 +53,18 @@
     }
     return candidates;
   }
+  function declaredOutputPaths(contract = {}, task = {}) {
+    const outputs = contract.outputs || task.skill_outputs || [];
+    return [...new Set(outputs.map(item => typeof item.path === "string" ? item.path.trim() : "")
+      .filter(Boolean))];
+  }
+  function displayedOutputFiles(task, contract = {}) {
+    return [...new Set([...declaredOutputPaths(contract, task), ...(task.output_files || [])])];
+  }
+  function extraOutputFiles(value, contract = {}, task = {}) {
+    const declared = new Set(declaredOutputPaths(contract, task));
+    return [...new Set(value.split("\\n").map(line => line.trim()).filter(line => line && !declared.has(line)))];
+  }
   function reconcileBindings(tasks, definitions = new Map()) {
     for (const task of tasks) {
       if (task.type === "approval") continue;
@@ -190,7 +202,7 @@
     return {layers:model.layers, width, height, positions, edges, nodeWidth:W, nodeHeight:H};
   }
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = {newTask, moveTask, dependents, ancestors, inputCandidates, reconcileBindings, topology, validate, serialize, graphLayout, dependencyLabel};
+    module.exports = {newTask, moveTask, dependents, ancestors, inputCandidates, reconcileBindings, topology, validate, serialize, graphLayout, dependencyLabel, declaredOutputPaths, displayedOutputFiles, extraOutputFiles};
   }
   if (typeof document === "undefined") return;
   const get = id => document.getElementById(id);
@@ -280,13 +292,11 @@
         field(card, "Skill", select, task.id + "-skill");
         const contract = skillDefinitions.get(task.skill) || {};
         const inputs = contract.inputs || task.skill_inputs || [];
-        const declaredOutputs = contract.outputs || task.skill_outputs || [];
         if (contract.error) {
           card.append(element("small", "Skill I/O 声明无效：" + contract.error, "error-text"));
-        } else if (inputs.length || declaredOutputs.length) {
+        } else if (inputs.length) {
           const summary = element("div", undefined, "builder-contract");
-          if (inputs.length) summary.append(element("small", "输入：" + inputs.map(item => item.name + (item.required ? "（必需）" : "（可选）")).join("、"), "muted"));
-          if (declaredOutputs.length) summary.append(element("small", "输出：" + declaredOutputs.map(item => item.name + "（" + item.path + "）").join("、"), "muted"));
+          summary.append(element("small", "输入：" + inputs.map(item => item.name + (item.required ? "（必需）" : "（可选）")).join("、"), "muted"));
           card.append(summary);
           for (const inputDefinition of inputs) {
             const candidates = inputCandidates(tasks, task, inputDefinition.name, skillDefinitions);
@@ -325,11 +335,17 @@
         const outputFilesEditor = element("textarea");
         outputFilesEditor.rows = 2;
         outputFilesEditor.placeholder = "每行一个，例如 *.xlsx 或 reports/*.pdf";
-        outputFilesEditor.value = (task.output_files || []).join("\n");
+        outputFilesEditor.value = displayedOutputFiles(task, contract).join("\n");
         outputFilesEditor.addEventListener("input", () => {
-          edit(task, "output_files", outputFilesEditor.value.split("\n").map(line => line.trim()).filter(Boolean));
+          edit(task, "output_files", extraOutputFiles(outputFilesEditor.value, contract, task));
+          // Skill-declared paths are part of its I/O contract and remain present;
+          // this field is also where users can append additional collection patterns.
+          outputFilesEditor.value = displayedOutputFiles(task, contract).join("\n");
         });
         field(card, "输出文件（选填）", outputFilesEditor, task.id + "-outputs");
+        if (declaredOutputPaths(contract, task).length) {
+          card.append(element("small", "已自动填入 Skill 声明的输出文件；可在下方追加其他文件匹配规则。", "muted"));
+        }
         const timeout = input(task, "timeout_seconds", "number");
         timeout.min = "1"; timeout.max = "86400"; timeout.step = "1"; timeout.placeholder = "不限制";
         field(card, "超时（秒，选填）", timeout, task.id + "-timeout");
