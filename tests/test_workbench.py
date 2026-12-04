@@ -643,6 +643,8 @@ metadata:
         )
         manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
         self.assertEqual(manifest["inputs"][0]["artifact_id"], artifact_id)
+        self.assertEqual(manifest["inputs"][0]["source_task_id"], "collect")
+        self.assertEqual(manifest["inputs"][0]["binding_task_id"], "review")
         self.assertEqual(pending["upstream_task_run_id"], collect["id"])
 
 
