@@ -558,6 +558,31 @@ class WorkbenchStoreTests(unittest.TestCase):
             ["source-a", "source-b"],
         )
 
+    def test_skill_input_can_select_multiple_different_outputs_from_one_upstream(self):
+        producer = {
+            "id": "source", "skill": "skill-a",
+            "skill_outputs": [
+                {"name": "findings", "path": "findings.csv"},
+                {"name": "summary", "path": "summary.json"},
+                {"name": "attachments", "path": "attachments.zip"},
+            ],
+        }
+        consumer = {
+            "id": "report", "skill": "skill-document",
+            "skill_inputs": [{"name": "context", "required": False}],
+            "depends_on": ["source"],
+            "input_bindings": [
+                {"input": "context", "from_task": "source", "output": "findings"},
+                {"input": "context", "from_task": "source", "output": "summary"},
+                {"input": "context", "from_task": "source", "output": "attachments"},
+            ],
+        }
+        normalized = store.validate_workflow_tasks([producer, consumer])
+        self.assertEqual(
+            [item["output"] for item in normalized[1]["input_bindings"]],
+            ["findings", "summary", "attachments"],
+        )
+
     def test_optional_skill_input_can_remain_unbound_with_multiple_candidates(self):
         tasks = [
             {"id": "source-a", "skill": "skill-a",
