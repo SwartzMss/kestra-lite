@@ -173,6 +173,60 @@ def _verify_materialized_inputs(inputs_path, resolved_inputs):
             raise RuntimeError(f"输入 '{item['name']}' 在执行期间被修改；请将输入视为只读。")
 
 
+def _declared_output_state(workspace, outputs):
+    """Capture pre-turn identity for declared outputs without changing generic archive semantics."""
+    state = {}
+    for output in outputs:
+        relative = output["path"]
+        path = workspace / relative
+        try:
+            with output_files.open_source(workspace, path) as source:
+                info = os.fstat(source.fileno())
+                size, digest = output_files.fingerprint(source, path)
+        except FileNotFoundError:
+            state[relative] = None
+            continue
+        state[relative] = (info.st_mtime_ns, size, digest.hex())
+    return state
+
+
+def _ensure_declared_output_artifacts(workspace, task_run_id, outputs, before):
+    """Archive declared outputs even when a rewrite produces identical bytes."""
+    if not outputs:
+        return
+    versions = store.task_file_versions(task_run_id)
+    by_path = {}
+    for version in versions:
+        by_path.setdefault(version["source_path"], []).append(version)
+    archive_dir = store.DATA / "artifacts" / str(task_run_id)
+    records = []
+    for output in outputs:
+        relative = output["path"]
+        path = workspace / relative
+        with output_files.open_source(workspace, path) as source:
+            info = os.fstat(source.fileno())
+            size, digest = output_files.fingerprint(source, path)
+        source_key = os.path.normcase(str(path.relative_to(workspace))).replace(os.sep, "/")
+        if any(version["digest"] == digest for version in by_path.get(source_key, [])):
+            continue
+        current = (info.st_mtime_ns, size, digest.hex())
+        if before.get(relative) == current:
+            raise RuntimeError(
+                f"Skill 声明的输出 '{output['name']}' 未在本次 Task Run 中生成或更新：{relative}"
+            )
+        with output_files.archive_file(
+            workspace, path, archive_dir, relative, expected=(size, digest)
+        ) as record:
+            records.append(record)
+    if records:
+        store.add_artifacts(
+            # Execution ID is stored on the Task Run; resolve it from the artifact path owner.
+            _execution_id_for_task_run(task_run_id),
+            task_run_id,
+            records,
+        )
+
+
 def _named_output_metadata(workspace, task_run_id, outputs):
     """Resolve each declared output to the exact Artifact archived for this Task Run."""
     if not outputs:
@@ -350,6 +404,7 @@ def execute(execution):
             ))
             workspace = Path(task_execution["workspace"]).resolve()
             before = output_files.snapshot(workspace, patterns)
+            declared_output_before = _declared_output_state(workspace, declared_outputs)
             def collect_files():
                 if not patterns:
                     return
@@ -431,6 +486,9 @@ def execute(execution):
                     "pause interactive Skill Task",
                 )
                 return
+            _ensure_declared_output_artifacts(
+                workspace, task_run_id, declared_outputs, declared_output_before
+            )
             named_outputs = _named_output_metadata(workspace, task_run_id, declared_outputs)
             final_artifact = _write_artifact(
                 execution_id,
