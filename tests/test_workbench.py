@@ -624,6 +624,70 @@ metadata:
         self.assertEqual(manifest["inputs"][0]["artifact_id"], artifact_id)
         self.assertEqual(pending["upstream_task_run_id"], collect["id"])
 
+
+    def test_revision_rebinds_downstream_to_new_approved_artifact_version(self):
+        workspace = self.data_dir / "revision-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("revision named output", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["review"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        store.claim()
+
+        def complete_collection(task, content):
+            source = workspace / "research" / "findings.json"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(content, encoding="utf-8")
+            archive_dir = store.DATA / "artifacts" / str(execution_id)
+            with output_files.archive_file(workspace, source, archive_dir, "research/findings.json") as record:
+                artifact_id = store.add_artifacts(execution_id, task["id"], [record])[0]
+                named = {
+                    "findings": {
+                        "artifact_id": artifact_id, "path": "research/findings.json",
+                        "digest": record[-1].hex(), "size": record[3], "task_run_id": task["id"],
+                    }
+                }
+            store.complete_task_run(execution_id, task["id"], "collected", named_outputs=named)
+            return artifact_id
+
+        collect_v1 = store.claim_next_task(execution_id)
+        artifact_v1 = complete_collection(collect_v1, '{"version":1}')
+        approval_v1 = store.claim_next_task(execution_id)
+        store.pause_approval(execution_id, approval_v1["id"])
+        pending_v1 = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        store.resume_execution(
+            execution_id, "revise", "补充最新的接口数据", gate_task_run_id=approval_v1["id"]
+        )
+
+        store.claim()
+        collect_v2 = store.claim_next_task(execution_id)
+        self.assertEqual(collect_v2["attempt"], 2)
+        artifact_v2 = complete_collection(collect_v2, '{"version":2}')
+        approval_v2 = store.claim_next_task(execution_id)
+        store.pause_approval(execution_id, approval_v2["id"])
+        pending_v2 = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        self.assertEqual(pending_v1["upstream_task_run_id"], collect_v1["id"])
+        self.assertEqual(pending_v2["upstream_task_run_id"], collect_v2["id"])
+        store.resume_execution(
+            execution_id, "approve", "第二版已确认", gate_task_run_id=approval_v2["id"]
+        )
+
+        store.claim()
+        report = store.claim_next_task(execution_id)
+        resolved = report["definition"]["resolved_inputs"][0]
+        self.assertNotEqual(artifact_v1, artifact_v2)
+        self.assertEqual(resolved["artifact_id"], artifact_v2)
+        self.assertEqual(resolved["source_task_run_id"], collect_v2["id"])
+
     def test_reused_successful_task_keeps_its_named_artifact_binding(self):
         workspace = self.data_dir / "reuse-workspace"
         workspace.mkdir()
