@@ -778,6 +778,24 @@ metadata:
         self.assertFalse((destination / ".git").exists())
         self.assertFalse((destination / ".env").exists())
 
+    def test_ai_skill_review_store_persists_job_state_and_result(self):
+        review_id = "review-test-1"
+        store.create_skill_review(review_id, "demo-skill", str(self.data_dir / "demo-skill" / "SKILL.md"))
+        self.assertEqual(store.get_skill_review(review_id)["status"], "queued")
+        self.assertTrue(store.start_skill_review(review_id))
+        result = {
+            "summary": "Review completed",
+            "rating": "good",
+            "findings": [],
+            "io_assessment": {"inputs": "n/a", "outputs": "n/a", "handoff": "n/a"},
+            "checks_not_performed": [],
+        }
+        store.finish_skill_review(review_id, result)
+        saved = store.get_skill_review(review_id)
+        self.assertEqual(saved["status"], "succeeded")
+        self.assertEqual(saved["result"], result)
+        self.assertEqual(store.list_skill_reviews("demo-skill")[0]["id"], review_id)
+
     def test_ai_skill_review_routes_are_registered(self):
         paths = {route.path for route in app.routes}
         self.assertIn("/skill-checks/{skill_name}/ai-review", paths)
