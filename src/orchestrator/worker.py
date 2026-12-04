@@ -181,8 +181,8 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
     return str(input_dir), str(manifest_path)
 
 
-def _verify_materialized_inputs(inputs_path, resolved_inputs):
-    """Fail the Task if an Agent modifies or removes a platform-provided input copy."""
+def _verify_materialized_inputs(inputs_path, resolved_inputs, manifest_path=None):
+    """Fail the Task if an Agent modifies or removes platform-provided inputs or their manifest."""
     if not resolved_inputs:
         return
     input_dir = Path(inputs_path)
@@ -199,6 +199,39 @@ def _verify_materialized_inputs(inputs_path, resolved_inputs):
             raise RuntimeError("Task 输入目录归属标记被删除或修改。")
     except (OSError, UnicodeError) as error:
         raise RuntimeError("Task 输入目录归属标记不可读取。") from error
+
+    try:
+        task_run_id = int(input_root.name.removeprefix("task-run-"))
+    except ValueError as error:
+        raise RuntimeError("Task 输入目录名称无效。") from error
+    expected_manifest_path = input_root.parent / f"task-run-{task_run_id}.manifest.json"
+    manifest = Path(manifest_path) if manifest_path is not None else expected_manifest_path
+    try:
+        if (manifest != expected_manifest_path or manifest.is_symlink()
+                or manifest.resolve(strict=True) != expected_manifest_path or not manifest.is_file()):
+            raise RuntimeError("Task 输入清单被删除或替换为不安全路径。")
+        expected_entries = [{
+            "name": item["name"],
+            "path": item["target_path"],
+            "source_task_id": item.get("source_task_id") or item["from_task"],
+            "binding_task_id": item["from_task"],
+            "source_task_run_id": item["source_task_run_id"],
+            "artifact_id": item["artifact_id"],
+            "artifact_name": item["artifact_name"],
+            "digest": item["digest"],
+            "media_type": item["media_type"],
+            "size": item["size"],
+        } for item in resolved_inputs]
+        expected_content = json.dumps(
+            {"task_run_id": task_run_id, "inputs": expected_entries},
+            ensure_ascii=False, indent=2,
+        )
+        if manifest.read_text(encoding="utf-8") != expected_content:
+            raise RuntimeError("Task 输入清单在执行期间被修改；请将输入清单视为只读。")
+    except (OSError, UnicodeError, RuntimeError) as error:
+        if isinstance(error, RuntimeError):
+            raise
+        raise RuntimeError("Task 输入清单不可读取。") from error
 
     for item in resolved_inputs:
         target = Path(item["target_path"])
@@ -473,7 +506,9 @@ def execute(execution):
                 output = adapter.run(task_execution, record_output)
                 turn_seconds = time.monotonic() - turn_started if turn_started is not None else None
                 if task_execution["resolved_inputs"]:
-                    _verify_materialized_inputs(task_execution["inputs_path"], task_execution["resolved_inputs"])
+                    _verify_materialized_inputs(
+                        task_execution["inputs_path"], task_execution["resolved_inputs"], input_manifest_path
+                    )
             except AgentExecutionCancelled:
                 raise
             except Exception:
