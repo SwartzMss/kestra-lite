@@ -151,6 +151,30 @@ test("multiple matching outputs require an explicit source for required inputs",
   assert.equal(validate(tasks,"test",["a","b","c"],true,definitions),"");
 });
 
+test("optional named inputs can remain unbound without a unique source",()=>{
+  const noSource=[];
+  const standalone=newTask(noSource,"skill","report");
+  Object.assign(standalone,{skill:"report"});
+  noSource.push(standalone);
+  const noSourceDefinitions=new Map([
+    ["report",{inputs:[{name:"findings",required:false}]}],
+  ]);
+  assert.equal(validate(noSource,"test",["report"],true,noSourceDefinitions),"");
+
+  const ambiguous=[];
+  const a=newTask(ambiguous,"skill","source-a"); Object.assign(a,{skill:"source-a"});
+  const b=newTask(ambiguous,"skill","source-b"); Object.assign(b,{skill:"source-b"});
+  const report=newTask(ambiguous,"skill","report"); Object.assign(report,{skill:"report",depends_on:["source-a","source-b"]});
+  ambiguous.push(a,b,report);
+  const definitions=new Map([
+    ["source-a",{outputs:[{name:"findings"}]}],
+    ["source-b",{outputs:[{name:"findings"}]}],
+    ["report",{inputs:[{name:"findings",required:false}]}],
+  ]);
+  assert.equal(validate(ambiguous,"test",["source-a","source-b","report"],true,definitions),"");
+  assert.deepEqual(report.input_bindings,[]);
+});
+
 test("graph edges have distinct paths and long edges have distinct side lanes",()=>{
   const tasks=example();
   const d=newTask(tasks,"skill","task-4"); d.depends_on=["task-3","task-1","task-2"];tasks.push(d);
