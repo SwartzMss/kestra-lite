@@ -118,6 +118,31 @@ def _result_contract(execution):
     )
 
 
+def _io_contract_context(execution):
+    inputs = execution.get("resolved_inputs", [])
+    outputs = execution.get("skill_outputs", [])
+    if not inputs and not outputs:
+        return ""
+    sections = ["\n\n### 当前 Task 的具名 I/O 契约（每轮适用）"]
+    if inputs:
+        sections.append("必须读取的具名输入：")
+        sections.extend(
+            f"- {item['name']}：{item.get('target_path') or item.get('path', '')} "
+            f"（来源 Task {item.get('source_task_id') or item.get('from_task')}，"
+            f"Artifact #{item['artifact_id']}）"
+            for item in inputs
+        )
+    if outputs:
+        sections.append("必须生成并交付的具名输出（Workspace 相对路径）：")
+        sections.extend(f"- {item['name']}：{item['path']}" for item in outputs)
+        sections.append(
+            "请在本 Task 成功结束前确保每个声明的输出文件都已生成在对应路径；"
+            "平台会校验并归档这些文件，再按 Workflow 绑定交给下游 Task。"
+        )
+    sections.append("不要将业务文件写入平台保留的 .kestra/ 目录。")
+    return "\n".join(sections)
+
+
 def _platform_context(execution, helper_command):
     interactive = execution.get("interactive", False)
     scope = (
@@ -128,8 +153,8 @@ def _platform_context(execution, helper_command):
            if interactive else "人工确认由平台负责；不要自行等待人工输入。")
         + "不要执行后续 Task。可以按 Skill 需要使用可用工具。"
     )
-    return (scope + _directory_context(execution) + _progress_tools(helper_command)
-            + _result_contract(execution))
+    return (scope + _directory_context(execution) + _io_contract_context(execution)
+            + _progress_tools(helper_command) + _result_contract(execution))
 
 
 def _build_prompt(execution, helper_command, *, resume=False):
