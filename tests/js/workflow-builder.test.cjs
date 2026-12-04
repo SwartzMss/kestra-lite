@@ -23,7 +23,7 @@ test("declared Skill output paths appear in output files without losing named I/
     "io-demo/findings.csv","reports/summary.json","*.xlsx",
   ]);
   assert.deepEqual(extraOutputFiles(
-    "io-demo/findings.csv\\nreports/summary.json\\n*.xlsx\\n*.xlsx",
+    "io-demo/findings.csv\nreports/summary.json\n*.xlsx\n*.xlsx",
     contract,task
   ),["*.xlsx"]);
   assert.deepEqual(JSON.parse(serialize([task]))[0].output_files,["*.xlsx"]);
