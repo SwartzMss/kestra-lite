@@ -94,6 +94,15 @@ metadata:
             {"name": "result", "path": "output/result.tar.gz"},
         ])
 
+    def test_legacy_markdown_horizontal_rule_is_not_treated_as_frontmatter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            skill_dir = Path(directory) / ".trae" / "skills" / "legacy-rule"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("---\n\n# Legacy Skill\n", encoding="utf-8")
+            skill = resolve_skill("legacy-rule", home=directory)
+        self.assertEqual(skill["inputs"], [])
+        self.assertEqual(skill["outputs"], [])
+
     def test_rejects_unterminated_frontmatter_instead_of_ignoring_contract(self):
         with tempfile.TemporaryDirectory() as directory:
             skill_dir = Path(directory) / ".trae" / "skills" / "broken-frontmatter"
