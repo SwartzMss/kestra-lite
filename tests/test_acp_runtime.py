@@ -118,8 +118,8 @@ class AcpTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_late_tool_update_preserves_final_text(self):
         self.assertEqual(await self.invoke(mode="late-tool"), ("new output", "session-123"))
 
-    async def test_permission_policy_denies_readonly_and_default(self):
-        for sandbox, mode in (("read-only", "default"), ("read-only", "auto"),
+    async def test_permission_policy_denies_readonly_default_and_write_default(self):
+        for sandbox, mode in (("read-only", "default"),
                               ("read-only", "bypass_permissions"), ("workspace-write", "default")):
             with self.subTest(sandbox=sandbox, mode=mode):
                 with self.assertRaisesRegex(RuntimeError, "额外工具授权"):
@@ -127,6 +127,15 @@ class AcpTransportTests(unittest.IsolatedAsyncioTestCase):
                 response = json.loads((self.workspace / "permission.json").read_text())
                 self.assertEqual(response["id"], 987)
                 self.assertEqual(response["result"]["outcome"]["outcome"], "cancelled")
+
+    async def test_readonly_auto_approval_can_grant_tool_request(self):
+        self.assertEqual(await self.invoke(mode="permission", sandbox="read-only",
+                                           permission_mode="auto"),
+                         ("new output", "session-123"))
+        response = json.loads((self.workspace / "permission.json").read_text())
+        self.assertEqual(response["result"]["outcome"],
+                         {"outcome": "selected", "optionId": "allow"})
+        self.assertTrue(any(e["type"] == "agent.permission.granted" for e in self.events))
 
     async def test_permission_request_granted_with_allow_once_preferred(self):
         for mode in ("auto", "bypass_permissions"):
@@ -333,7 +342,7 @@ class AcpLaunchTests(unittest.TestCase):
         self.assertIn("auto", cmd)
         readonly = build_acp_command("traecli", "read-only", "/scratch", "auto")
         self.assertNotIn("--add-dir", readonly)
-        self.assertIn("default", readonly)
+        self.assertIn("auto", readonly)
         bypass = build_acp_command("traecli", "workspace-write", "/scratch", "bypass_permissions")
         self.assertIn("bypass_permissions", bypass)
         readonly_bypass = build_acp_command("traecli", "read-only", "/scratch", "bypass_permissions")

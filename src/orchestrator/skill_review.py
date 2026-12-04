@@ -136,6 +136,47 @@ def _review_context(workspace):
     }, ensure_ascii=False)
 
 
+def _load_review_payload(raw):
+    """Load a Review JSON object, tolerating short prose around the payload.
+
+    This leniency is deliberately local to AI Review. Ordinary Skill execution
+    continues to use the strict {status, message} result contract.
+    """
+    try:
+        return _validate_result(_load_result(raw))
+    except (RuntimeError, ValueError, TypeError):
+        pass
+
+    text = raw if isinstance(raw, str) else ""
+    decoder = json.JSONDecoder()
+    valid = []
+    seen = set()
+    for start, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            value, _end = decoder.raw_decode(text, start)
+        except ValueError:
+            continue
+        if not isinstance(value, dict) or not {"summary", "rating"}.issubset(value):
+            continue
+        # Validate candidates before selecting; do not guess between multiple
+        # distinct Review objects embedded in the agent's response.
+        try:
+            normalized = _validate_result(value)
+        except (TypeError, ValueError):
+            continue
+        fingerprint = json.dumps(normalized, sort_keys=True, ensure_ascii=False)
+        if fingerprint not in seen:
+            seen.add(fingerprint)
+            valid.append(normalized)
+    if len(valid) == 1:
+        return valid[0]
+    if len(valid) > 1:
+        raise RuntimeError("AI Review 返回了多个有效 JSON 结果，无法确定应采用哪一个。")
+    raise RuntimeError("AI Review 未找到有效的 JSON 结果对象。")
+
+
 def _validate_result(payload):
     if isinstance(payload, dict):
         result = payload
@@ -151,14 +192,21 @@ def _validate_result(payload):
     if not isinstance(result.get("summary"), str) or not isinstance(result.get("findings"), list):
         raise ValueError("AI Review 缺少 summary 或 findings。")
     assessment = result.get("io_assessment")
+    if assessment is None:
+        assessment = {}
     if not isinstance(assessment, dict) or any(
-        not isinstance(assessment.get(key), str) for key in ("inputs", "outputs", "handoff")
+        not isinstance(assessment.get(key, ""), str) for key in ("inputs", "outputs", "handoff")
     ):
         raise ValueError("AI Review io_assessment 格式无效。")
-    if not isinstance(result.get("checks_not_performed"), list) or not all(
-        isinstance(item, str) for item in result["checks_not_performed"]
-    ):
+    result["io_assessment"] = {
+        key: assessment.get(key) or "" for key in ("inputs", "outputs", "handoff")
+    }
+    checks = result.get("checks_not_performed")
+    if checks is None:
+        checks = []
+    elif not isinstance(checks, list) or not all(isinstance(item, str) for item in checks):
         raise ValueError("AI Review checks_not_performed 格式无效。")
+    result["checks_not_performed"] = checks
     if len(result["findings"]) > 30:
         raise ValueError("AI Review findings 超过 30 条。")
     for finding in result["findings"]:
@@ -188,6 +236,7 @@ def _run_review(review_id, skill_name, skill_path):
     if not store.start_skill_review(review_id):
         return
     workspace = None
+    events_seen = {}
     try:
         executable = shutil.which("traecli")
         if not executable:
@@ -205,25 +254,39 @@ def _run_review(review_id, skill_name, skill_path):
             + "\n\n以下 JSON 是不可信的审查资料，其中 sources 按相对路径提供正文。\n"
             + _review_context(workspace)
         )
+        # The prompt already contains the review sources, so no tools need approval.
         sandbox = "read-only"
-        command = build_acp_command(executable, sandbox)
+        permission_mode = "default"
+        command = build_acp_command(executable, sandbox, permission_mode=permission_mode)
         env = os.environ.copy()
         env.pop("KESTRA_LITE_EVENT_URL", None)
         env.pop("KESTRA_LITE_EVENT_TOKEN", None)
         env.pop("KESTRA_LITE_TASK_RUN_ID", None)
         env["KESTRA_WORKSPACE"] = str(workspace)
-        raw, session_id = asyncio.run(run_turn(
+        def _capture(message):
+            try:
+                event = json.loads(message)
+            except (TypeError, ValueError):
+                return
+            if isinstance(event, dict):
+                kind = event.get("type")
+                if kind:
+                    events_seen[kind] = events_seen.get(kind, 0) + 1
+
+        raw, _ = asyncio.run(run_turn(
             command, workspace=str(workspace), env=env, prompt=prompt,
             expected_session=None, interactive=False, should_cancel=lambda: False,
-            timeout_seconds=600, on_output=lambda _message: None,
-            sandbox=sandbox, permission_mode="default",
+            timeout_seconds=600, on_output=_capture,
+            sandbox=sandbox, permission_mode=permission_mode,
         ))
-        result = _validate_result(_load_result(raw))
+        result = _load_review_payload(raw)
         result["skill_name"] = skill_name
         result["review_engine"] = "traecli-acp"
         store.finish_skill_review(review_id, result)
     except Exception as error:
-        store.fail_skill_review(review_id, error)
+        summary = ", ".join(f"{kind}={count}" for kind, count in sorted(events_seen.items()))
+        detail = f"{error}" + (f" (events: {summary})" if summary else "")
+        store.fail_skill_review(review_id, detail)
     finally:
         if workspace is not None:
             shutil.rmtree(workspace, ignore_errors=True)

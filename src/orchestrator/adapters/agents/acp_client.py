@@ -197,10 +197,12 @@ async def run_turn(command, *, workspace, env, prompt, expected_session, interac
         if client.protocol_error:
             raise RuntimeError(client.protocol_error)
         client.emit("agent.turn.completed", stop_reason=result.stop_reason)
+        if client.permission_denied:
+            # TRAE may report a denied tool-permission request as "cancelled".
+            # Surface the actionable cause before interpreting the stop reason.
+            raise RuntimeError("TRAE ACP 请求了额外工具授权，平台已拒绝；请检查权限与工作区配置。")
         if result.stop_reason != "end_turn":
             raise RuntimeError(f"ACP prompt stopped without completion: {result.stop_reason}")
-        if client.permission_denied:
-            raise RuntimeError("TRAE ACP 请求了额外工具授权，平台已拒绝；请检查权限与工作区配置。")
         output = "".join(client.parts[client.final_start:]).strip()
         if not output:
             raise RuntimeError("TRAE ACP returned no final text.")
