@@ -1,10 +1,18 @@
-"""Discover TRAE-compatible Skills without interpreting their business instructions."""
+"""Discover TRAE-compatible Skills and parse optional Kestra Lite I/O contracts."""
 
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+import yaml
+
+from orchestrator.output_files import is_windows_reserved_component
 
 
 SKILL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
+CONTRACT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,79}\Z")
+FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+
+
 class SkillNotFound(FileNotFoundError):
     """Raised when a named Skill cannot be found in supported discovery roots."""
 
@@ -16,6 +24,135 @@ def _skill_roots(home):
         home / ".trae" / "skills",
         home / ".agents" / "skills",
     )
+
+
+def _parse_frontmatter(markdown, skill_name):
+    markdown = markdown.removeprefix("\ufeff")
+    match = FRONTMATTER_RE.match(markdown)
+    if not match:
+        opening = re.match(r"\A---[ \t]*\r?\n", markdown)
+        if opening:
+            header = markdown[opening.end():].splitlines()[:64]
+            if any(re.match(r"^(?:name|description|metadata):(?:[ \t]|$)", line) for line in header):
+                raise ValueError(
+                    f"Skill '{skill_name}' 的 SKILL.md Frontmatter 缺少结束分隔符。"
+                )
+        return {}
+    try:
+        value = yaml.safe_load(match.group(1))
+    except yaml.YAMLError as error:
+        raise ValueError(f"Skill '{skill_name}' 的 SKILL.md Frontmatter YAML 格式无效。") from error
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Skill '{skill_name}' 的 SKILL.md Frontmatter 必须是对象。")
+    return value
+
+
+def _contract_name(value, skill_name, kind):
+    if not isinstance(value, str) or not CONTRACT_NAME_RE.fullmatch(value.strip()):
+        raise ValueError(
+            f"Skill '{skill_name}' 的 {kind} name 必须以字母开头，且仅包含字母、数字、点、下划线和连字符。"
+        )
+    name = value.strip()
+    if name.endswith(".") or is_windows_reserved_component(name):
+        raise ValueError(
+            f"Skill '{skill_name}' 的 {kind} name 不能以点结尾或使用 Windows 保留设备名。"
+        )
+    return name
+
+
+def _contract_path(value, skill_name):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Skill '{skill_name}' 的 output path 必须是非空工作区相对路径。")
+    path = value.strip().replace("\\", "/")
+    parts = path.split("/")
+    if (
+        len(path) > 512
+        or path.startswith("/")
+        or PureWindowsPath(path).drive
+        or ":" in path
+        or "\x00" in path
+        or any(part in {"", ".", ".."} for part in parts)
+        or any(char in path for char in "*?[]")
+        or any(
+            part.endswith((" ", "."))
+            or any(ord(char) < 32 or char in '<>"|' for char in part)
+            or is_windows_reserved_component(part)
+            for part in parts
+        )
+        or parts[0].casefold() == ".kestra"
+    ):
+        raise ValueError(
+            f"Skill '{skill_name}' 的 output path 必须是安全的 Workspace 相对文件路径，不能使用绝对路径、通配符或 .kestra 目录。"
+        )
+    return PurePosixPath(*parts).as_posix()
+
+
+def _parse_contract_items(items, skill_name, kind):
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValueError(f"Skill '{skill_name}' 的 kestra_lite.{kind} 必须是列表。")
+    result = []
+    names = set()
+    output_paths = set()
+    allowed = {"name", "required"} if kind == "inputs" else {"name", "path"}
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"Skill '{skill_name}' 的 {kind}[{index}] 必须是对象。")
+        unknown = set(item) - allowed
+        if unknown:
+            raise ValueError(
+                f"Skill '{skill_name}' 的 {kind}[{index}] 包含不支持的字段：{', '.join(sorted(unknown))}"
+            )
+        name = _contract_name(item.get("name"), skill_name, kind)
+        name_key = name.casefold() if kind == "inputs" else name
+        if name_key in names:
+            raise ValueError(f"Skill '{skill_name}' 的 {kind} 存在重复名称：{name}")
+        names.add(name_key)
+        if kind == "inputs":
+            required = item.get("required", True)
+            if not isinstance(required, bool):
+                raise ValueError(f"Skill '{skill_name}' 的 input '{name}' required 必须是布尔值。")
+            result.append({"name": name, "required": required})
+        else:
+            path = _contract_path(item.get("path"), skill_name)
+            parts = tuple(part.casefold() for part in PurePosixPath(path).parts)
+            if any(
+                parts[:len(existing)] == existing or existing[:len(parts)] == parts
+                for existing in output_paths
+            ):
+                raise ValueError(
+                    f"Skill '{skill_name}' 的 outputs 路径冲突或存在父子路径重叠：{path}"
+                )
+            output_paths.add(parts)
+            result.append({"name": name, "path": path})
+    return result
+
+
+def parse_skill_contract(markdown, skill_name):
+    """Parse the optional metadata.kestra_lite input/output contract."""
+    frontmatter = _parse_frontmatter(markdown, skill_name)
+    metadata = frontmatter.get("metadata", {})
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, dict):
+        raise ValueError(f"Skill '{skill_name}' 的 metadata 必须是对象。")
+    contract = metadata.get("kestra_lite", {})
+    if contract is None:
+        contract = {}
+    if not isinstance(contract, dict):
+        raise ValueError(f"Skill '{skill_name}' 的 metadata.kestra_lite 必须是对象。")
+    unknown = set(contract) - {"inputs", "outputs"}
+    if unknown:
+        raise ValueError(
+            f"Skill '{skill_name}' 的 metadata.kestra_lite 包含不支持的字段：{', '.join(sorted(unknown))}"
+        )
+    return {
+        "inputs": _parse_contract_items(contract.get("inputs"), skill_name, "inputs"),
+        "outputs": _parse_contract_items(contract.get("outputs"), skill_name, "outputs"),
+    }
 
 
 def list_skill_names(*, home=None):
@@ -46,17 +183,37 @@ def resolve_skill(skill_name, *, home=None):
         if not path.is_file():
             continue
         try:
-            markdown = path.read_text(encoding="utf-8")
+            markdown = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError) as error:
             raise ValueError(f"无法读取 Skill {skill_name} 的 SKILL.md。") from error
-        frontmatter = ""
-        if markdown.startswith("---") and markdown.count("---") >= 2:
-            frontmatter = markdown.split("---", 2)[1]
-        description_match = re.search(r"(?im)^description\s*:\s*(.*?)\s*$", frontmatter)
+        frontmatter = _parse_frontmatter(markdown, skill_name)
+        description = frontmatter.get("description", "")
+        if description is None:
+            description = ""
+        if not isinstance(description, str):
+            raise ValueError(f"Skill '{skill_name}' 的 description 必须是字符串。")
+        contract = parse_skill_contract(markdown, skill_name)
         return {
             "name": skill_name,
             "path": str(path),
-            "description": description_match.group(1).strip() if description_match else "",
+            "description": description.strip(),
+            **contract,
         }
     locations = "\n".join(f"- {path}" for path in attempted)
     raise SkillNotFound(f"Skill '{skill_name}' was not found. Checked:\n{locations}")
+
+
+def list_skill_definitions(*, home=None):
+    """Return Skill metadata for the editor while keeping invalid contracts visible."""
+    result = []
+    for name in list_skill_names(home=home):
+        try:
+            definition = resolve_skill(name, home=home)
+            definition.pop("path", None)
+            result.append(definition)
+        except ValueError as error:
+            result.append({
+                "name": name, "path": "", "description": "",
+                "inputs": [], "outputs": [], "error": str(error),
+            })
+    return result

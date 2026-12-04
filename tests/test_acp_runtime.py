@@ -226,7 +226,9 @@ class AcpAdapterTests(unittest.TestCase):
         ), patch("orchestrator.adapters.agents.trae_acp.run_turn") as turn:
             execution = {"workspace": workspace, "id": 1, "event_token": "test",
                          "task_run_id": 2, "skill_name": "test", "prompt": "test",
-                         "interactive": True, "sandbox_mode": "workspace-write"}
+                         "interactive": True, "sandbox_mode": "workspace-write",
+                         "inputs_path": str(Path(workspace) / ".kestra" / "inputs" / "task-run-2"),
+                         "input_manifest_path": str(Path(workspace) / ".kestra" / "inputs" / "task-run-2.manifest.json")}
             turn.return_value = ('收集完成。\nA) 确认\n```json\n{"status":"awaiting_input","message":"confirm"}\n```', "session-123")
             first = TraeAcpAdapter().run(execution, lambda line: None)
             self.assertEqual((first.status, first.protocol), ("awaiting_input", "acp"))
@@ -256,6 +258,10 @@ class AcpAdapterTests(unittest.TestCase):
                 self.assertIn(instruction, resumed_prompt)
             self.assertEqual(first_env["KESTRA_LITE_EVENT_TOKEN"], "test")
             self.assertEqual(resumed_env["KESTRA_LITE_EVENT_TOKEN"], "fresh-token")
+            self.assertEqual(first_env["KESTRA_INPUTS"], execution["inputs_path"])
+            self.assertEqual(resumed_env["KESTRA_INPUTS"], execution["inputs_path"])
+            self.assertEqual(first_env["KESTRA_INPUT_MANIFEST"], execution["input_manifest_path"])
+            self.assertEqual(resumed_env["KESTRA_INPUT_MANIFEST"], execution["input_manifest_path"])
             self.assertEqual(first_env["KESTRA_LITE_TASK_RUN_ID"], resumed_env["KESTRA_LITE_TASK_RUN_ID"])
             self.assertNotIn("用户任务：", resumed_prompt)
             self.assertNotIn("上游 Task 输出：", resumed_prompt)

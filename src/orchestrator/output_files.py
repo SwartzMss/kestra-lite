@@ -10,6 +10,25 @@ from tempfile import NamedTemporaryFile
 
 
 MAX_FILE_SIZE = 50 * 1024 * 1024
+_WINDOWS_RESERVED_BASENAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"}
+    | {f"{prefix}{index}" for prefix in ("COM", "LPT") for index in range(1, 10)}
+    | {f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in ("¹", "²", "³")}
+)
+
+
+def is_windows_reserved_component(component):
+    """Return whether a path component aliases a reserved Windows device name."""
+    basename = component.split(".", 1)[0].rstrip(" .").upper()
+    return basename in _WINDOWS_RESERVED_BASENAMES
+
+
+def _invalid_windows_component(component):
+    return (
+        component.endswith((" ", "."))
+        or any(ord(char) < 32 or char in '<>"|' for char in component)
+        or is_windows_reserved_component(component)
+    )
 
 
 def validate_patterns(patterns):
@@ -25,6 +44,10 @@ def validate_patterns(patterns):
                 or PureWindowsPath(pattern).drive or ":" in pattern or "\x00" in pattern
                 or "**" in pattern or any(c in "/".join(parts[:-1]) for c in "*?[")):
             raise ValueError("输出文件请使用工作区相对路径，仅文件名支持通配符，例如 reports/*.pdf。")
+        if any(_invalid_windows_component(part) for part in parts):
+            raise ValueError("输出文件路径包含 Windows 不支持的名称或字符。")
+        if parts[0].casefold() == ".kestra":
+            raise ValueError("输出文件请使用工作区相对路径，不能使用平台保留的 .kestra/ 目录。")
         if pattern not in result:
             result.append(pattern)
     return result
@@ -62,7 +85,8 @@ def open_source(root, path):
     with ExitStack() as stack:
         if os.name == "nt":
             source = stack.enter_context(path.open("rb"))
-            if _windows_handle_path(source) != path:
+            expected_path = root.resolve(strict=True).joinpath(*relative.parts)
+            if _windows_handle_path(source) != expected_path:
                 raise ValueError("输出文件不在指定工作区路径。")
         else:
             # Pin each directory before opening its child, including the workspace root.

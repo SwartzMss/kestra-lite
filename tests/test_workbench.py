@@ -13,13 +13,14 @@ import time
 import unittest
 from unittest.mock import patch
 
+from orchestrator import output_files
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.prompt import _build_prompt
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.api import web as web_module
 from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
 from orchestrator.storage import store
-from orchestrator.worker import execute, main as worker_main
+from orchestrator.worker import _materialize_inputs, _verify_materialized_inputs, execute, main as worker_main
 
 
 class WorkbenchStoreTests(unittest.TestCase):
@@ -45,6 +46,25 @@ class WorkbenchStoreTests(unittest.TestCase):
                 f"# {skill_name}\n",
                 encoding="utf-8",
             )
+
+
+    def write_skill_contract(self, skill_name, *, inputs=None, outputs=None):
+        lines = ["---", f"name: {skill_name}", "metadata:", "  kestra_lite:"]
+        if inputs:
+            lines.append("    inputs:")
+            for item in inputs:
+                lines.append(f"      - name: {item['name']}")
+                lines.append(f"        required: {'true' if item.get('required', True) else 'false'}")
+        if outputs:
+            lines.append("    outputs:")
+            for item in outputs:
+                lines.append(f"      - name: {item['name']}")
+                lines.append(f"        path: {item['path']}")
+        lines.extend(["---", f"# {skill_name}", ""])
+        path = self.data_dir / ".trae" / "skills" / skill_name / "SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
 
     def tearDown(self):
         for item in reversed(self.patches):
@@ -279,6 +299,7 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_initialize_adds_task_reuse_metadata_to_existing_database(self):
         with store.connection(write=True) as db:
             db.execute("ALTER TABLE task_runs DROP COLUMN reused_from_task_run_id")
+            db.execute("ALTER TABLE task_runs DROP COLUMN resolved_inputs_json")
 
         store.initialize()
 
@@ -287,6 +308,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                 row["name"] for row in db.execute("PRAGMA table_info(task_runs)")
             }
         self.assertIn("reused_from_task_run_id", columns)
+        self.assertIn("resolved_inputs_json", columns)
 
     def test_task_retry_reuses_successful_tasks_and_resumes_cancelled_tasks(self):
         workflow_id = store.create_workflow("task-retry-flow", [
@@ -470,6 +492,698 @@ class WorkbenchStoreTests(unittest.TestCase):
         store.complete_execution(execution_id, execution["root_task_run_id"], "完成")
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
 
+
+
+    def test_platform_input_directory_is_reserved_from_declared_output_patterns(self):
+        with self.assertRaisesRegex(ValueError, "工作区相对路径"):
+            output_files.validate_patterns([".kestra/inputs/*.json"])
+
+    def test_skill_contracts_auto_bind_and_reject_ambiguous_sources(self):
+        producer_a = {
+            "id": "source-a", "skill": "skill-a",
+            "skill_outputs": [{"name": "findings", "path": "a/findings.json"}],
+        }
+        producer_b = {
+            "id": "source-b", "skill": "skill-b",
+            "skill_outputs": [{"name": "findings", "path": "b/findings.json"}],
+        }
+        consumer = {
+            "id": "report", "skill": "skill-document",
+            "skill_inputs": [{"name": "findings", "required": True}],
+            "depends_on": ["source-a"],
+        }
+        normalized = store.validate_workflow_tasks([producer_a, consumer])
+        self.assertEqual(
+            normalized[1]["input_bindings"],
+            [{"input": "findings", "from_task": "source-a", "output": "findings"}],
+        )
+        consumer["depends_on"] = ["source-a", "source-b"]
+        with self.assertRaisesRegex(ValueError, "多个候选"):
+            store.validate_workflow_tasks([producer_a, producer_b, consumer])
+        consumer["input_bindings"] = [
+            {"input": "findings", "from_task": "source-b", "output": "findings"}
+        ]
+        normalized = store.validate_workflow_tasks([producer_a, producer_b, consumer])
+        self.assertEqual(normalized[2]["input_bindings"][0]["from_task"], "source-b")
+
+
+    def test_same_consumer_skill_contract_is_reused_across_workflows(self):
+        skills_root = self.data_dir / ".trae" / "skills"
+        contracts = {
+            "skill-a": """---
+name: skill-a
+metadata:
+  kestra_lite:
+    outputs:
+      - name: findings
+        path: research/findings.json
+---
+# Producer A
+""",
+            "skill-b": """---
+name: skill-b
+metadata:
+  kestra_lite:
+    outputs:
+      - name: findings
+        path: research/other-findings.json
+---
+# Producer B
+""",
+            "skill-document": """---
+name: skill-document
+metadata:
+  kestra_lite:
+    inputs:
+      - name: findings
+        required: true
+---
+# Consumer
+""",
+        }
+        for name, markdown in contracts.items():
+            skill_dir = skills_root / name
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            (skill_dir / "SKILL.md").write_text(markdown, encoding="utf-8")
+
+        definitions = web_module.skills_for_workspace()
+        consumer = next(item for item in definitions["definitions"] if item["name"] == "skill-document")
+        self.assertEqual(consumer["inputs"], [{"name": "findings", "required": True}])
+
+        for workflow_name, producer in (("report-a", "skill-a"), ("report-b", "skill-b")):
+            tasks = [
+                {"id": "collect", "skill": producer},
+                {"id": "report", "skill": "skill-document", "depends_on": ["collect"]},
+            ]
+            response = web_module._save_workflow(workflow_name, json.dumps(tasks))
+            self.assertEqual(response.status_code, 303)
+            workflow = next(item for item in store.list_workflows() if item["name"] == workflow_name)
+            definition = json.loads(workflow["definition_json"])
+            report = next(task for task in definition["tasks"] if task["id"] == "report")
+            self.assertEqual(
+                report["input_bindings"],
+                [{"input": "findings", "from_task": "collect", "output": "findings"}],
+            )
+
+    def test_workflow_rejects_windows_path_aliases_in_skill_contracts(self):
+        invalid_definitions = [
+            [{
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "report", "path": ".. /outside.md"}],
+            }],
+            [{
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "NUL", "required": True}],
+            }],
+        ]
+        for tasks in invalid_definitions:
+            with self.subTest(tasks=tasks), self.assertRaises(ValueError):
+                store.validate_workflow_tasks(tasks)
+
+    def test_approval_only_proxies_outputs_from_its_direct_skill_dependency(self):
+        tasks = [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "transform", "skill": "skill-b", "depends_on": ["collect"]},
+            {"id": "review", "type": "approval", "depends_on": ["transform"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["review"],
+            },
+        ]
+        normalized = store.validate_workflow_tasks(tasks)
+        report = next(task for task in normalized if task["id"] == "report")
+        self.assertEqual(report["input_bindings"], [
+            {"input": "findings", "from_task": "collect", "output": "findings"},
+        ])
+
+    def test_materialized_inputs_preserve_compound_suffixes_and_reject_name_collisions(self):
+        workspace = self.data_dir / "compound-input-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("compound input", [
+            {"id": "collect", "skill": "skill-a"},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        execution = store.claim()
+        task = store.claim_next_task(execution_id)
+        source = workspace / "archive.tar.gz"
+        source.write_bytes(b"compressed payload")
+        archive_dir = store.DATA / "artifacts" / str(execution_id)
+        with output_files.archive_file(workspace, source, archive_dir, "archive.tar.gz") as record:
+            artifact_id = store.add_artifacts(execution_id, task["id"], [record])[0]
+            target = (
+                workspace.resolve() / ".kestra" / "inputs" / f"task-run-{task['id']}" / "bundle.tar.gz"
+            )
+            resolved = {
+                "name": "bundle",
+                "from_task": "collect",
+                "source_task_id": "collect",
+                "source_task_run_id": task["id"],
+                "artifact_id": artifact_id,
+                "artifact_name": "archive.tar.gz",
+                "artifact_path": str(record[1]),
+                "media_type": record[2],
+                "size": record[3],
+                "digest": record[-1].hex(),
+                "target_path": str(target),
+            }
+        inputs_path, manifest_path = _materialize_inputs(execution, task["id"], [resolved])
+        self.assertEqual((Path(inputs_path) / "bundle.tar.gz").read_bytes(), b"compressed payload")
+        _verify_materialized_inputs(inputs_path, [resolved], manifest_path)
+        self.assertTrue(Path(manifest_path).is_file())
+        Path(manifest_path).write_text('{"tampered":true}', encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "输入清单.*修改"):
+            _verify_materialized_inputs(inputs_path, [resolved], manifest_path)
+        resumed_inputs_path, resumed_manifest_path = _materialize_inputs(execution, task["id"], [resolved])
+        self.assertEqual(
+            (Path(resumed_inputs_path) / "bundle.tar.gz").read_bytes(),
+            b"compressed payload",
+        )
+        (Path(resumed_inputs_path) / "bundle.tar.gz").write_bytes(b"modified")
+        with self.assertRaisesRegex(RuntimeError, "在执行期间被修改"):
+            _verify_materialized_inputs(resumed_inputs_path, [resolved], resumed_manifest_path)
+
+        with self.assertRaisesRegex(RuntimeError, "相同文件名"):
+            _materialize_inputs(execution, task["id"] + 1, [
+                {"name": "findings", "artifact_name": "findings.json"},
+                {"name": "findings.json", "artifact_name": "plain"},
+            ])
+
+    def test_materialize_inputs_refuses_to_overwrite_unowned_workspace_files(self):
+        workspace = self.data_dir / "unowned-input-workspace"
+        input_dir = workspace / ".kestra" / "inputs" / "task-run-77"
+        input_dir.mkdir(parents=True)
+        protected = input_dir / "keep.txt"
+        protected.write_text("user data", encoding="utf-8")
+        manifest_path = workspace / ".kestra" / "inputs" / "task-run-77.manifest.json"
+        with self.assertRaisesRegex(RuntimeError, "不属于当前 Task Run"):
+            _materialize_inputs(
+                {"workspace": str(workspace), "id": 1},
+                77,
+                [{"name": "findings", "artifact_name": "findings.json"}],
+            )
+        self.assertEqual(protected.read_text(encoding="utf-8"), "user data")
+        self.assertFalse(manifest_path.exists())
+
+        empty_workspace = self.data_dir / "unowned-manifest-workspace"
+        inputs_root = empty_workspace / ".kestra" / "inputs"
+        inputs_root.mkdir(parents=True)
+        protected_manifest = inputs_root / "task-run-88.manifest.json"
+        protected_manifest.write_text("user manifest", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "不属于当前 Task Run"):
+            _materialize_inputs(
+                {"workspace": str(empty_workspace), "id": 1},
+                88,
+                [{"name": "findings", "artifact_name": "findings.json"}],
+            )
+        self.assertEqual(protected_manifest.read_text(encoding="utf-8"), "user manifest")
+
+    def test_skill_input_names_reject_windows_device_aliases_and_trailing_dots(self):
+        for name in ("NUL", "CON.txt", "COM1", "seed."):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                store.validate_workflow_tasks([{
+                    "id": "consume",
+                    "skill": "skill-a",
+                    "skill_inputs": [{"name": name, "required": False}],
+                }])
+        with self.assertRaisesRegex(ValueError, "重复名称"):
+            store.validate_workflow_tasks([{
+                "id": "consume",
+                "skill": "skill-a",
+                "skill_inputs": [
+                    {"name": "findings", "required": False},
+                    {"name": "Findings", "required": False},
+                ],
+            }])
+        with self.assertRaises(ValueError):
+            store.validate_workflow_tasks([{
+                "id": "produce",
+                "skill": "skill-a",
+                "skill_outputs": [{"name": "CON", "path": "reports/result.json"}],
+            }])
+
+    def test_skill_output_paths_reject_aliases_and_parent_child_conflicts(self):
+        invalid_outputs = (
+            [
+                {"name": "first", "path": "reports/result.json"},
+                {"name": "second", "path": "REPORTS/RESULT.JSON"},
+            ],
+            [
+                {"name": "first", "path": "reports"},
+                {"name": "second", "path": "reports/result.json"},
+            ],
+        )
+        for outputs in invalid_outputs:
+            with self.subTest(outputs=outputs), self.assertRaisesRegex(ValueError, "路径冲突"):
+                store.validate_workflow_tasks([{
+                    "id": "produce",
+                    "skill": "skill-a",
+                    "skill_outputs": outputs,
+                }])
+
+    def test_backend_parallel_approval_candidates_follow_workflow_order(self):
+        tasks = store.validate_workflow_tasks([
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "review-a", "type": "approval", "depends_on": ["collect"]},
+            {"id": "review-b", "type": "approval", "depends_on": ["collect"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": False}],
+                "depends_on": ["review-a", "review-b"],
+            },
+        ])
+        by_id = {task["id"]: task for task in tasks}
+        candidates = store._input_candidates(by_id["report"], "findings", by_id, {})
+        self.assertEqual(
+            [item["from_task"] for item in candidates],
+            ["review-a", "review-b"],
+        )
+
+    def test_optional_skill_inputs_allow_missing_or_ambiguous_sources(self):
+        no_source = store.validate_workflow_tasks([{
+            "id": "report",
+            "skill": "skill-document",
+            "skill_inputs": [{"name": "findings", "required": False}],
+        }])
+        self.assertNotIn("input_bindings", no_source[0])
+
+        ambiguous = store.validate_workflow_tasks([
+            {
+                "id": "source-a", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "a/findings.json"}],
+            },
+            {
+                "id": "source-b", "skill": "skill-b",
+                "skill_outputs": [{"name": "findings", "path": "b/findings.json"}],
+            },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": False}],
+                "depends_on": ["source-a", "source-b"],
+            },
+        ])
+        report = next(task for task in ambiguous if task["id"] == "report")
+        self.assertNotIn("input_bindings", report)
+
+    def test_parallel_approval_gates_require_an_explicit_input_source(self):
+        tasks = [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "review-a", "type": "approval", "depends_on": ["collect"]},
+            {"id": "review-b", "type": "approval", "depends_on": ["collect"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["review-a", "review-b"],
+            },
+        ]
+        with self.assertRaisesRegex(ValueError, "存在多个候选"):
+            store.validate_workflow_tasks(tasks)
+        tasks[-1]["input_bindings"] = [
+            {"input": "findings", "from_task": "review-b", "output": "findings"},
+        ]
+        normalized = store.validate_workflow_tasks(tasks)
+        report = next(task for task in normalized if task["id"] == "report")
+        self.assertEqual(report["input_bindings"], tasks[-1]["input_bindings"])
+
+    def test_approval_gate_passes_the_approved_named_artifact_to_downstream(self):
+        workspace = self.data_dir / "approval-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("approved named input", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["review"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        execution = store.claim()
+        collect = store.claim_next_task(execution_id)
+        source = workspace / "research" / "findings.json"
+        source.parent.mkdir(parents=True)
+        source.write_text('{"finding":"approved"}', encoding="utf-8")
+        archive_dir = store.DATA / "artifacts" / str(execution_id)
+        with output_files.archive_file(workspace, source, archive_dir, "research/findings.json") as record:
+            artifact_id = store.add_artifacts(execution_id, collect["id"], [record])[0]
+            named_outputs = {
+                "findings": {
+                    "artifact_id": artifact_id, "path": "research/findings.json",
+                    "digest": record[-1].hex(), "size": record[3], "task_run_id": collect["id"],
+                }
+            }
+        store.complete_task_run(execution_id, collect["id"], "collected", named_outputs=named_outputs)
+        approval = store.claim_next_task(execution_id)
+        self.assertEqual(approval["definition"]["type"], "approval")
+        store.pause_approval(execution_id, approval["id"])
+        pending = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        store.resume_execution(execution_id, "approve", "确认资料正确", gate_task_run_id=approval["id"])
+        resumed = store.claim()
+        self.assertEqual(resumed["id"], execution_id)
+        report = store.claim_next_task(execution_id)
+        resolved = report["definition"]["resolved_inputs"]
+        self.assertEqual(len(resolved), 1)
+        self.assertEqual(resolved[0]["artifact_id"], artifact_id)
+        self.assertEqual(resolved[0]["source_task_id"], "collect")
+        self.assertEqual(resolved[0]["source_task_run_id"], collect["id"])
+        flow = flow_view(resumed, store.get_task_runs(execution_id))
+        report_row = next(row for row in flow["rows"] if row["id"] == report["id"])
+        actual_inputs = next(
+            field for field in report_row["input_view"]["fields"]
+            if field["label"] == "实际输入来源"
+        )
+        self.assertIn(f"Artifact #{artifact_id}", actual_inputs["text"])
+        inputs_path, manifest_path = _materialize_inputs(resumed, report["id"], resolved)
+        self.assertEqual(
+            (Path(inputs_path) / "findings.json").read_text(encoding="utf-8"),
+            '{"finding":"approved"}',
+        )
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["inputs"][0]["artifact_id"], artifact_id)
+        self.assertEqual(manifest["inputs"][0]["source_task_id"], "collect")
+        self.assertEqual(manifest["inputs"][0]["binding_task_id"], "review")
+        self.assertEqual(pending["upstream_task_run_id"], collect["id"])
+
+
+    def test_revision_rebinds_downstream_to_new_approved_artifact_version(self):
+        workspace = self.data_dir / "revision-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("revision named output", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["review"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        store.claim()
+
+        def complete_collection(task, content):
+            source = workspace / "research" / "findings.json"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(content, encoding="utf-8")
+            archive_dir = store.DATA / "artifacts" / str(execution_id)
+            with output_files.archive_file(workspace, source, archive_dir, "research/findings.json") as record:
+                artifact_id = store.add_artifacts(execution_id, task["id"], [record])[0]
+                named = {
+                    "findings": {
+                        "artifact_id": artifact_id, "path": "research/findings.json",
+                        "digest": record[-1].hex(), "size": record[3], "task_run_id": task["id"],
+                    }
+                }
+            store.complete_task_run(execution_id, task["id"], "collected", named_outputs=named)
+            return artifact_id
+
+        collect_v1 = store.claim_next_task(execution_id)
+        artifact_v1 = complete_collection(collect_v1, '{"version":1}')
+        approval_v1 = store.claim_next_task(execution_id)
+        store.pause_approval(execution_id, approval_v1["id"])
+        pending_v1 = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        store.resume_execution(
+            execution_id, "revise", "补充最新的接口数据", gate_task_run_id=approval_v1["id"]
+        )
+
+        store.claim()
+        collect_v2 = store.claim_next_task(execution_id)
+        self.assertEqual(collect_v2["attempt"], 2)
+        artifact_v2 = complete_collection(collect_v2, '{"version":2}')
+        approval_v2 = store.claim_next_task(execution_id)
+        store.pause_approval(execution_id, approval_v2["id"])
+        pending_v2 = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        self.assertEqual(pending_v1["upstream_task_run_id"], collect_v1["id"])
+        self.assertEqual(pending_v2["upstream_task_run_id"], collect_v2["id"])
+        store.resume_execution(
+            execution_id, "approve", "第二版已确认", gate_task_run_id=approval_v2["id"]
+        )
+
+        store.claim()
+        report = store.claim_next_task(execution_id)
+        resolved = report["definition"]["resolved_inputs"][0]
+        self.assertNotEqual(artifact_v1, artifact_v2)
+        self.assertEqual(resolved["artifact_id"], artifact_v2)
+        self.assertEqual(resolved["source_task_run_id"], collect_v2["id"])
+
+    def test_reused_successful_task_keeps_its_named_artifact_binding(self):
+        workspace = self.data_dir / "reuse-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("reuse named input", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["collect"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        execution = store.claim()
+        collect = store.claim_next_task(execution_id)
+        source = workspace / "research" / "findings.json"
+        source.parent.mkdir(parents=True)
+        source.write_text('{"version":1}', encoding="utf-8")
+        archive_dir = store.DATA / "artifacts" / str(execution_id)
+        with output_files.archive_file(workspace, source, archive_dir, "research/findings.json") as record:
+            artifact_id = store.add_artifacts(execution_id, collect["id"], [record])[0]
+            named_outputs = {
+                "findings": {
+                    "artifact_id": artifact_id, "path": "research/findings.json",
+                    "digest": record[-1].hex(), "size": record[3], "task_run_id": collect["id"],
+                }
+            }
+        store.complete_task_run(execution_id, collect["id"], "collected", named_outputs=named_outputs)
+        report = store.claim_next_task(execution_id)
+        store.fail_task_run(execution_id, report["id"], "temporary report failure")
+        store.retry_task_run(execution_id, report["id"])
+        retried = store.claim()
+        reused_collect = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:collect" and row["attempt"] == 2
+        )
+        self.assertEqual(reused_collect["status"], "succeeded")
+        self.assertEqual(reused_collect["reused_from_task_run_id"], collect["id"])
+        retried_report = store.claim_next_task(execution_id)
+        self.assertEqual(retried_report["definition"]["resolved_inputs"][0]["artifact_id"], artifact_id)
+        self.assertEqual(
+            retried_report["definition"]["resolved_inputs"][0]["source_task_run_id"],
+            collect["id"],
+        )
+
+
+
+    def test_worker_hands_named_output_file_to_next_skill(self):
+        self.write_skill_contract("skill-a", outputs=[
+            {"name": "findings", "path": "research/findings.json"},
+            {"name": "manifest", "path": "research/manifest.json"},
+        ])
+        self.write_skill_contract("skill-document", inputs=[
+            {"name": "findings", "required": True},
+            {"name": "manifest", "required": True},
+        ])
+        workspace = self.data_dir / "worker-handoff-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("worker named handoff", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [
+                    {"name": "findings", "path": "research/findings.json"},
+                    {"name": "manifest", "path": "research/manifest.json"},
+                ],
+            },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [
+                    {"name": "findings", "required": True},
+                    {"name": "manifest", "required": True},
+                ],
+                "depends_on": ["collect"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+
+        class FakeAdapter:
+            received = None
+
+            def run(self, execution, on_output):
+                if execution["skill_name"] == "skill-a":
+                    output = workspace / "research" / "findings.json"
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    output.write_text('{"topic":"agent workflows"}', encoding="utf-8")
+                    (workspace / "research" / "manifest.json").write_text(
+                        '{"kind":"source metadata"}', encoding="utf-8"
+                    )
+                    return "collected"
+                inputs = Path(execution["inputs_path"])
+                self.received = {
+                    "content": (inputs / "findings.json").read_text(encoding="utf-8"),
+                    "manifest_input": (inputs / "manifest.json").read_text(encoding="utf-8"),
+                    "manifest": json.loads(Path(execution["input_manifest_path"]).read_text(encoding="utf-8")),
+                }
+                return "report generated"
+
+        adapter = FakeAdapter()
+        with patch("orchestrator.worker.get_agent_adapter", return_value=adapter):
+            execute(store.claim())
+
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual(adapter.received["content"], '{"topic":"agent workflows"}')
+        self.assertEqual(adapter.received["manifest_input"], '{"kind":"source metadata"}')
+        self.assertEqual(adapter.received["manifest"]["inputs"][0]["name"], "findings")
+        runs = store.get_task_runs(execution_id)
+        report = next(row for row in runs if row["external_id"] == "workflow:report")
+        output = json.loads(report["output_json"])
+        self.assertEqual(output["text"], "report generated")
+
+
+    def test_worker_rejects_skill_contract_drift_after_workflow_save(self):
+        skill_dir = self.data_dir / ".trae" / "skills" / "skill-a"
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(
+            """---
+name: skill-a
+metadata:
+  kestra_lite:
+    outputs:
+      - name: findings
+        path: research/new-findings.json
+---
+# Skill A
+""",
+            encoding="utf-8",
+        )
+        workspace = self.data_dir / "contract-drift-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("contract drift", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/old-findings.json"}],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        with patch("orchestrator.worker.get_agent_adapter", side_effect=AssertionError("Agent must not start")):
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+        task = next(row for row in store.get_task_runs(execution_id) if row["external_id"] == "workflow:collect")
+        self.assertIn("I/O 声明", task["error"])
+
+
+    def test_worker_requires_resaving_legacy_workflow_when_skill_adds_contract(self):
+        self.write_skill_contract(
+            "skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}]
+        )
+        workspace = self.data_dir / "legacy-contract-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("legacy without contract snapshot", [
+            {"id": "collect", "skill": "skill-a"},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        with patch("orchestrator.worker.get_agent_adapter", side_effect=AssertionError("Agent must not start")):
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+        task = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:collect"
+        )
+        self.assertIn("I/O 声明", task["error"])
+
+
+    def test_declared_output_rearchives_identical_content_when_rewritten(self):
+        self.write_skill_contract(
+            "skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}]
+        )
+        workspace = self.data_dir / "identical-output-workspace"
+        source = workspace / "research" / "findings.json"
+        source.parent.mkdir(parents=True)
+        source.write_text('{"stable":"same content"}', encoding="utf-8")
+        original_stat = source.stat()
+        workflow_id = store.create_workflow("identical named output", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                source.write_text('{"stable":"same content"}', encoding="utf-8")
+                os.utime(
+                    source,
+                    ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 1_000_000_000),
+                )
+                return "collected"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        task = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:collect"
+        )
+        named = json.loads(task["output_json"])["named_outputs"]["findings"]
+        artifact = next(item for item in store.get_artifacts(execution_id) if item["id"] == named["artifact_id"])
+        self.assertEqual(artifact["task_run_id"], task["id"])
+        self.assertEqual(Path(artifact["path"]).read_text(encoding="utf-8"), '{"stable":"same content"}')
+
+    def test_declared_output_missing_after_skill_completion_fails_task(self):
+        self.write_skill_contract("skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}])
+        self.write_skill_contract("skill-document", inputs=[{"name": "findings", "required": True}])
+        workspace = self.data_dir / "missing-output-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("missing named output", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["collect"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                return "done without the declared file"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+        task = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:collect"
+        )
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("声明的输出 'findings' 未生成", task["error"])
+        report = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:report"
+        )
+        self.assertEqual(report["status"], "cancelled")
+        self.assertIn("缺少输入 'findings'", report["error"])
+        self.assertIn("collect", report["error"])
+
     def test_independent_tasks_run_before_join_task(self):
         workflow_id = store.create_workflow("并行依赖示例", [
             {"id": "a", "skill": "skill-a", "prompt": "A", "depends_on": []},
@@ -632,7 +1346,11 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(list(archive.iterdir()), [])
 
     def test_output_file_patterns_reject_paths_outside_workspace(self):
-        for pattern in ["../secret", "/absolute/report.xlsx", r"C:\temp\file", r"..\file", "**/*.pdf"]:
+        for pattern in [
+            "../secret", "/absolute/report.xlsx", r"C:\temp\file", r"..\file",
+            "**/*.pdf", ".kestra/inputs/*.json", "reports/.. /secret.pdf",
+            "reports/CON.txt", "reports/bad|name.pdf",
+        ]:
             with self.subTest(pattern=pattern), self.assertRaises(ValueError):
                 store.validate_workflow_tasks([{"id": "run", "skill": "skill-a", "output_files": [pattern]}])
 
@@ -930,6 +1648,36 @@ class WorkbenchStoreTests(unittest.TestCase):
         }, "python event_cli.py")
         self.assertIn("模块入口是 main", prompt)
         self.assertIn("梳理模块主线", prompt)
+
+
+    def test_prompt_includes_named_input_paths_and_provenance(self):
+        prompt = _build_prompt({
+            "workspace": "/work",
+            "task_name": "生成报告",
+            "skill_name": "skill-document",
+            "prompt": "根据研究结果生成报告。",
+            "resolved_inputs": [{
+                "name": "findings",
+                "target_path": "/work/.kestra/inputs/task-run-12/findings.json",
+                "from_task": "review",
+                "source_task_id": "collect",
+                "source_task_run_id": 7,
+                "artifact_id": 19,
+                "digest": "abc123",
+            }],
+            "skill_outputs": [{"name": "report", "path": "output/report.md"}],
+        }, "python event_cli.py")
+        self.assertIn("findings", prompt)
+        self.assertIn("/work/.kestra/inputs/task-run-12/findings.json", prompt)
+        self.assertIn("Task collect", prompt)
+        self.assertIn("Artifact #19", prompt)
+        self.assertIn("优先读取这些文件", prompt)
+        self.assertIn("输入副本和清单均为只读", prompt)
+        self.assertIn("必须生成并交付的具名输出", prompt)
+        self.assertIn("output/report.md", prompt)
+        self.assertIn("归档 Artifact 由平台管理", prompt)
+        self.assertIn("不属于 Workspace 输出目录", prompt)
+        self.assertNotIn("Artifact 路径相对于 Workspace", prompt)
 
     def test_worker_sigterm_handler_raises_interrupt_for_adapter_cleanup(self):
         from orchestrator.worker import _handle_sigterm

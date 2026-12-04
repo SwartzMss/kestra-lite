@@ -58,13 +58,30 @@ def _task_io(raw, *, is_output=False):
     if not isinstance(value, dict):
         return {"text": json.dumps(value, ensure_ascii=False, indent=2)}
     if is_output:
-        for key in ("text", "markdown"):
-            if isinstance(value.get(key), str) and value[key].strip():
-                return {"text": value[key]}
+        text = next(
+            (value[key] for key in ("text", "markdown")
+             if isinstance(value.get(key), str) and value[key].strip()),
+            "",
+        )
+        named_outputs = value.get("named_outputs") or {}
+        if not named_outputs:
+            return {"text": text} if text else None
+        fields = []
+        if text:
+            fields.append({"label": "最终结果", "text": text, "nested": True})
+        lines = [
+            f"{name} → Artifact #{item.get('artifact_id')} · {item.get('path', '')} · SHA-256 {item.get('digest', '')}"
+            for name, item in named_outputs.items() if isinstance(item, dict)
+        ]
+        if lines:
+            fields.append({"label": "具名输出", "text": "\n".join(lines), "nested": True})
+        return {"fields": fields} if fields else ({"text": text} if text else None)
 
     labels = {
         "skill": "Skill", "prompt": "Prompt", "depends_on": "前置依赖",
         "timeout_seconds": "超时", "message": "确认消息", "response": "确认意见",
+        "skill_inputs": "Skill 输入声明", "skill_outputs": "Skill 输出声明",
+        "input_bindings": "输入绑定",
     }
     if not is_output and value.get("type") == "skill":
         visible = {
@@ -72,6 +89,9 @@ def _task_io(raw, *, is_output=False):
             "prompt": value.get("prompt") or "未填写",
             "执行模式": "多轮交互（实验）" if value.get("interactive") else None,
             "输出文件": "\n".join(value.get("output_files", [])),
+            "skill_inputs": value.get("skill_inputs"),
+            "skill_outputs": value.get("skill_outputs"),
+            "input_bindings": value.get("input_bindings"),
             "depends_on": value.get("depends_on") or "无",
             "timeout_seconds": value.get("timeout_seconds") or "不限时",
         }
@@ -146,6 +166,24 @@ def flow_view(execution, task_runs, confirmations=None):
                 interaction = json.loads(task["output_json"] or "{}").get("interaction", {})
                 if isinstance(interaction.get("active_seconds"), (int, float)):
                     active_label = _duration_text(interaction["active_seconds"])
+            input_view = _task_io(task["input_json"])
+            resolved_inputs = task.get("resolved_inputs", [])
+            if resolved_inputs:
+                input_lines = [
+                    f"{item.get('name')} ← Task {item.get('source_task_id') or item.get('from_task')} "
+                    f"/ Task Run #{item.get('source_task_run_id')} / Artifact #{item.get('artifact_id')} "
+                    f"({item.get('artifact_name')})"
+                    + (f"（经审批节点 {item.get('from_task')}）"
+                       if item.get("source_task_id") and item.get("from_task") != item.get("source_task_id") else "")
+                    for item in resolved_inputs
+                ]
+                fields = input_view.get("fields", []) if input_view else []
+                fields.append({
+                    "label": "实际输入来源",
+                    "text": "\n".join(input_lines),
+                    "nested": True,
+                })
+                input_view = {"fields": fields}
             rows.append({
                 **task,
                 "depth": depth,
@@ -158,7 +196,7 @@ def flow_view(execution, task_runs, confirmations=None):
                 "duration_label": duration_label,
                 "interactive": bool(definition.get("interactive")),
                 "active_label": active_label,
-                "input_view": _task_io(task["input_json"]),
+                "input_view": input_view,
                 "output_view": _task_io(task["output_json"], is_output=True),
             })
             visit(children[task["id"]], depth + 1)

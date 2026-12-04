@@ -6,10 +6,10 @@ import secrets
 import shutil
 import sqlite3
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from orchestrator.config import data_root
-from orchestrator.output_files import validate_patterns
+from orchestrator.output_files import is_windows_reserved_component, validate_patterns
 
 
 DATA = data_root()
@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS task_runs (
     status TEXT NOT NULL,
     input_json TEXT NOT NULL DEFAULT '{}',
     output_json TEXT NOT NULL DEFAULT '{}',
+    resolved_inputs_json TEXT NOT NULL DEFAULT '[]',
     error TEXT NOT NULL DEFAULT '',
     started_at TEXT,
     ended_at TEXT,
@@ -182,6 +183,10 @@ def _migrate_task_run_reuse_metadata():
         if "reused_from_task_run_id" not in columns:
             db.execute(
                 "ALTER TABLE task_runs ADD COLUMN reused_from_task_run_id INTEGER"
+            )
+        if "resolved_inputs_json" not in columns:
+            db.execute(
+                "ALTER TABLE task_runs ADD COLUMN resolved_inputs_json TEXT NOT NULL DEFAULT '[]'"
             )
 
 
@@ -351,6 +356,109 @@ def _event(db, execution_id, event_type, payload, task_run_id=None):
     return event_id
 
 
+def _normalize_task_contract(items, task_id, kind):
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValueError(f"Task '{task_id}' 的 Skill {kind} 必须是列表。")
+    result = []
+    names = set()
+    output_paths = set()
+    allowed = {"name", "required"} if kind == "inputs" else {"name", "path"}
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or set(item) - allowed:
+            raise ValueError(f"Task '{task_id}' 的 Skill {kind}[{index}] 格式无效。")
+        name = item.get("name")
+        if not isinstance(name, str) or not TASK_ID_PATTERN.fullmatch(name.strip()):
+            raise ValueError(f"Task '{task_id}' 的 Skill {kind} 名称格式无效。")
+        name = name.strip()
+        if name.endswith(".") or is_windows_reserved_component(name):
+            raise ValueError(
+                f"Task '{task_id}' 的 Skill {kind} 名称不能以点结尾或使用 Windows 保留设备名。"
+            )
+        name_key = name.casefold() if kind == "inputs" else name
+        if name_key in names:
+            raise ValueError(f"Task '{task_id}' 的 Skill {kind} 存在重复名称：{name}")
+        names.add(name_key)
+        if kind == "inputs":
+            required = item.get("required", True)
+            if not isinstance(required, bool):
+                raise ValueError(f"Task '{task_id}' 的 input '{name}' required 必须是布尔值。")
+            result.append({"name": name, "required": required})
+        else:
+            path = item.get("path")
+            if not isinstance(path, str) or not path.strip():
+                raise ValueError(f"Task '{task_id}' 的 output '{name}' 必须声明 path。")
+            path = path.strip().replace("\\", "/")
+            parts = path.split("/")
+            if (len(path) > 512 or path.startswith("/") or PureWindowsPath(path).drive
+                    or ":" in path or "\x00" in path
+                    or any(part in {"", ".", ".."} for part in parts)
+                    or any(char in path for char in "*?[]")
+                    or any(
+                        part.endswith((" ", "."))
+                        or any(ord(char) < 32 or char in '<>"|' for char in part)
+                        or is_windows_reserved_component(part)
+                        for part in parts
+                    )
+                    or parts[0].casefold() == ".kestra"):
+                raise ValueError(f"Task '{task_id}' 的 output '{name}' 必须使用安全的 Workspace 相对文件路径。")
+            normalized_path = PurePosixPath(*parts).as_posix()
+            path_key = tuple(part.casefold() for part in PurePosixPath(normalized_path).parts)
+            if any(
+                path_key[:len(existing)] == existing or existing[:len(path_key)] == path_key
+                for existing in output_paths
+            ):
+                raise ValueError(
+                    f"Task '{task_id}' 的 Skill outputs 路径冲突或存在父子路径重叠：{normalized_path}"
+                )
+            output_paths.add(path_key)
+            result.append({"name": name, "path": normalized_path})
+    return result
+
+
+def _task_ancestors(task_id, by_id, cache):
+    if task_id in cache:
+        return cache[task_id]
+    result = set()
+    pending = list(by_id[task_id]["depends_on"])
+    while pending:
+        current = pending.pop()
+        if current in result:
+            continue
+        result.add(current)
+        pending.extend(by_id[current]["depends_on"])
+    cache[task_id] = result
+    return result
+
+
+def _input_candidates(task, input_name, by_id, ancestor_cache):
+    ancestors = _task_ancestors(task["id"], by_id, ancestor_cache)
+    candidates = []
+    # Iterate in Workflow definition order; ancestor sets have no stable ordering.
+    for producer_id in by_id:
+        if producer_id not in ancestors:
+            continue
+        producer = by_id[producer_id]
+        if producer["type"] != "skill":
+            continue
+        for output in producer.get("skill_outputs", []):
+            if output["name"] != input_name:
+                continue
+            approvals = [
+                ancestor_id for ancestor_id in by_id
+                if ancestor_id in ancestors
+                and by_id[ancestor_id]["type"] == "approval"
+                and by_id[ancestor_id]["depends_on"] == [producer_id]
+            ]
+            # Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
+            for source_id in approvals or [producer_id]:
+                candidate = {"input": input_name, "from_task": source_id, "output": input_name}
+                if candidate not in candidates:
+                    candidates.append(candidate)
+    return candidates
+
+
 def validate_workflow_tasks(tasks):
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 20:
         raise ValueError("Workflow 必须包含 1 到 20 个 Task。")
@@ -360,7 +468,11 @@ def validate_workflow_tasks(tasks):
     for index, raw in enumerate(tasks):
         if not isinstance(raw, dict):
             raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
-        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "output_files", "type", "message", "interactive"}
+        unknown_fields = set(raw) - {
+            "id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds",
+            "output_files", "type", "message", "interactive", "skill_inputs",
+            "skill_outputs", "input_bindings",
+        }
         if unknown_fields:
             raise ValueError(
                 f"Task #{index + 1} 包含不支持的字段：{', '.join(sorted(unknown_fields))}"
@@ -380,7 +492,10 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task '{task_id}' 的 type 必须是 skill 或 approval。")
         raw_name = raw.get("name") or task_id
         if kind == "approval":
-            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds", "output_files", "interactive"}:
+            if set(raw) & {
+                "skill", "agent", "prompt", "timeout_seconds", "output_files", "interactive",
+                "skill_inputs", "skill_outputs", "input_bindings",
+            }:
                 raise ValueError(f"Approval '{task_id}' 不接受 Agent 执行字段。")
             dependencies = raw.get("depends_on")
             message = raw.get("message", "请确认上游任务结果，是否继续？")
@@ -431,6 +546,28 @@ def validate_workflow_tasks(tasks):
         if not isinstance(interactive, bool):
             raise ValueError(f"Task '{task_id}' 的 interactive 必须是布尔值。")
         output_files = validate_patterns(raw.get("output_files", []))
+        skill_inputs = _normalize_task_contract(raw.get("skill_inputs", []), task_id, "inputs")
+        skill_outputs = _normalize_task_contract(raw.get("skill_outputs", []), task_id, "outputs")
+        raw_bindings = raw.get("input_bindings", [])
+        if not isinstance(raw_bindings, list):
+            raise ValueError(f"Task '{task_id}' 的 input_bindings 必须是列表。")
+        input_bindings = []
+        bound_inputs = set()
+        for binding in raw_bindings:
+            if (not isinstance(binding, dict) or set(binding) != {"input", "from_task", "output"}
+                    or not all(isinstance(binding.get(key), str) for key in ("input", "from_task", "output"))):
+                raise ValueError(f"Task '{task_id}' 的 input binding 格式无效。")
+            input_name = binding["input"].strip()
+            source_id = binding["from_task"].strip()
+            output_name = binding["output"].strip()
+            if not all(TASK_ID_PATTERN.fullmatch(value) for value in (input_name, source_id, output_name)):
+                raise ValueError(f"Task '{task_id}' 的 input binding 名称或来源格式无效。")
+            if input_name in bound_inputs:
+                raise ValueError(f"Task '{task_id}' 的 input '{input_name}' 只能绑定一次。")
+            bound_inputs.add(input_name)
+            input_bindings.append({
+                "input": input_name, "from_task": source_id, "output": output_name,
+            })
         normalized.append({
             "id": task_id,
             "name": name,
@@ -439,6 +576,9 @@ def validate_workflow_tasks(tasks):
             "prompt": prompt,
             **({"output_files": output_files} if output_files else {}),
             **({"interactive": True} if interactive else {}),
+            **({"skill_inputs": skill_inputs} if skill_inputs else {}),
+            **({"skill_outputs": skill_outputs} if skill_outputs else {}),
+            **({"input_bindings": input_bindings} if input_bindings else {}),
             "depends_on": depends_on,
             "timeout_seconds": timeout_seconds,
             "type": "skill",
@@ -467,8 +607,47 @@ def validate_workflow_tasks(tasks):
             raise ValueError("Workflow 存在循环依赖，无法形成 DAG。")
         completed.update(ready)
         pending.difference_update(ready)
-    return normalized
 
+    ancestor_cache = {}
+    for task in normalized:
+        if task["type"] != "skill":
+            continue
+        if not task.get("skill_inputs"):
+            if task.get("input_bindings"):
+                raise ValueError(f"Task '{task['id']}' 没有声明 Skill 输入，不能配置 input_bindings。")
+            continue
+        declared = {item["name"]: item for item in task["skill_inputs"]}
+        bindings = {item["input"]: item for item in task.get("input_bindings", [])}
+        unknown_bindings = set(bindings) - set(declared)
+        if unknown_bindings:
+            raise ValueError(
+                f"Task '{task['id']}' 绑定了未声明的输入：{', '.join(sorted(unknown_bindings))}"
+            )
+        resolved = []
+        for input_name, input_definition in declared.items():
+            candidates = _input_candidates(task, input_name, by_id, ancestor_cache)
+            selected = bindings.get(input_name)
+            if selected:
+                if selected not in candidates:
+                    raise ValueError(
+                        f"Task '{task['id']}' 的输入 '{input_name}' 绑定来源无效，必须来自前置依赖中声明同名输出的 Task。"
+                    )
+                resolved.append(selected)
+            elif len(candidates) == 1:
+                resolved.append(candidates[0])
+            elif len(candidates) > 1 and input_definition["required"]:
+                raise ValueError(
+                    f"Task '{task['id']}' 的必需输入 '{input_name}' 存在多个候选，请在 Workflow 编辑器中选择来源。"
+                )
+            elif not candidates and input_definition["required"]:
+                raise ValueError(
+                    f"Task '{task['id']}' 的必需输入 '{input_name}' 没有匹配的前置输出。"
+                )
+        if resolved:
+            task["input_bindings"] = resolved
+        else:
+            task.pop("input_bindings", None)
+    return normalized
 
 def _workflow_definition(name, tasks):
     name = str(name).strip()
@@ -702,7 +881,7 @@ def _task_artifacts(db, execution_id, task):
         ):
             if active is None or row["id"] in active:
                 result[row["id"]] = dict(row)
-        source_id = task["reused_from_task_run_id"] or output.get("approved_task_run_id")
+        source_id = output.get("approved_task_run_id") or task["reused_from_task_run_id"]
         if not source_id:
             break
         task = db.execute("SELECT * FROM task_runs WHERE execution_id = ? AND id = ?",
@@ -710,10 +889,44 @@ def _task_artifacts(db, execution_id, task):
     return list(result.values())
 
 
+def _resolve_named_output(db, execution_id, task, output_name):
+    """Resolve a named output through approval and successful-run reuse links."""
+    visited = set()
+    while task and task["id"] not in visited:
+        visited.add(task["id"])
+        output = json.loads(task["output_json"] or "{}")
+        named_outputs = output.get("named_outputs") or {}
+        declaration = named_outputs.get(output_name)
+        if isinstance(declaration, dict):
+            artifact_id = declaration.get("artifact_id")
+            producer_run_id = declaration.get("task_run_id") or task["id"]
+            artifact = db.execute(
+                """SELECT id, name, path, media_type, size FROM artifacts
+                   WHERE id = ? AND execution_id = ? AND task_run_id = ?""",
+                (artifact_id, execution_id, producer_run_id),
+            ).fetchone() if type(artifact_id) is int and type(producer_run_id) is int else None
+            if artifact is not None:
+                producer = db.execute(
+                    "SELECT external_id FROM task_runs WHERE id = ? AND execution_id = ?",
+                    (producer_run_id, execution_id),
+                ).fetchone()
+                if producer is not None:
+                    producer_task_id = producer["external_id"].removeprefix("workflow:")
+                    return dict(artifact), declaration, producer_run_id, producer_task_id
+        source_id = output.get("approved_task_run_id") or task["reused_from_task_run_id"]
+        if not source_id:
+            break
+        task = db.execute(
+            "SELECT * FROM task_runs WHERE id = ? AND execution_id = ?",
+            (source_id, execution_id),
+        ).fetchone()
+    return None
+
+
 def claim_next_task(execution_id):
     with connection(write=True) as db:
         execution = db.execute(
-            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+            "SELECT status, workspace FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
         if execution is None or execution["status"] != "running":
             return None
@@ -743,14 +956,22 @@ def claim_next_task(execution_id):
             if any(dependency is None for dependency in dependencies):
                 raise Conflict(f"Task '{definition['id']}' has a missing dependency.")
             if any(dependency["status"] in {"failed", "cancelled"} for dependency in dependencies):
+                input_errors = []
+                for binding in definition.get("input_bindings", []):
+                    source = by_external_id.get("workflow:" + binding["from_task"])
+                    if source and source["status"] in {"failed", "cancelled"}:
+                        input_errors.append(
+                            f"缺少输入 '{binding['input']}'：前置节点 '{source['name']}' "
+                            f"未能提供输出 '{binding['output']}'。"
+                        )
+                error = "；".join(input_errors) or "A dependency did not complete successfully."
                 db.execute(
-                    """UPDATE task_runs SET status = 'cancelled',
-                       error = 'A dependency did not complete successfully.',
+                    """UPDATE task_runs SET status = 'cancelled', error = ?,
                        ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-                    (row["id"],),
+                    (error, row["id"]),
                 )
                 _event(db, execution_id, "task.cancelled", {
-                    "task_id": definition["id"], "reason": "dependency_failed",
+                    "task_id": definition["id"], "reason": "dependency_failed", "error": error,
                 }, row["id"])
             elif all(dependency["status"] == "succeeded" for dependency in dependencies):
                 db.execute(
@@ -766,11 +987,61 @@ def claim_next_task(execution_id):
         ).fetchone()
         if ready is None:
             return None
-        db.execute(
-            """UPDATE task_runs SET status = 'running', started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))
+
+        definition = json.loads(ready["input_json"])
+        resolved_inputs = []
+        for binding in definition.get("input_bindings", []):
+            source = by_external_id.get("workflow:" + binding["from_task"])
+            resolved = _resolve_named_output(db, execution_id, source, binding["output"]) if source else None
+            if resolved is None:
+                source_name = source["name"] if source else binding["from_task"]
+                error = (
+                    f"Task '{definition['id']}' 缺少输入 '{binding['input']}'："
+                    f"前置节点 '{source_name}' 没有可用的已归档输出 '{binding['output']}'。"
+                )
+                db.execute(
+                    """UPDATE task_runs SET status = 'failed', error = ?,
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                       WHERE id = ? AND status = 'queued'""",
+                    (error, ready["id"]),
+                )
+                _event(db, execution_id, "task.failed", {
+                    "task_id": definition["id"], "error": error,
+                }, ready["id"])
+                return None
+            artifact, declaration, producer_run_id, producer_task_id = resolved
+            suffix = (
+                "".join(Path(artifact["name"]).suffixes)
+                or "".join(Path(declaration.get("path", "")).suffixes)
+            )
+            target_path = (
+                Path(execution["workspace"]).resolve() / ".kestra" / "inputs"
+                / f"task-run-{ready['id']}" / f"{binding['input']}{suffix}"
+            )
+            resolved_inputs.append({
+                "name": binding["input"],
+                "from_task": binding["from_task"],
+                "output": binding["output"],
+                "source_task_id": producer_task_id,
+                "source_task_run_id": producer_run_id,
+                "artifact_id": artifact["id"],
+                "artifact_name": artifact["name"],
+                "artifact_path": artifact["path"],
+                "media_type": artifact["media_type"],
+                "size": artifact["size"],
+                "digest": declaration.get("digest", ""),
+                "target_path": str(target_path),
+            })
+
+        claimed_update = db.execute(
+            """UPDATE task_runs SET status = 'running',
+               started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now')),
+               resolved_inputs_json = ?
                WHERE id = ? AND status = 'queued'""",
-            (ready["id"],),
+            (json.dumps(resolved_inputs, ensure_ascii=False), ready["id"]),
         )
+        if not claimed_update.rowcount:
+            return None
         _event(db, execution_id, "task.started", {
             "task_id": ready["external_id"].removeprefix("workflow:"),
             "name": ready["name"],
@@ -779,7 +1050,7 @@ def claim_next_task(execution_id):
             "SELECT * FROM task_runs WHERE id = ?", (ready["id"],)
         ).fetchone()
         result = dict(claimed)
-        definition = json.loads(ready["input_json"])
+        definition["resolved_inputs"] = resolved_inputs
         dependency_outputs = []
         for dependency_id in definition["depends_on"]:
             dependency = by_external_id["workflow:" + dependency_id]
@@ -797,8 +1068,8 @@ def claim_next_task(execution_id):
         if definition.get("interactive"):
             definition["interaction"] = resume_state.get("interaction", {})
         result["definition"] = definition
+        result["resolved_inputs"] = resolved_inputs
         return result
-
 
 def task_file_versions(task_run_id):
     """All archived source versions; resolve the active digest against the actual workspace."""
@@ -979,10 +1250,12 @@ def _resume_approval(db, execution_id, pending, decision, response):
                                      "revision_artifacts": _task_artifacts(db, execution_id, upstream)}, ensure_ascii=False)
             db.execute("""INSERT INTO task_runs
                 (execution_id, external_id, name, parent_id, task_type, attempt, status,
-                 input_json, output_json, started_at, ended_at, reused_from_task_run_id)
-                VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?)""",
+                 input_json, output_json, resolved_inputs_json, started_at, ended_at, reused_from_task_run_id)
+                VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (execution_id, row["external_id"], row["name"], new_root, next_attempt,
-                 status, row["input_json"], output, row["started_at"] if reusable else None,
+                 status, row["input_json"], output,
+                 row["resolved_inputs_json"] if reusable else "[]",
+                 row["started_at"] if reusable else None,
                  row["ended_at"] if reusable else None, row["id"] if reusable else None))
         db.execute("""UPDATE task_runs SET status = 'cancelled', error = 'Returned for revision.',
                    ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
@@ -1044,7 +1317,7 @@ def _finish_agent_steps(db, task_run_id, status, error):
     )
 
 
-def complete_task_run(execution_id, task_run_id, output_text, *, interaction=None, active_artifact_ids=None):
+def complete_task_run(execution_id, task_run_id, output_text, *, interaction=None, active_artifact_ids=None, named_outputs=None):
     with connection(write=True) as db:
         execution = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
@@ -1069,8 +1342,10 @@ def complete_task_run(execution_id, task_run_id, output_text, *, interaction=Non
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-            (json.dumps({"text": output_text, **({"interaction": interaction} if interaction else {}),
-                         **({"active_artifact_ids": active_artifact_ids} if active_artifact_ids is not None else {})},
+            (json.dumps({"text": output_text,
+                         **({"interaction": interaction} if interaction else {}),
+                         **({"active_artifact_ids": active_artifact_ids} if active_artifact_ids is not None else {}),
+                         **({"named_outputs": named_outputs} if named_outputs is not None else {})},
                         ensure_ascii=False), task_run_id),
         )
         _finish_agent_steps(
@@ -1507,14 +1782,59 @@ def fail_task_run(execution_id, task_run_id, error, *, turn_seconds=None):
                AND status = 'queued'""",
             (execution_id, task_run_id),
         )
-        db.execute(
-            """UPDATE task_runs SET status = 'cancelled',
-               error = 'A previous Workflow Task failed.',
-               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
-               WHERE execution_id = ? AND attempt = ? AND task_type = 'workflow_task'
-               AND status IN ('queued', 'blocked')""",
+        pending_tasks = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ? AND attempt = ?
+               AND task_type = 'workflow_task' AND status IN ('queued', 'blocked')""",
             (execution_id, task["attempt"]),
-        )
+        ).fetchall()
+        all_tasks = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ? AND attempt = ?
+               AND task_type = 'workflow_task'""",
+            (execution_id, task["attempt"]),
+        ).fetchall()
+        by_external_id = {
+            row["external_id"].removeprefix("workflow:"): row for row in all_tasks
+        }
+        failed_task_id = db.execute(
+            "SELECT external_id FROM task_runs WHERE id = ?", (task_run_id,)
+        ).fetchone()["external_id"].removeprefix("workflow:")
+
+        def source_depends_on_failed(source_id, visited=None):
+            if source_id == failed_task_id:
+                return True
+            visited = visited or set()
+            if source_id in visited:
+                return False
+            visited.add(source_id)
+            source = by_external_id.get(source_id)
+            if source is None:
+                return False
+            try:
+                dependencies = json.loads(source["input_json"]).get("depends_on", [])
+            except (TypeError, ValueError):
+                return False
+            return any(source_depends_on_failed(item, visited) for item in dependencies)
+
+        for pending_task in pending_tasks:
+            definition = json.loads(pending_task["input_json"] or "{}")
+            missing = [
+                binding for binding in definition.get("input_bindings", [])
+                if source_depends_on_failed(binding.get("from_task", ""))
+            ]
+            if missing:
+                details = "；".join(
+                    f"缺少输入 '{binding['input']}'：上游 Task '{failed_task_id}' "
+                    f"未能成功完成，无法提供输出 '{binding['output']}'。"
+                    for binding in missing
+                )
+            else:
+                details = "A previous Workflow Task failed."
+            db.execute(
+                """UPDATE task_runs SET status = 'cancelled', error = ?,
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                   WHERE id = ? AND status IN ('queued', 'blocked')""",
+                (details, pending_task["id"]),
+            )
         root = db.execute(
             """SELECT id FROM task_runs WHERE execution_id = ?
                AND external_id = '__workflow__' AND attempt = ? AND status = 'running'""",
@@ -1799,9 +2119,9 @@ def retry_task_run(execution_id, task_run_id):
             db.execute(
                 """INSERT INTO task_runs
                    (execution_id, external_id, name, parent_id, task_type, attempt,
-                    status, input_json, output_json, error, started_at, ended_at,
+                    status, input_json, output_json, resolved_inputs_json, error, started_at, ended_at,
                     reused_from_task_run_id)
-                   VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     execution_id,
                     previous["external_id"],
@@ -1811,6 +2131,7 @@ def retry_task_run(execution_id, task_run_id):
                     status,
                     previous["input_json"],
                     output_json,
+                    previous["resolved_inputs_json"] if task_id not in rerun_task_ids else "[]",
                     error,
                     started_at,
                     ended_at,
@@ -2010,10 +2331,27 @@ def get_phase_confirmations(execution_id):
 
 def get_task_runs(execution_id):
     with connection() as db:
-        return db.execute(
+        rows = db.execute(
             "SELECT * FROM task_runs WHERE execution_id = ? ORDER BY id",
             (execution_id,),
         ).fetchall()
+    result = []
+    public_fields = (
+        "name", "from_task", "source_task_id", "source_task_run_id",
+        "artifact_id", "artifact_name", "media_type", "size", "digest",
+    )
+    for row in rows:
+        item = dict(row)
+        try:
+            resolved = json.loads(item.pop("resolved_inputs_json", "[]") or "[]")
+        except (TypeError, ValueError):
+            resolved = []
+        item["resolved_inputs"] = [
+            {key: value.get(key) for key in public_fields}
+            for value in resolved if isinstance(value, dict)
+        ]
+        result.append(item)
+    return result
 
 
 def get_events(execution_id, after=0, limit=500):

@@ -8,8 +8,12 @@ def _directory_context(execution):
     context = (
         f"\n\n### 平台执行目录约定\nWorkspace（业务输出根目录）：{workspace}\n"
         "所有声明的输出文件、业务中间文档及交付物必须基于 Workspace 的绝对路径写入。"
-        "即使进入源码目录执行命令，也不得改变输出根目录。Artifact 路径相对于 Workspace。"
-        "归档文件不得修改。环境变量 KESTRA_WORKSPACE 指向该目录。"
+        "即使进入源码目录执行命令，也不得改变输出根目录。"
+        "归档 Artifact 由平台管理，路径由平台提供，不属于 Workspace 输出目录；仅在当前沙箱权限允许时读取，不得修改。"
+        "具名输入应优先读取 KESTRA_INPUTS 中的平台副本，不直接操作归档文件。"
+        "环境变量 KESTRA_WORKSPACE 指向该目录。"
+        "若环境变量 KESTRA_INPUTS 已设置，其中是平台为当前 Task 准备的输入副本；"
+        "KESTRA_INPUT_MANIFEST 指向平台生成的输入清单。输入副本和清单均为只读，不得修改或删除；平台会在本轮结束时校验输入文件及清单完整性。"
     )
     if scratch:
         context += (
@@ -104,6 +108,35 @@ def _result_contract(execution):
     )
 
 
+def _io_contract_context(execution):
+    inputs = execution.get("resolved_inputs", [])
+    outputs = execution.get("skill_outputs", [])
+    if not inputs and not outputs:
+        return ""
+    sections = ["\n\n### 当前 Task 的具名 I/O 契约（每轮适用）"]
+    if inputs:
+        sections.append("必须读取的具名输入（优先读取这些文件，不要猜测其他上游文件）：")
+        sections.extend(
+            f"- {item['name']}：{item.get('target_path') or item.get('path', '')}\n"
+            f"  来源：Task {item.get('source_task_id') or item.get('from_task')} / "
+            f"Task Run #{item['source_task_run_id']} / Artifact #{item['artifact_id']}"
+            + (f"（经节点 {item['from_task']} 确认）"
+               if item.get("source_task_id") and item["from_task"] != item["source_task_id"] else "")
+            + f"\n  SHA-256：{item['digest']}"
+            for item in inputs
+        )
+        sections.append("输入副本仅供读取，不得修改或删除。")
+    if outputs:
+        sections.append("必须生成并交付的具名输出（Workspace 相对路径）：")
+        sections.extend(f"- {item['name']}：{item['path']}" for item in outputs)
+        sections.append(
+            "请在本 Task 成功结束前确保每个声明的输出文件都已生成在对应路径；"
+            "平台会校验并归档这些文件，再按 Workflow 绑定交给下游 Task。"
+        )
+    sections.append("不要将业务文件写入平台保留的 .kestra/ 目录。")
+    return "\n".join(sections)
+
+
 def _platform_context(execution, helper_command):
     interactive = execution.get("interactive", False)
     scope = (
@@ -114,8 +147,8 @@ def _platform_context(execution, helper_command):
            if interactive else "人工确认由平台负责；不要自行等待人工输入。")
         + "不要执行后续 Task。可以按 Skill 需要使用可用工具。"
     )
-    return (scope + _directory_context(execution) + _progress_tools(helper_command)
-            + _result_contract(execution))
+    return (scope + _directory_context(execution) + _io_contract_context(execution)
+            + _progress_tools(helper_command) + _result_contract(execution))
 
 
 def _build_prompt(execution, helper_command, *, resume=False):

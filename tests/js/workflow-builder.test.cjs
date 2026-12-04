@@ -1,6 +1,6 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
-const {newTask,moveTask,dependents,topology,validate,serialize,graphLayout,dependencyLabel}=require("../../src/orchestrator/ui/static/workflow-builder.js");
+const {newTask,moveTask,dependents,ancestors,inputCandidates,reconcileBindings,topology,validate,serialize,graphLayout,dependencyLabel}=require("../../src/orchestrator/ui/static/workflow-builder.js");
 function example(){
   const tasks=[];
   const a=newTask(tasks,"skill","task-1"); Object.assign(a,{skill:"collect",prompt:"collect"});tasks.push(a);
@@ -62,6 +62,119 @@ test("blank names use Skill name; duplicate names have stable dependency labels"
   assert.notEqual(dependencyLabel(tasks[0]),dependencyLabel(tasks[2]));
   assert.equal(dependencyLabel(tasks[0]),"collect (task-1)");
 });
+
+test("named inputs auto-bind one matching upstream output",()=>{
+  const tasks=[];
+  const a=newTask(tasks,"skill","collect"); Object.assign(a,{skill:"collect"}); tasks.push(a);
+  const b=newTask(tasks,"skill","report"); Object.assign(b,{skill:"report",depends_on:["collect"]}); tasks.push(b);
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"}]}],
+    ["report",{inputs:[{name:"findings",required:true}]}],
+  ]);
+  reconcileBindings(tasks,definitions);
+  assert.deepEqual(b.input_bindings,[{input:"findings",from_task:"collect",output:"findings"}]);
+  assert.equal(validate(tasks,"test",["collect","report"],true,definitions),"");
+  assert.deepEqual(JSON.parse(serialize(tasks))[1].input_bindings,b.input_bindings);
+});
+test("named input candidates include transitive dependencies and approved outputs",()=>{
+  const tasks=[];
+  const a=newTask(tasks,"skill","collect"); Object.assign(a,{skill:"collect"});
+  const gate=newTask(tasks,"approval","approve");
+  const b=newTask(tasks,"skill","summarize"); Object.assign(b,{skill:"summarize"});
+  const c=newTask(tasks,"skill","report"); Object.assign(c,{skill:"report"});
+  tasks.push(a,gate,b,c);
+  gate.depends_on=["collect"];
+  b.depends_on=["approve"];
+  c.depends_on=["summarize"];
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"}]}],
+    ["summarize",{outputs:[{name:"summary"}]}],
+    ["report",{inputs:[{name:"findings",required:true},{name:"summary",required:true}]}],
+  ]);
+  assert.deepEqual(inputCandidates(tasks,c,"findings",definitions),[
+    {input:"findings",from_task:"approve",output:"findings"},
+  ]);
+  assert.deepEqual(inputCandidates(tasks,c,"summary",definitions),[
+    {input:"summary",from_task:"summarize",output:"summary"},
+  ]);
+});
+test("Approval only proxies outputs from its direct Skill dependency",()=>{
+  const tasks=[];
+  const collect=newTask(tasks,"skill","collect"); Object.assign(collect,{skill:"collect"});
+  const transform=newTask(tasks,"skill","transform"); Object.assign(transform,{skill:"transform",depends_on:["collect"]});
+  const review=newTask(tasks,"approval","review"); review.depends_on=["transform"];
+  const report=newTask(tasks,"skill","report"); Object.assign(report,{skill:"report",depends_on:["review"]});
+  tasks.push(collect,transform,review,report);
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"}]}],
+    ["transform",{outputs:[]}],
+    ["report",{inputs:[{name:"findings",required:true}]}],
+  ]);
+  assert.deepEqual(inputCandidates(tasks,report,"findings",definitions),[
+    {input:"findings",from_task:"collect",output:"findings"},
+  ]);
+});
+
+test("parallel Approval gates remain distinct input candidates",()=>{
+  const tasks=[];
+  const collect=newTask(tasks,"skill","collect"); Object.assign(collect,{skill:"collect"});
+  const reviewA=newTask(tasks,"approval","review-a"); reviewA.depends_on=["collect"];
+  const reviewB=newTask(tasks,"approval","review-b"); reviewB.depends_on=["collect"];
+  const report=newTask(tasks,"skill","report"); Object.assign(report,{skill:"report",depends_on:["review-a","review-b"]});
+  tasks.push(collect,reviewA,reviewB,report);
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"}]}],
+    ["report",{inputs:[{name:"findings",required:true}]}],
+  ]);
+  assert.deepEqual(inputCandidates(tasks,report,"findings",definitions),[
+    {input:"findings",from_task:"review-a",output:"findings"},
+    {input:"findings",from_task:"review-b",output:"findings"},
+  ]);
+  assert.match(validate(tasks,"test",["collect","report"],true,definitions),/多个候选/);
+  report.input_bindings=[{input:"findings",from_task:"review-b",output:"findings"}];
+  assert.equal(validate(tasks,"test",["collect","report"],true,definitions),"");
+});
+
+test("multiple matching outputs require an explicit source for required inputs",()=>{
+  const tasks=[];
+  const a=newTask(tasks,"skill","a"); Object.assign(a,{skill:"a"});
+  const b=newTask(tasks,"skill","b"); Object.assign(b,{skill:"b"});
+  const c=newTask(tasks,"skill","c"); Object.assign(c,{skill:"c"});
+  c.depends_on=["a","b"]; tasks.push(a,b,c);
+  const definitions=new Map([
+    ["a",{outputs:[{name:"findings"}]}],
+    ["b",{outputs:[{name:"findings"}]}],
+    ["c",{inputs:[{name:"findings",required:true}]}],
+  ]);
+  assert.match(validate(tasks,"test",["a","b","c"],true,definitions),/多个候选/);
+  c.input_bindings=[{input:"findings",from_task:"b",output:"findings"}];
+  assert.equal(validate(tasks,"test",["a","b","c"],true,definitions),"");
+});
+
+test("optional named inputs can remain unbound without a unique source",()=>{
+  const noSource=[];
+  const standalone=newTask(noSource,"skill","report");
+  Object.assign(standalone,{skill:"report"});
+  noSource.push(standalone);
+  const noSourceDefinitions=new Map([
+    ["report",{inputs:[{name:"findings",required:false}]}],
+  ]);
+  assert.equal(validate(noSource,"test",["report"],true,noSourceDefinitions),"");
+
+  const ambiguous=[];
+  const a=newTask(ambiguous,"skill","source-a"); Object.assign(a,{skill:"source-a"});
+  const b=newTask(ambiguous,"skill","source-b"); Object.assign(b,{skill:"source-b"});
+  const report=newTask(ambiguous,"skill","report"); Object.assign(report,{skill:"report",depends_on:["source-a","source-b"]});
+  ambiguous.push(a,b,report);
+  const definitions=new Map([
+    ["source-a",{outputs:[{name:"findings"}]}],
+    ["source-b",{outputs:[{name:"findings"}]}],
+    ["report",{inputs:[{name:"findings",required:false}]}],
+  ]);
+  assert.equal(validate(ambiguous,"test",["source-a","source-b","report"],true,definitions),"");
+  assert.equal(report.input_bindings,undefined);
+});
+
 test("graph edges have distinct paths and long edges have distinct side lanes",()=>{
   const tasks=example();
   const d=newTask(tasks,"skill","task-4"); d.depends_on=["task-3","task-1","task-2"];tasks.push(d);

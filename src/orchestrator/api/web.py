@@ -18,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from orchestrator import output_files
 from orchestrator.config import workspace_root
-from orchestrator.skills import SkillNotFound, list_skill_names, resolve_skill
+from orchestrator.skills import SkillNotFound, list_skill_definitions, list_skill_names, resolve_skill
 from orchestrator.api.execution_view import beijing_time, completed_duration, execution_overview, flow_view, phase_reporting_incomplete
 from orchestrator.storage import store
 
@@ -199,7 +199,7 @@ def index(request: Request, q: str = "", status: str = ""):
 
 @app.get("/skills")
 def skills_for_workspace():
-    return {"skills": list_skill_names()}
+    return {"skills": list_skill_names(), "definitions": list_skill_definitions()}
 
 
 @app.get("/workflows")
@@ -250,9 +250,16 @@ def update_workflow(
 
 def _save_workflow(name, tasks_json, workflow_id=None):
     try:
-        tasks = store.validate_workflow_tasks(json.loads(tasks_json))
-        for skill_name in {task["skill"] for task in tasks if task["type"] == "skill"}:
-            resolve_skill(skill_name)
+        raw_tasks = json.loads(tasks_json)
+        if isinstance(raw_tasks, list):
+            for task in raw_tasks:
+                if not isinstance(task, dict) or task.get("type", "skill") != "skill":
+                    continue
+                skill = resolve_skill(task.get("skill"))
+                # Skill contracts are authoritative; clients only submit explicit source bindings.
+                task["skill_inputs"] = skill["inputs"]
+                task["skill_outputs"] = skill["outputs"]
+        tasks = store.validate_workflow_tasks(raw_tasks)
         if workflow_id is None:
             store.create_workflow(name, tasks)
         else:
