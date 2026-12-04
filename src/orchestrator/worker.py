@@ -297,6 +297,8 @@ def execute(execution):
             "task_run_id": task_run_id,
             "dependency_outputs": definition.get("dependency_outputs", []),
             "resolved_inputs": definition.get("resolved_inputs", []),
+            "skill_inputs": definition.get("skill_inputs", []),
+            "skill_outputs": definition.get("skill_outputs", []),
             "timeout_seconds": definition.get("timeout_seconds"),
             "revision_feedback": definition.get("revision_feedback", ""),
             "revision_artifacts": definition.get("revision_artifacts", []),
