@@ -98,6 +98,23 @@ test("named input candidates include transitive dependencies and approved output
     {input:"summary",from_task:"summarize",output:"summary"},
   ]);
 });
+test("Approval only proxies outputs from its direct Skill dependency",()=>{
+  const tasks=[];
+  const collect=newTask(tasks,"skill","collect"); Object.assign(collect,{skill:"collect"});
+  const transform=newTask(tasks,"skill","transform"); Object.assign(transform,{skill:"transform",depends_on:["collect"]});
+  const review=newTask(tasks,"approval","review"); review.depends_on=["transform"];
+  const report=newTask(tasks,"skill","report"); Object.assign(report,{skill:"report",depends_on:["review"]});
+  tasks.push(collect,transform,review,report);
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"}]}],
+    ["transform",{outputs:[]}],
+    ["report",{inputs:[{name:"findings",required:true}]}],
+  ]);
+  assert.deepEqual(inputCandidates(tasks,report,"findings",definitions),[
+    {input:"findings",from_task:"collect",output:"findings"},
+  ]);
+});
+
 test("multiple matching outputs require an explicit source for required inputs",()=>{
   const tasks=[];
   const a=newTask(tasks,"skill","a"); Object.assign(a,{skill:"a"});
