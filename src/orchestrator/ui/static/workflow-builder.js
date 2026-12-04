@@ -19,6 +19,66 @@
   function dependents(tasks, id) {
     return tasks.filter(t => t.depends_on.includes(id));
   }
+  function ancestors(tasks, taskId) {
+    const byId = new Map(tasks.map(task => [task.id, task]));
+    const result = new Set(), pending = [...(byId.get(taskId)?.depends_on || [])];
+    while (pending.length) {
+      const id = pending.pop();
+      if (result.has(id) || !byId.has(id)) continue;
+      result.add(id);
+      pending.push(...byId.get(id).depends_on);
+    }
+    return result;
+  }
+  function inputCandidates(tasks, task, inputName, definitions = new Map()) {
+    const byId = new Map(tasks.map(item => [item.id, item]));
+    const upstream = ancestors(tasks, task.id);
+    const cache = new Map();
+    const getAncestors = id => {
+      if (!cache.has(id)) cache.set(id, ancestors(tasks, id));
+      return cache.get(id);
+    };
+    const candidates = [];
+    for (const producerId of upstream) {
+      const producer = byId.get(producerId);
+      if (!producer || producer.type === "approval") continue;
+      const contract = definitions.get(producer.skill) || {};
+      const outputs = contract.outputs || producer.skill_outputs || [];
+      if (!outputs.some(output => output.name === inputName)) continue;
+      const approvals = [...upstream].filter(id => {
+        const gate = byId.get(id);
+        return gate?.type === "approval" && getAncestors(id).has(producerId);
+      });
+      const latest = approvals.filter(id => !approvals.some(other => other !== id && getAncestors(other).has(id)));
+      for (const sourceId of latest.length ? latest : [producerId]) {
+        if (!candidates.some(item => item.from_task === sourceId && item.output === inputName)) {
+          candidates.push({input: inputName, from_task: sourceId, output: inputName});
+        }
+      }
+    }
+    return candidates;
+  }
+  function reconcileBindings(tasks, definitions = new Map()) {
+    for (const task of tasks) {
+      if (task.type === "approval") continue;
+      const contract = definitions.get(task.skill) || {};
+      const inputs = contract.inputs || task.skill_inputs || [];
+      const existing = new Map((task.input_bindings || []).map(binding => [binding.input, binding]));
+      const next = [];
+      for (const input of inputs) {
+        const candidates = inputCandidates(tasks, task, input.name, definitions);
+        const current = existing.get(input.name);
+        if (current && candidates.some(candidate =>
+          candidate.from_task === current.from_task && candidate.output === current.output)) {
+          next.push(current);
+        } else if (candidates.length === 1) {
+          next.push(candidates[0]);
+        }
+      }
+      task.input_bindings = next;
+    }
+    return tasks;
+  }
   function topology(tasks) {
     const byId = new Map(tasks.map(t => [t.id, t]));
     if (byId.size !== tasks.length) return {error: "Task ID 重复"};
@@ -34,7 +94,7 @@
     }
     return {layers};
   }
-  function validate(tasks, name, skills, scanned) {
+  function validate(tasks, name, skills, scanned, definitions = new Map()) {
     if (!name.trim() || name.trim().length > 120) return "请输入有效的 Workflow 名称。";
     if (!tasks.length) return "请至少添加一个 Skill 任务。";
     if (tasks.length > MAX_TASKS) return "一个 Workflow 最多可添加 20 个任务。";
@@ -50,6 +110,21 @@
         if (task.message.length > 1000) return label + "：确认消息过长。";
       } else {
         if (!skills.includes(task.skill)) return label + "：请选择列表中可用的 Skill。";
+        const contract = definitions.get(task.skill) || {};
+        if (contract.error) return label + "：Skill I/O 声明无效，请先修复 SKILL.md。";
+        const inputs = contract.inputs || task.skill_inputs || [];
+        const bindings = new Map((task.input_bindings || []).map(binding => [binding.input, binding]));
+        for (const input of inputs) {
+          const candidates = inputCandidates(tasks, task, input.name, definitions);
+          const binding = bindings.get(input.name);
+          if (binding && !candidates.some(candidate =>
+            candidate.from_task === binding.from_task && candidate.output === binding.output))
+            return label + "：输入 " + input.name + " 的来源已失效，请重新选择。";
+          if (input.required && !binding && candidates.length === 0)
+            return label + "：必需输入 " + input.name + " 没有匹配的前置输出。";
+          if (input.required && !binding && candidates.length > 1)
+            return label + "：必需输入 " + input.name + " 有多个候选，请选择来源。";
+        }
         if (task.prompt.trim().length > 20000) return label + "：Prompt 不能超过 20000 个字符。";
         if (task.timeout_seconds !== null && (!Number.isInteger(task.timeout_seconds) || task.timeout_seconds < 1 || task.timeout_seconds > 86400))
           return label + "：超时须为 1–86400 秒的整数。";
@@ -70,6 +145,7 @@
       return task.type === "approval" ? {...common, message: task.message} :
         {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
           ...(task.output_files?.length ? {output_files: task.output_files} : {}),
+          ...(task.input_bindings?.length ? {input_bindings: task.input_bindings} : {}),
           ...(task.interactive === true ? {interactive: true} : {})};
     }), null, pretty ? 2 : 0);
   }
@@ -119,7 +195,7 @@
     return {layers:model.layers, width, height, positions, edges, nodeWidth:W, nodeHeight:H};
   }
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = {newTask, moveTask, dependents, topology, validate, serialize, graphLayout, dependencyLabel};
+    module.exports = {newTask, moveTask, dependents, ancestors, inputCandidates, reconcileBindings, topology, validate, serialize, graphLayout, dependencyLabel};
   }
   if (typeof document === "undefined") return;
   const get = id => document.getElementById(id);
@@ -129,7 +205,7 @@
   const scanStatus = get("builder-scan-status");
   const save = get("builder-save"), errorNode = get("builder-error"), controls = get("builder-controls");
   const tasks = JSON.parse(get("workflow-tasks").value);
-  let serial = 0, skills = [], scanned = false, saving = false, validationRequested = false;
+  let serial = 0, skills = [], skillDefinitions = new Map(), scanned = false, saving = false, validationRequested = false;
   const element = (tag, text, cls) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -156,6 +232,7 @@
   function edit(task, prop, value) {
     task[prop] = value;
     errorNode.hidden = true;
+    reconcileBindings(tasks, skillDefinitions);
     updateViews();
     // Keep input focus/caret; update labels without rebuilding the form.
     const title = get("title-" + task.id);
@@ -199,8 +276,54 @@
         skills.forEach(skill => select.append(new Option(skill, skill)));
         if (task.skill && !skills.includes(task.skill)) select.append(new Option(task.skill + "（不可用）", task.skill));
         select.value = task.skill;
-        select.addEventListener("change", () => edit(task, "skill", select.value));
+        select.addEventListener("change", () => {
+          task.skill = select.value;
+          task.input_bindings = [];
+          reconcileBindings(tasks, skillDefinitions);
+          refresh();
+        });
         field(card, "Skill", select, task.id + "-skill");
+        const contract = skillDefinitions.get(task.skill) || {};
+        const inputs = contract.inputs || task.skill_inputs || [];
+        const outputs = contract.outputs || task.skill_outputs || [];
+        if (contract.error) {
+          card.append(element("small", "Skill I/O 声明无效：" + contract.error, "error-text"));
+        } else if (inputs.length || outputs.length) {
+          const summary = element("div", undefined, "builder-contract");
+          if (inputs.length) summary.append(element("small", "输入：" + inputs.map(item => item.name + (item.required ? "（必需）" : "（可选）")).join("、"), "muted"));
+          if (outputs.length) summary.append(element("small", "输出：" + outputs.map(item => item.name).join("、"), "muted"));
+          card.append(summary);
+          for (const inputDefinition of inputs) {
+            const candidates = inputCandidates(tasks, task, inputDefinition.name, skillDefinitions);
+            const current = (task.input_bindings || []).find(item => item.input === inputDefinition.name);
+            if (candidates.length > 1) {
+              const bindingSelect = element("select");
+              bindingSelect.append(new Option(inputDefinition.required ? "选择上游输出来源" : "不绑定（可选）", ""));
+              candidates.forEach(candidate => {
+                const sourceTask = tasks.find(item => item.id === candidate.from_task);
+                const sourceLabel = sourceTask ? dependencyLabel(sourceTask) : candidate.from_task;
+                bindingSelect.append(new Option(sourceLabel + " · " + candidate.output, candidate.from_task));
+              });
+              bindingSelect.value = current?.from_task || "";
+              bindingSelect.addEventListener("change", () => {
+                task.input_bindings = (task.input_bindings || []).filter(item => item.input !== inputDefinition.name);
+                if (bindingSelect.value) task.input_bindings.push({
+                  input: inputDefinition.name, from_task: bindingSelect.value, output: inputDefinition.name,
+                });
+                reconcileBindings(tasks, skillDefinitions);
+                refresh();
+              });
+              field(card, "输入 " + inputDefinition.name + (inputDefinition.required ? "（必需）" : "（可选）"), bindingSelect,
+                task.id + "-input-" + inputDefinition.name);
+            } else {
+              const message = candidates.length === 1
+                ? "自动绑定：" + dependencyLabel(tasks.find(item => item.id === candidates[0].from_task)) + " · " + inputDefinition.name
+                : inputDefinition.required ? "缺少必需输入的上游输出" : "未绑定（可选输入）";
+              card.append(element("small", inputDefinition.name + "：" + message,
+                candidates.length || !inputDefinition.required ? "muted" : "error-text"));
+            }
+          }
+        }
         const prompt = input(task, "prompt", "textarea", 20000);
         prompt.placeholder = "留空时按 Skill 的说明执行";
         field(card, "Prompt（选填）", prompt, task.id + "-prompt");
@@ -247,7 +370,8 @@
           text.dataset.dependencyLabel = other.id;
           checkbox.addEventListener("change", () => {
             task.depends_on = checkbox.checked ? [...task.depends_on, other.id] : task.depends_on.filter(id => id !== other.id);
-            updateViews(); updateDeletes();
+            reconcileBindings(tasks, skillDefinitions);
+            refresh();
           });
           label.append(checkbox, text); group.append(label);
         });
@@ -304,7 +428,8 @@
   function updateViews() {
     const json = serialize(tasks);
     get("workflow-tasks").value = json;
-    const issue = validate(tasks, name.value, skills, scanned);
+    reconcileBindings(tasks, skillDefinitions);
+    const issue = validate(tasks, name.value, skills, scanned, skillDefinitions);
     const status = get("builder-validation");
     status.textContent = validationRequested && !saving ? issue : "";
     status.hidden = !status.textContent;
@@ -332,7 +457,11 @@
       const data=await response.json();
       if (!response.ok) throw new Error(typeof data.detail==="string"?data.detail:"Skill 扫描失败。");
       if (!Array.isArray(data.skills) || !data.skills.every(skill => typeof skill === "string")) throw new Error("Skill 扫描返回格式无效。");
-      skills=data.skills; scanned=true;
+      if (!Array.isArray(data.definitions)) throw new Error("Skill I/O 声明返回格式无效。");
+      skills=data.skills;
+      skillDefinitions=new Map(data.definitions.filter(item => item && typeof item.name === "string").map(item => [item.name, item]));
+      scanned=true;
+      reconcileBindings(tasks, skillDefinitions);
       scanStatus.textContent = skills.length ? "" : "暂无可用 Skill，请联系部署者。";
     } catch (err) {
       scanStatus.textContent=err instanceof TypeError?"Skill 列表加载失败，请刷新页面。":err.message;
