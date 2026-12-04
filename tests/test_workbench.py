@@ -13,13 +13,14 @@ import time
 import unittest
 from unittest.mock import patch
 
+from orchestrator import output_files
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.prompt import _build_prompt
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.api import web as web_module
 from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
 from orchestrator.storage import store
-from orchestrator.worker import execute, main as worker_main
+from orchestrator.worker import _materialize_inputs, execute, main as worker_main
 
 
 class WorkbenchStoreTests(unittest.TestCase):
@@ -469,6 +470,135 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIsNone(store.claim_next_task(execution_id))
         store.complete_execution(execution_id, execution["root_task_run_id"], "完成")
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+
+
+    def test_skill_contracts_auto_bind_and_reject_ambiguous_sources(self):
+        producer_a = {
+            "id": "source-a", "skill": "skill-a",
+            "skill_outputs": [{"name": "findings", "path": "a/findings.json"}],
+        }
+        producer_b = {
+            "id": "source-b", "skill": "skill-b",
+            "skill_outputs": [{"name": "findings", "path": "b/findings.json"}],
+        }
+        consumer = {
+            "id": "report", "skill": "skill-document",
+            "skill_inputs": [{"name": "findings", "required": True}],
+            "depends_on": ["source-a"],
+        }
+        normalized = store.validate_workflow_tasks([producer_a, consumer])
+        self.assertEqual(
+            normalized[1]["input_bindings"],
+            [{"input": "findings", "from_task": "source-a", "output": "findings"}],
+        )
+        consumer["depends_on"] = ["source-a", "source-b"]
+        with self.assertRaisesRegex(ValueError, "多个候选"):
+            store.validate_workflow_tasks([producer_a, producer_b, consumer])
+        consumer["input_bindings"] = [
+            {"input": "findings", "from_task": "source-b", "output": "findings"}
+        ]
+        normalized = store.validate_workflow_tasks([producer_a, producer_b, consumer])
+        self.assertEqual(normalized[2]["input_bindings"][0]["from_task"], "source-b")
+
+    def test_approval_gate_passes_the_approved_named_artifact_to_downstream(self):
+        workspace = self.data_dir / "approval-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("approved named input", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "review", "type": "approval", "depends_on": ["collect"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["review"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        execution = store.claim()
+        collect = store.claim_next_task(execution_id)
+        source = workspace / "research" / "findings.json"
+        source.parent.mkdir(parents=True)
+        source.write_text('{"finding":"approved"}', encoding="utf-8")
+        archive_dir = store.DATA / "artifacts" / str(execution_id)
+        with output_files.archive_file(workspace, source, archive_dir, "research/findings.json") as record:
+            artifact_id = store.add_artifacts(execution_id, collect["id"], [record])[0]
+            named_outputs = {
+                "findings": {
+                    "artifact_id": artifact_id, "path": "research/findings.json",
+                    "digest": record[-1].hex(), "size": record[3], "task_run_id": collect["id"],
+                }
+            }
+        store.complete_task_run(execution_id, collect["id"], "collected", named_outputs=named_outputs)
+        approval = store.claim_next_task(execution_id)
+        self.assertEqual(approval["definition"]["type"], "approval")
+        store.pause_approval(execution_id, approval["id"])
+        pending = json.loads(store.get_execution(execution_id)["pending_input_json"])
+        store.resume_execution(execution_id, "approve", "确认资料正确", gate_task_run_id=approval["id"])
+        resumed = store.claim()
+        self.assertEqual(resumed["id"], execution_id)
+        report = store.claim_next_task(execution_id)
+        resolved = report["definition"]["resolved_inputs"]
+        self.assertEqual(len(resolved), 1)
+        self.assertEqual(resolved[0]["artifact_id"], artifact_id)
+        self.assertEqual(resolved[0]["source_task_id"], "collect")
+        self.assertEqual(resolved[0]["source_task_run_id"], collect["id"])
+        inputs_path, manifest_path = _materialize_inputs(resumed, report["id"], resolved)
+        self.assertEqual(
+            (Path(inputs_path) / "findings.json").read_text(encoding="utf-8"),
+            '{"finding":"approved"}',
+        )
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["inputs"][0]["artifact_id"], artifact_id)
+        self.assertEqual(pending["upstream_task_run_id"], collect["id"])
+
+    def test_reused_successful_task_keeps_its_named_artifact_binding(self):
+        workspace = self.data_dir / "reuse-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("reuse named input", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["collect"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        execution = store.claim()
+        collect = store.claim_next_task(execution_id)
+        source = workspace / "research" / "findings.json"
+        source.parent.mkdir(parents=True)
+        source.write_text('{"version":1}', encoding="utf-8")
+        archive_dir = store.DATA / "artifacts" / str(execution_id)
+        with output_files.archive_file(workspace, source, archive_dir, "research/findings.json") as record:
+            artifact_id = store.add_artifacts(execution_id, collect["id"], [record])[0]
+            named_outputs = {
+                "findings": {
+                    "artifact_id": artifact_id, "path": "research/findings.json",
+                    "digest": record[-1].hex(), "size": record[3], "task_run_id": collect["id"],
+                }
+            }
+        store.complete_task_run(execution_id, collect["id"], "collected", named_outputs=named_outputs)
+        report = store.claim_next_task(execution_id)
+        store.fail_task_run(execution_id, report["id"], "temporary report failure")
+        store.retry_task_run(execution_id, report["id"])
+        retried = store.claim()
+        reused_collect = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:collect" and row["attempt"] == 2
+        )
+        self.assertEqual(reused_collect["status"], "succeeded")
+        self.assertEqual(reused_collect["reused_from_task_run_id"], collect["id"])
+        retried_report = store.claim_next_task(execution_id)
+        self.assertEqual(retried_report["definition"]["resolved_inputs"][0]["artifact_id"], artifact_id)
+        self.assertEqual(
+            retried_report["definition"]["resolved_inputs"][0]["source_task_run_id"],
+            collect["id"],
+        )
 
     def test_independent_tasks_run_before_join_task(self):
         workflow_id = store.create_workflow("并行依赖示例", [
