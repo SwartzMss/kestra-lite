@@ -141,7 +141,8 @@
             return label + "：输入 " + input.name + " 的来源已失效，请重新选择。";
           if (input.required && !selected.length && candidates.length === 0)
             return label + "：必需输入 " + input.name + " 没有匹配的前置输出。";
-          if (input.required && !selected.length && candidates.length > 1)
+          if (input.required && !selected.length && candidates.length
+              && !(candidates.length === 1 && candidates[0].output === input.name))
             return label + "：必需输入 " + input.name + " 至少选择一个来源。";
         }
         if (task.prompt.trim().length > 20000) return label + "：Prompt 不能超过 20000 个字符。";
@@ -313,7 +314,7 @@
           for (const inputDefinition of inputs) {
             const candidates = inputCandidates(tasks, task, inputDefinition.name, skillDefinitions);
             const selected = (task.input_bindings || []).filter(item => item.input === inputDefinition.name);
-            if (candidates.length > 1) {
+            if (candidates.length > 1 || (candidates.length === 1 && candidates[0].output !== inputDefinition.name)) {
               const choices = element("div", undefined, "builder-input-choices");
               for (const candidate of candidates) {
                 const sourceTask = tasks.find(item => item.id === candidate.from_task);
