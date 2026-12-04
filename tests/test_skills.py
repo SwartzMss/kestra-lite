@@ -132,6 +132,14 @@ metadata:
             """outputs:
       - name: result
         path: .kestra/inputs/file.md""",
+            """outputs:
+      - name: result
+        path: .. /outside.md""",
+            """outputs:
+      - name: result
+        path: reports/CON.txt""",
+            """inputs:
+      - name: NUL""",
             """inputs:
       - name: seed
       - name: seed""",
