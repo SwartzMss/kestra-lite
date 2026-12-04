@@ -93,6 +93,12 @@ Workflow 支持 1–20 个节点，通过依赖关系组织 Task；当前单 Wor
 
 多轮模式必须支持 ACP session/load。等待时不保留 Agent 进程，回复后加载原会话；失败不创建替代会话。两类人工确认不等同于工具权限授权。
 
+## 适配现有 Skill
+
+仓库提供 [kestra-skill-optimizer](examples/skills/kestra-skill-optimizer)，用于检查并适配现有 Skill，使其符合 Kestra Lite 的执行约定。将整个目录复制到运行账号的用户级 Skill 目录后，即可通过 Agent 调用它来优化其他 Skill。
+
+使用时明确指定目标 Skill 名称或目录。优化器会先检查原有用途、SKILL.md、脚本和引用资源，再按需补充 `metadata.kestra_lite` 文件输入输出声明；不会强制所有 Skill 声明 I/O，也不会擅自改变原 Skill 的业务逻辑。修改后会进行静态自检；实际运行验证仍需单独执行。
+
 ## 接入自己的 Skill
 
 用户级 Skill 搜索顺序（同名取首个）：
