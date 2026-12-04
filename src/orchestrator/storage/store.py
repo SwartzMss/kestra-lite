@@ -6,7 +6,7 @@ import secrets
 import shutil
 import sqlite3
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from orchestrator.config import data_root
 from orchestrator.output_files import validate_patterns
@@ -351,6 +351,89 @@ def _event(db, execution_id, event_type, payload, task_run_id=None):
     return event_id
 
 
+def _normalize_task_contract(items, task_id, kind):
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValueError(f"Task '{task_id}' 的 Skill {kind} 必须是列表。")
+    result = []
+    names = set()
+    allowed = {"name", "required"} if kind == "inputs" else {"name", "path"}
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or set(item) - allowed:
+            raise ValueError(f"Task '{task_id}' 的 Skill {kind}[{index}] 格式无效。")
+        name = item.get("name")
+        if not isinstance(name, str) or not TASK_ID_PATTERN.fullmatch(name.strip()):
+            raise ValueError(f"Task '{task_id}' 的 Skill {kind} 名称格式无效。")
+        name = name.strip()
+        if name in names:
+            raise ValueError(f"Task '{task_id}' 的 Skill {kind} 存在重复名称：{name}")
+        names.add(name)
+        if kind == "inputs":
+            required = item.get("required", True)
+            if not isinstance(required, bool):
+                raise ValueError(f"Task '{task_id}' 的 input '{name}' required 必须是布尔值。")
+            result.append({"name": name, "required": required})
+        else:
+            path = item.get("path")
+            if not isinstance(path, str) or not path.strip():
+                raise ValueError(f"Task '{task_id}' 的 output '{name}' 必须声明 path。")
+            path = path.strip().replace("\\", "/")
+            parts = path.split("/")
+            if (len(path) > 512 or path.startswith("/") or PureWindowsPath(path).drive
+                    or ":" in path or "\x00" in path
+                    or any(part in {"", ".", ".."} for part in parts)
+                    or any(char in path for char in "*?[]")
+                    or parts[0].casefold() == ".kestra"):
+                raise ValueError(f"Task '{task_id}' 的 output '{name}' 必须使用安全的 Workspace 相对文件路径。")
+            result.append({"name": name, "path": PurePosixPath(*parts).as_posix()})
+    return result
+
+
+def _task_ancestors(task_id, by_id, cache):
+    if task_id in cache:
+        return cache[task_id]
+    result = set()
+    pending = list(by_id[task_id]["depends_on"])
+    while pending:
+        current = pending.pop()
+        if current in result:
+            continue
+        result.add(current)
+        pending.extend(by_id[current]["depends_on"])
+    cache[task_id] = result
+    return result
+
+
+def _input_candidates(task, input_name, by_id, ancestor_cache):
+    ancestors = _task_ancestors(task["id"], by_id, ancestor_cache)
+    candidates = []
+    for producer_id in ancestors:
+        producer = by_id[producer_id]
+        if producer["type"] != "skill":
+            continue
+        for output in producer.get("skill_outputs", []):
+            if output["name"] != input_name:
+                continue
+            approvals = [
+                ancestor_id for ancestor_id in ancestors
+                if by_id[ancestor_id]["type"] == "approval"
+                and producer_id in _task_ancestors(ancestor_id, by_id, ancestor_cache)
+            ]
+            latest_approvals = [
+                approval_id for approval_id in approvals
+                if not any(
+                    approval_id in _task_ancestors(other_id, by_id, ancestor_cache)
+                    for other_id in approvals if other_id != approval_id
+                )
+            ]
+            for source_id in latest_approvals or [producer_id]:
+                candidate = {"input": input_name, "from_task": source_id, "output": input_name}
+                if candidate not in candidates:
+                    candidates.append(candidate)
+    return candidates
+
+
 def validate_workflow_tasks(tasks):
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 20:
         raise ValueError("Workflow 必须包含 1 到 20 个 Task。")
@@ -360,7 +443,11 @@ def validate_workflow_tasks(tasks):
     for index, raw in enumerate(tasks):
         if not isinstance(raw, dict):
             raise ValueError(f"Task #{index + 1} 必须是 JSON 对象。")
-        unknown_fields = set(raw) - {"id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds", "output_files", "type", "message", "interactive"}
+        unknown_fields = set(raw) - {
+            "id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds",
+            "output_files", "type", "message", "interactive", "skill_inputs",
+            "skill_outputs", "input_bindings",
+        }
         if unknown_fields:
             raise ValueError(
                 f"Task #{index + 1} 包含不支持的字段：{', '.join(sorted(unknown_fields))}"
@@ -380,7 +467,10 @@ def validate_workflow_tasks(tasks):
             raise ValueError(f"Task '{task_id}' 的 type 必须是 skill 或 approval。")
         raw_name = raw.get("name") or task_id
         if kind == "approval":
-            if set(raw) & {"skill", "agent", "prompt", "timeout_seconds", "output_files", "interactive"}:
+            if set(raw) & {
+                "skill", "agent", "prompt", "timeout_seconds", "output_files", "interactive",
+                "skill_inputs", "skill_outputs", "input_bindings",
+            }:
                 raise ValueError(f"Approval '{task_id}' 不接受 Agent 执行字段。")
             dependencies = raw.get("depends_on")
             message = raw.get("message", "请确认上游任务结果，是否继续？")
@@ -431,6 +521,28 @@ def validate_workflow_tasks(tasks):
         if not isinstance(interactive, bool):
             raise ValueError(f"Task '{task_id}' 的 interactive 必须是布尔值。")
         output_files = validate_patterns(raw.get("output_files", []))
+        skill_inputs = _normalize_task_contract(raw.get("skill_inputs", []), task_id, "inputs")
+        skill_outputs = _normalize_task_contract(raw.get("skill_outputs", []), task_id, "outputs")
+        raw_bindings = raw.get("input_bindings", [])
+        if not isinstance(raw_bindings, list):
+            raise ValueError(f"Task '{task_id}' 的 input_bindings 必须是列表。")
+        input_bindings = []
+        bound_inputs = set()
+        for binding in raw_bindings:
+            if (not isinstance(binding, dict) or set(binding) != {"input", "from_task", "output"}
+                    or not all(isinstance(binding.get(key), str) for key in ("input", "from_task", "output"))):
+                raise ValueError(f"Task '{task_id}' 的 input binding 格式无效。")
+            input_name = binding["input"].strip()
+            source_id = binding["from_task"].strip()
+            output_name = binding["output"].strip()
+            if not all(TASK_ID_PATTERN.fullmatch(value) for value in (input_name, source_id, output_name)):
+                raise ValueError(f"Task '{task_id}' 的 input binding 名称或来源格式无效。")
+            if input_name in bound_inputs:
+                raise ValueError(f"Task '{task_id}' 的 input '{input_name}' 只能绑定一次。")
+            bound_inputs.add(input_name)
+            input_bindings.append({
+                "input": input_name, "from_task": source_id, "output": output_name,
+            })
         normalized.append({
             "id": task_id,
             "name": name,
@@ -439,6 +551,9 @@ def validate_workflow_tasks(tasks):
             "prompt": prompt,
             **({"output_files": output_files} if output_files else {}),
             **({"interactive": True} if interactive else {}),
+            **({"skill_inputs": skill_inputs} if skill_inputs else {}),
+            **({"skill_outputs": skill_outputs} if skill_outputs else {}),
+            **({"input_bindings": input_bindings} if input_bindings else {}),
             "depends_on": depends_on,
             "timeout_seconds": timeout_seconds,
             "type": "skill",
@@ -467,8 +582,43 @@ def validate_workflow_tasks(tasks):
             raise ValueError("Workflow 存在循环依赖，无法形成 DAG。")
         completed.update(ready)
         pending.difference_update(ready)
-    return normalized
 
+    ancestor_cache = {}
+    for task in normalized:
+        if task["type"] != "skill" or not task.get("skill_inputs"):
+            continue
+        declared = {item["name"]: item for item in task["skill_inputs"]}
+        bindings = {item["input"]: item for item in task.get("input_bindings", [])}
+        unknown_bindings = set(bindings) - set(declared)
+        if unknown_bindings:
+            raise ValueError(
+                f"Task '{task['id']}' 绑定了未声明的输入：{', '.join(sorted(unknown_bindings))}"
+            )
+        resolved = []
+        for input_name, input_definition in declared.items():
+            candidates = _input_candidates(task, input_name, by_id, ancestor_cache)
+            selected = bindings.get(input_name)
+            if selected:
+                if selected not in candidates:
+                    raise ValueError(
+                        f"Task '{task['id']}' 的输入 '{input_name}' 绑定来源无效，必须来自前置依赖中声明同名输出的 Task。"
+                    )
+                resolved.append(selected)
+            elif len(candidates) == 1:
+                resolved.append(candidates[0])
+            elif len(candidates) > 1 and input_definition["required"]:
+                raise ValueError(
+                    f"Task '{task['id']}' 的必需输入 '{input_name}' 存在多个候选，请在 Workflow 编辑器中选择来源。"
+                )
+            elif not candidates and input_definition["required"]:
+                raise ValueError(
+                    f"Task '{task['id']}' 的必需输入 '{input_name}' 没有匹配的前置输出。"
+                )
+        if resolved:
+            task["input_bindings"] = resolved
+        else:
+            task.pop("input_bindings", None)
+    return normalized
 
 def _workflow_definition(name, tasks):
     name = str(name).strip()
