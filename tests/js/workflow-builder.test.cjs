@@ -23,7 +23,9 @@ test("all Skill Tasks use multi-turn interaction without a mode selector",()=>{
   const saved=JSON.parse(serialize(tasks));
   assert.equal(saved[0].interactive,true);
   assert.equal(saved[1].interactive,undefined);
-  assert.equal(saved[2].interactive,undefined);
+  assert.equal(saved[2].interactive,true);
+  assert.equal(newTask([], "skill", "fresh").interactive,true);
+  assert.equal(newTask([], "approval", "gate").interactive,undefined);
 });
 test("move preserves ids and edges; referenced nodes cannot be removed",()=>{
   const tasks=example(), edges=new Map(tasks.map(t=>[t.id,t.depends_on]));
