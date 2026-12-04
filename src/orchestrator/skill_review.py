@@ -13,7 +13,7 @@ from pathlib import Path
 from orchestrator.storage import store
 from orchestrator.adapters.agents.acp_launch import build_acp_command
 from orchestrator.adapters.agents.acp_client import run_turn
-from orchestrator.adapters.agents.interaction import parse_acp_turn
+from orchestrator.adapters.agents.interaction import _load_result
 
 REVIEW_PROMPT = r"""
 你是 Kestra Lite 的资深 Agent Skill 架构审查员。请对当前工作目录中的目标 Skill 做只读设计审查。
@@ -183,8 +183,7 @@ def _run_review(review_id, skill_name, skill_path):
             timeout_seconds=600, on_output=lambda _message: None,
             sandbox=sandbox, permission_mode="default",
         ))
-        turn = parse_acp_turn(raw, session_id, interactive=False)
-        result = _validate_result(turn.message)
+        result = _validate_result(_load_result(raw))
         result["skill_name"] = skill_name
         result["review_engine"] = "traecli-acp"
         store.finish_skill_review(review_id, result)
