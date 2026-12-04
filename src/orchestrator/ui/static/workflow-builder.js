@@ -285,13 +285,13 @@
         field(card, "Skill", select, task.id + "-skill");
         const contract = skillDefinitions.get(task.skill) || {};
         const inputs = contract.inputs || task.skill_inputs || [];
-        const outputs = contract.outputs || task.skill_outputs || [];
+        const declaredOutputs = contract.outputs || task.skill_outputs || [];
         if (contract.error) {
           card.append(element("small", "Skill I/O 声明无效：" + contract.error, "error-text"));
-        } else if (inputs.length || outputs.length) {
+        } else if (inputs.length || declaredOutputs.length) {
           const summary = element("div", undefined, "builder-contract");
           if (inputs.length) summary.append(element("small", "输入：" + inputs.map(item => item.name + (item.required ? "（必需）" : "（可选）")).join("、"), "muted"));
-          if (outputs.length) summary.append(element("small", "输出：" + outputs.map(item => item.name).join("、"), "muted"));
+          if (declaredOutputs.length) summary.append(element("small", "输出：" + declaredOutputs.map(item => item.name).join("、"), "muted"));
           card.append(summary);
           for (const inputDefinition of inputs) {
             const candidates = inputCandidates(tasks, task, inputDefinition.name, skillDefinitions);
