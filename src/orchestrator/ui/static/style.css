@@ -457,3 +457,14 @@ summary { cursor: pointer; }
   .skill-check-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .skill-check-list { padding-inline: .8rem; }
 }
+
+
+/* AI Skill Review */
+.skill-review-action { margin-top: .8rem; }
+.skill-ai-review { padding: 1rem 1.2rem; margin-top: 1rem; }
+.skill-review-finding { padding: .85rem 0; border-top: 1px solid var(--line); display: grid; gap: .35rem; }
+.skill-review-finding p { margin: 0; overflow-wrap: anywhere; }
+.skill-review-finding-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.skill-review-error { color: var(--failed); overflow-wrap: anywhere; }
+.skill-review-io { border-top: 1px solid var(--line); padding-top: .8rem; margin-top: .8rem; }
+.skill-review-io p { margin: .35rem 0; }
