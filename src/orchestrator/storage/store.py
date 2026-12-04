@@ -2063,7 +2063,7 @@ def retry_task_run(execution_id, task_run_id):
                     status,
                     previous["input_json"],
                     output_json,
-                    previous["resolved_inputs_json"] if reusable else "[]",
+                    previous["resolved_inputs_json"] if task_id not in rerun_task_ids else "[]",
                     error,
                     started_at,
                     ended_at,
