@@ -172,7 +172,7 @@ test("optional named inputs can remain unbound without a unique source",()=>{
     ["report",{inputs:[{name:"findings",required:false}]}],
   ]);
   assert.equal(validate(ambiguous,"test",["source-a","source-b","report"],true,definitions),"");
-  assert.deepEqual(report.input_bindings,[]);
+  assert.equal(report.input_bindings,undefined);
 });
 
 test("graph edges have distinct paths and long edges have distinct side lanes",()=>{
