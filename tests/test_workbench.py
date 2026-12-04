@@ -741,6 +741,49 @@ metadata:
             for item in result["findings"]
         ))
 
+    def test_ai_skill_review_accepts_review_json_without_task_status_envelope(self):
+        payload = {
+            "summary": "Review completed",
+            "rating": "needs_improvement",
+            "findings": [],
+            "io_assessment": {
+                "inputs": "合理",
+                "outputs": "需要明确",
+                "handoff": "可用",
+            },
+            "checks_not_performed": ["运行时验证"],
+        }
+        raw = json.dumps(payload, ensure_ascii=False)
+
+        # AI Review has its own result contract; it must not be parsed as
+        # the {status, message} envelope used by ordinary Skill executions.
+        parsed = skill_review._validate_result(
+            skill_review._load_result(raw)
+        )
+        self.assertEqual(parsed["rating"], "needs_improvement")
+        self.assertEqual(parsed["summary"], "Review completed")
+
+    def test_ai_skill_review_accepts_terminal_json_fence(self):
+        payload = {
+            "summary": "Review completed",
+            "rating": "good",
+            "findings": [],
+            "io_assessment": {
+                "inputs": "无文件输入",
+                "outputs": "无文件输出",
+                "handoff": "不适用",
+            },
+            "checks_not_performed": [],
+        }
+        raw = "Review result:\n\u0060\u0060\u0060json\n" + json.dumps(
+            payload, ensure_ascii=False
+        ) + "\n\u0060\u0060\u0060"
+
+        parsed = skill_review._validate_result(
+            skill_review._load_result(raw)
+        )
+        self.assertEqual(parsed["rating"], "good")
+
     def test_ai_skill_review_result_requires_structured_valid_json(self):
         valid = {
             "summary": "整体清晰，输出契约需要补充。",
