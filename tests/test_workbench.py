@@ -585,6 +585,21 @@ metadata:
                 [{"input": "findings", "from_task": "collect", "output": "findings"}],
             )
 
+    def test_workflow_rejects_windows_path_aliases_in_skill_contracts(self):
+        invalid_definitions = [
+            [{
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "report", "path": ".. /outside.md"}],
+            }],
+            [{
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "NUL", "required": True}],
+            }],
+        ]
+        for tasks in invalid_definitions:
+            with self.subTest(tasks=tasks), self.assertRaises(ValueError):
+                store.validate_workflow_tasks(tasks)
+
     def test_approval_only_proxies_outputs_from_its_direct_skill_dependency(self):
         tasks = [
             {
