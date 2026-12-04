@@ -114,9 +114,55 @@ SKILL.md 使用 UTF-8；目录名以字母或数字开头，允许字母、数�
 
 message 是 Skill 所要求的业务正文，保持原格式；不改变交付文件。普通任务允许 completed / failed，多轮另允许 awaiting_input。只有 completed 才视为业务成功。结果可以是裸 JSON，也可以在自然语言摘要或确认卡之后，以唯一一个位于回复末尾的 `json` 代码围栏封装（起止行独立，闭合后仅允许空白）。前置正文不得包含其他代码围栏或 JSON 对象；前置 JSON 形态的片段也视为歧义。散文中的裸 JSON、多个结果、非法状态及 in_progress 均失败。平台提示词统一要求外层封装；Skill 仍定义业务正文和交付文件。
 
+
+### Skill 输入输出声明
+
+Skill 可在 SKILL.md Frontmatter 的 \`metadata.kestra_lite\` 中声明具名文件输入和输出：
+
+\`\`\`yaml
+---
+name: research-collect
+description: 收集并整理技术资料
+metadata:
+  kestra_lite:
+    inputs:
+      - name: seed
+        required: false
+    outputs:
+      - name: findings
+        path: research/findings.json
+---
+\`\`\`
+
+消费 Skill 声明同名输入：
+
+\`\`\`yaml
+---
+name: report-generate
+description: 根据研究资料生成报告
+metadata:
+  kestra_lite:
+    inputs:
+      - name: findings
+        required: true
+    outputs:
+      - name: report
+        path: output/report.md
+---
+\`\`\`
+
+- \`inputs[].name\` 与上游 \`outputs[].name\` 按名称匹配；\`required\` 默认 \`true\`。
+- \`outputs[].path\` 是 Workspace 内的精确相对文件路径，不支持通配符、绝对路径或 \`.kestra/\` 保留目录。
+- 一个前置输出候选会自动绑定；多个候选时在 Workflow 编辑器中选择来源；必需输入没有候选时不能保存 Workflow。可选输入可以不绑定。
+- 匹配范围为 DAG 中所有传递前置节点。若输出经过 Approval，绑定到最近的审批节点，运行时解析为该审批实际批准的 Task Run 产物。
+- 声明的输出文件必须由当前 Task Run 生成并成功归档，否则该 Skill Task 失败。旧的 \`output_files\` 仍可用于额外归档匹配文件，但不构成必需输出契约。
+- 下游启动前，平台按已绑定的 Artifact ID 和内容摘要，将文件复制到 Workspace 的 \`.kestra/inputs/task-run-<id>/\`。Agent 通过 \`KESTRA_INPUTS\` 和 \`KESTRA_INPUT_MANIFEST\` 读取；输入副本不应修改。
+- 执行记录保存实际输入的来源 Task Run、Artifact ID 和摘要。Approval、退回重跑以及成功 Task 复用都按具体产物版本交接，不按文件名寻找“最新文件”。
+- 未声明 I/O 的旧 Skill 保持原有文本输出和 Artifact 引用传递方式，不要求修改。
+
 ### 工作目录、产物和进度
 
-- Workspace（KESTRA_WORKSPACE）：业务文档和交付文件。输出文件配置使用相对路径，文件名可包含通配符，如 reports/*.pdf；不要求必须匹配文件。
+- Workspace（KESTRA_WORKSPACE）：业务文档和交付文件。输出文件配置使用相对路径，文件名可包含通配符，如 reports/*.pdf；不要求必须匹配文件。平台保留 .kestra/ 目录用于 Task 输入副本和清单，不能作为业务输出目录。
 - Scratch（KESTRA_SCRATCH）：独立临时资源目录，Git clone、源码副本、下载放在这里。等待和重试期间保留，删除 Execution 时清理。
 - 最终 message 自动归档为 Markdown；直接下游收到文本及归档文件引用。新增或变更的匹配文件会被归档，非取消的失败也尽力保留匹配产物；单文件最大 50 MiB，UTF-8 Markdown / 文本预览最大 2 MiB。
 - 平台在每轮 Prompt（包括用户回复后的恢复轮）统一提供目录约定、结果契约及可选事件工具前缀；可调用 step-start、step-complete、step-fail、log 和 artifact。Skill 有明确业务阶段时建议按实际执行上报，恢复后继续上报新阶段，不重复启动已完成阶段；无明确阶段不必拆分。子步骤仅用于展示，不参与调度，不上报也不影响任务成功。可用 [kestra-multistage-smoke](examples/skills/kestra-multistage-smoke) 验证 read、validate、summarize 三个步骤和 KESTRA_MULTISTAGE_SMOKE_OK: 3 items。
