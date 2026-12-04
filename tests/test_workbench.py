@@ -472,6 +472,11 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
 
 
+
+    def test_platform_input_directory_is_reserved_from_declared_output_patterns(self):
+        with self.assertRaisesRegex(ValueError, "工作区相对路径"):
+            output_files.validate_patterns([".kestra/inputs/*.json"])
+
     def test_skill_contracts_auto_bind_and_reject_ambiguous_sources(self):
         producer_a = {
             "id": "source-a", "skill": "skill-a",
