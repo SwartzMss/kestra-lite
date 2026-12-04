@@ -664,7 +664,7 @@ metadata:
         )
         valid_path.write_text(
             valid_path.read_text(encoding="utf-8").replace(
-                "name: valid-skill\\n", "name: valid-skill\\ndescription: Valid test Skill\\n"
+                "name: valid-skill\n", "name: valid-skill\ndescription: Valid test Skill\n"
             ),
             encoding="utf-8",
         )
