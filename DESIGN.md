@@ -111,7 +111,7 @@ metadata:
 1. 同名候选只有一个时自动绑定。
 2. 有多个候选时，必需输入必须显式选择一个来源；可选输入允许留空。
 3. 必需输入没有候选时拒绝保存。
-4. Approval 不生产新文件，但将其唯一上游 Skill 的具名输出向下游透传；如果消费节点经过 Approval，则绑定到最近的审批节点，运行时跟随 `approved_task_run_id` 解析被批准的 Task Run。
+4. Approval 不生产新文件，只透传其唯一直接上游 Skill 的具名输出。只有当 Approval 直接依赖输出生产 Task 时，才作为该输出的审批来源；如果消费节点经过该 Approval，则绑定到最近的审批节点，运行时跟随 `approved_task_run_id` 解析被批准的 Task Run。
 5. 不允许从无依赖关系的节点读取产物。
 
 ### Runtime Data Handoff
