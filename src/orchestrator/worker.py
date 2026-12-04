@@ -190,7 +190,7 @@ def _declared_output_state(workspace, outputs):
     return state
 
 
-def _ensure_declared_output_artifacts(workspace, task_run_id, outputs, before):
+def _ensure_declared_output_artifacts(execution_id, workspace, task_run_id, outputs, before):
     """Archive declared outputs even when a rewrite produces identical bytes."""
     if not outputs:
         return
@@ -198,7 +198,7 @@ def _ensure_declared_output_artifacts(workspace, task_run_id, outputs, before):
     by_path = {}
     for version in versions:
         by_path.setdefault(version["source_path"], []).append(version)
-    archive_dir = store.DATA / "artifacts" / str(task_run_id)
+    archive_dir = store.DATA / "artifacts" / str(execution_id)
     records = []
     for output in outputs:
         relative = output["path"]
@@ -219,11 +219,9 @@ def _ensure_declared_output_artifacts(workspace, task_run_id, outputs, before):
         ) as record:
             records.append(record)
     if records:
-        store.add_artifacts(
-            # Execution ID is stored on the Task Run; resolve it from the artifact path owner.
-            _execution_id_for_task_run(task_run_id),
-            task_run_id,
-            records,
+        _retry_sqlite_busy(
+            lambda: store.add_artifacts(execution_id, task_run_id, records),
+            "register declared Task outputs",
         )
 
 
@@ -487,7 +485,7 @@ def execute(execution):
                 )
                 return
             _ensure_declared_output_artifacts(
-                workspace, task_run_id, declared_outputs, declared_output_before
+                execution_id, workspace, task_run_id, declared_outputs, declared_output_before
             )
             named_outputs = _named_output_metadata(workspace, task_run_id, declared_outputs)
             final_artifact = _write_artifact(
