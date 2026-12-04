@@ -8,7 +8,7 @@
     const upstream = type === "approval" ? [...tasks].reverse().find(t => t.type === "skill") : prior;
     const common = {id, type, name: type === "approval" ? "人工确认" : "", depends_on: upstream ? [upstream.id] : []};
     return type === "approval" ? {...common, message: "请确认上游任务结果，是否继续？"} :
-      {...common, skill: "", prompt: "", timeout_seconds: null};
+      {...common, skill: "", prompt: "", timeout_seconds: null, interactive: true};
   }
   function moveTask(tasks, index, offset) {
     const next = index + offset;
@@ -141,7 +141,7 @@
         {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
           ...(task.output_files?.length ? {output_files: task.output_files} : {}),
           ...(task.input_bindings?.length ? {input_bindings: task.input_bindings} : {}),
-          ...(task.interactive === true ? {interactive: true} : {})};
+          interactive: true};
     }), null, pretty ? 2 : 0);
   }
 
@@ -322,11 +322,6 @@
         const prompt = input(task, "prompt", "textarea", 20000);
         prompt.placeholder = "留空时按 Skill 的说明执行";
         field(card, "Prompt（选填）", prompt, task.id + "-prompt");
-        const mode = element("select");
-        mode.append(new Option("单轮执行", "single"), new Option("多轮交互", "interactive"));
-        mode.value = task.interactive ? "interactive" : "single";
-        mode.addEventListener("change", () => edit(task, "interactive", mode.value === "interactive"));
-        field(card, "执行模式", mode, task.id + "-mode");
         const outputFilesEditor = element("textarea");
         outputFilesEditor.rows = 2;
         outputFilesEditor.placeholder = "每行一个，例如 *.xlsx 或 reports/*.pdf";
