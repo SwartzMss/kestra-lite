@@ -192,7 +192,7 @@ Skill Task 可设置 1–86400 秒单轮超时；未设置时 Prompt 无业务�
 | --- | --- |
 | 一直排队 | Worker 是否已启动，数据目录是否一致 |
 | 找不到 Skill | 用户级目录、目录名、运行账号及 SKILL.md |
-| ACP 启动失败 | traecli 是否可用、登录、版本及启动参数；运行 single 探针 |
+| ACP 启动失败 | traecli 是否可用、登录、版本及启动参数；运行 interactive 探针验证实际所需的 Session 恢复能力 |
 | 权限拒绝 | 核查生效权限模式、授权选项、实际沙箱及 Workspace / Scratch 可访问性；read-only 不自动授权 |
 | 无法恢复 Session | interactive 探针、loadSession 能力及原会话是否存在 |
 | 业务结果非法 | 检查 Agent 日志中的最终结果是否符合 JSON 契约；检查 Skill 是否有冲突输出要求 |
