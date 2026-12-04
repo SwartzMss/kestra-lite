@@ -203,7 +203,10 @@ def skills_for_workspace():
 
 
 @app.get("/skill-checks")
-def skill_checks_page(request: Request, review_id: str = "", skill: str = "", q: str = "", view: str = ""):
+def skill_checks_page(
+    request: Request, review_id: str = "", skill: str = "", q: str = "",
+    view: str = "", review_page: int = 1,
+):
     results = validate_skills()
     review = store.get_skill_review(review_id) if review_id else None
     if review:
@@ -217,7 +220,14 @@ def skill_checks_page(request: Request, review_id: str = "", skill: str = "", q:
         selected = next((item for item in visible_skills if item["name"] == skill), None)
         selected = selected or next(iter(visible_skills), None)
         selected_name = selected["name"] if selected else ""
-    review_history = store.list_skill_reviews(selected_name, limit=3) if selected_name else []
+    show_reviews = bool(review) or view == "review"
+    page_size = 10
+    page = max(1, min(review_page, 1_000_000)) if show_reviews else 1
+    review_history = store.list_skill_reviews(
+        selected_name, limit=page_size + 1 if show_reviews else 1, offset=(page - 1) * page_size,
+    ) if selected_name else []
+    if show_reviews and review is None and review_history:
+        review = review_history[0]
     return templates.TemplateResponse(
         request=request,
         name="skills.html",
@@ -226,13 +236,15 @@ def skill_checks_page(request: Request, review_id: str = "", skill: str = "", q:
             "selected": selected,
             "selected_name": selected_name,
             "query": query,
-            "view": "review" if review or view == "review" else "checks",
+            "view": "review" if show_reviews else "checks",
             "total": len(results),
             "passed": sum(item["status"] == "passed" for item in results),
             "warnings": sum(item["status"] == "warning" for item in results),
             "failed": sum(item["status"] == "failed" for item in results),
             "review": review,
-            "review_history": review_history,
+            "review_history": review_history[:page_size],
+            "review_page": page,
+            "has_more_reviews": len(review_history) > page_size,
             "csrf": CSRF,
         },
     )
