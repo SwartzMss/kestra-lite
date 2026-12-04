@@ -5,6 +5,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import yaml
 
+from orchestrator.output_files import is_windows_reserved_component
+
 
 SKILL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 CONTRACT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,79}\Z")
@@ -52,7 +54,12 @@ def _contract_name(value, skill_name, kind):
         raise ValueError(
             f"Skill '{skill_name}' 的 {kind} name 必须以字母开头，且仅包含字母、数字、点、下划线和连字符。"
         )
-    return value.strip()
+    name = value.strip()
+    if kind == "inputs" and (
+        name.endswith(".") or is_windows_reserved_component(name)
+    ):
+        raise ValueError(f"Skill '{skill_name}' 的 input name 不能映射为 Windows 保留文件名。")
+    return name
 
 
 def _contract_path(value, skill_name):
@@ -68,6 +75,12 @@ def _contract_path(value, skill_name):
         or "\x00" in path
         or any(part in {"", ".", ".."} for part in parts)
         or any(char in path for char in "*?[]")
+        or any(
+            part.endswith((" ", "."))
+            or any(ord(char) < 32 or char in '<>"|' for char in part)
+            or is_windows_reserved_component(part)
+            for part in parts
+        )
         or parts[0].casefold() == ".kestra"
     ):
         raise ValueError(
