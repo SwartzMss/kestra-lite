@@ -105,11 +105,14 @@ def _snapshot_skill(source, destination):
         raise ValueError("目标 Skill 缺少 SKILL.md。")
 
 
-def _validate_result(message):
-    try:
-        result = json.loads(message)
-    except (TypeError, ValueError) as error:
-        raise ValueError("AI Review 未返回有效 JSON。") from error
+def _validate_result(payload):
+    if isinstance(payload, dict):
+        result = payload
+    else:
+        try:
+            result = json.loads(payload)
+        except (TypeError, ValueError) as error:
+            raise ValueError("AI Review 未返回有效 JSON。") from error
     if not isinstance(result, dict):
         raise ValueError("AI Review 结果必须是 JSON 对象。")
     if result.get("rating") not in {"good", "needs_improvement", "critical"}:
