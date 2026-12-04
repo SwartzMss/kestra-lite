@@ -173,6 +173,8 @@ def flow_view(execution, task_runs, confirmations=None):
                     f"{item.get('name')} ← Task {item.get('source_task_id') or item.get('from_task')} "
                     f"/ Task Run #{item.get('source_task_run_id')} / Artifact #{item.get('artifact_id')} "
                     f"({item.get('artifact_name')})"
+                    + (f"（经审批节点 {item.get('from_task')}）"
+                       if item.get("source_task_id") and item.get("from_task") != item.get("source_task_id") else "")
                     for item in resolved_inputs
                 ]
                 fields = input_view.get("fields", []) if input_view else []
