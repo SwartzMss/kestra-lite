@@ -63,7 +63,7 @@
   }
   function extraOutputFiles(value, contract = {}, task = {}) {
     const declared = new Set(declaredOutputPaths(contract, task));
-    return [...new Set(value.split("\\n").map(line => line.trim()).filter(line => line && !declared.has(line)))];
+    return [...new Set(value.split("\n").map(line => line.trim()).filter(line => line && !declared.has(line)))];
   }
   function reconcileBindings(tasks, definitions = new Map()) {
     for (const task of tasks) {
