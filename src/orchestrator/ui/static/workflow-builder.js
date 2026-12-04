@@ -47,7 +47,8 @@
       if (!outputs.some(output => output.name === inputName)) continue;
       const approvals = [...upstream].filter(id => {
         const gate = byId.get(id);
-        return gate?.type === "approval" && getAncestors(id).has(producerId);
+        return gate?.type === "approval" && gate.depends_on.length === 1
+          && gate.depends_on[0] === producerId;
       });
       const latest = approvals.filter(id => !approvals.some(other => other !== id && getAncestors(other).has(id)));
       for (const sourceId of latest.length ? latest : [producerId]) {
