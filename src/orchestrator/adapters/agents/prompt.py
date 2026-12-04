@@ -10,8 +10,8 @@ def _directory_context(execution):
         "所有声明的输出文件、业务中间文档及交付物必须基于 Workspace 的绝对路径写入。"
         "即使进入源码目录执行命令，也不得改变输出根目录。Artifact 路径相对于 Workspace。"
         "归档文件不得修改。环境变量 KESTRA_WORKSPACE 指向该目录。"
-        "若环境变量 KESTRA_INPUTS 已设置，其中是平台为当前 Task 准备的只读输入副本；"
-        "KESTRA_INPUT_MANIFEST 指向输入清单。只能读取这些输入，不得修改或删除。"
+        "若环境变量 KESTRA_INPUTS 已设置，其中是平台为当前 Task 准备的输入副本；"
+        "KESTRA_INPUT_MANIFEST 指向输入清单。只能读取这些输入，不得修改或删除；平台会在本轮结束时校验输入摘要。"
     )
     if scratch:
         context += (
