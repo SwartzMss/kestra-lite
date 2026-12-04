@@ -72,6 +72,40 @@ metadata:
         self.assertEqual(skill["inputs"], [{"name": "seed", "required": False}])
         self.assertEqual(skill["outputs"], [{"name": "findings", "path": "research/findings.json"}])
 
+    def test_resolves_bom_prefixed_skill_frontmatter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            skill_dir = Path(directory) / ".trae" / "skills" / "bom-skill"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                """---
+name: bom-skill
+metadata:
+  kestra_lite:
+    outputs:
+      - name: result
+        path: output/result.tar.gz
+---
+# BOM Skill
+""",
+                encoding="utf-8-sig",
+            )
+            skill = resolve_skill("bom-skill", home=directory)
+        self.assertEqual(skill["outputs"], [
+            {"name": "result", "path": "output/result.tar.gz"},
+        ])
+
+    def test_rejects_unterminated_frontmatter_instead_of_ignoring_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            skill_dir = Path(directory) / ".trae" / "skills" / "broken-frontmatter"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "---\nmetadata:\n  kestra_lite:\n    outputs:\n"
+                "      - name: result\n        path: output/result.json\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "缺少结束分隔符"):
+                resolve_skill("broken-frontmatter", home=directory)
+
     def test_legacy_skill_has_empty_contract(self):
         with tempfile.TemporaryDirectory() as directory:
             skill_dir = Path(directory) / ".trae" / "skills" / "legacy"
