@@ -291,7 +291,7 @@
         } else if (inputs.length || declaredOutputs.length) {
           const summary = element("div", undefined, "builder-contract");
           if (inputs.length) summary.append(element("small", "输入：" + inputs.map(item => item.name + (item.required ? "（必需）" : "（可选）")).join("、"), "muted"));
-          if (declaredOutputs.length) summary.append(element("small", "输出：" + declaredOutputs.map(item => item.name).join("、"), "muted"));
+          if (declaredOutputs.length) summary.append(element("small", "输出：" + declaredOutputs.map(item => item.name + "（" + item.path + "）").join("、"), "muted"));
           card.append(summary);
           for (const inputDefinition of inputs) {
             const candidates = inputCandidates(tasks, task, inputDefinition.name, skillDefinitions);
