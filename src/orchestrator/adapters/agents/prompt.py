@@ -13,7 +13,7 @@ def _directory_context(execution):
         "具名输入应优先读取 KESTRA_INPUTS 中的平台副本，不直接操作归档文件。"
         "环境变量 KESTRA_WORKSPACE 指向该目录。"
         "若环境变量 KESTRA_INPUTS 已设置，其中是平台为当前 Task 准备的输入副本；"
-        "KESTRA_INPUT_MANIFEST 指向输入清单。只能读取这些输入，不得修改或删除；平台会在本轮结束时校验输入摘要。"
+        "KESTRA_INPUT_MANIFEST 指向平台生成的输入清单。输入副本和清单均为只读，不得修改或删除；平台会在本轮结束时校验输入文件及清单完整性。"
     )
     if scratch:
         context += (
