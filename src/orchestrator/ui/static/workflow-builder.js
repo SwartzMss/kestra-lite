@@ -39,15 +39,17 @@
       if (!upstream.has(producerId) || producer.type === "approval") continue;
       const contract = definitions.get(producer.skill) || {};
       const outputs = contract.outputs || producer.skill_outputs || [];
-      if (!outputs.some(output => output.name === inputName)) continue;
+      if (!outputs.length) continue;
       const approvals = tasks.filter(gate =>
         upstream.has(gate.id) && gate.type === "approval"
         && gate.depends_on.length === 1 && gate.depends_on[0] === producerId
       ).map(gate => gate.id);
       // Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
       for (const sourceId of approvals.length ? approvals : [producerId]) {
-        if (!candidates.some(item => item.from_task === sourceId && item.output === inputName)) {
-          candidates.push({input: inputName, from_task: sourceId, output: inputName});
+        for (const output of outputs) {
+          if (!candidates.some(item => item.from_task === sourceId && item.output === output.name)) {
+            candidates.push({input: inputName, from_task: sourceId, output: output.name});
+          }
         }
       }
     }
@@ -83,8 +85,9 @@
           candidate.from_task === binding.from_task && candidate.output === binding.output));
         if (retained.length) {
           next.push(...retained);
-        } else if (candidates.length === 1) {
-          next.push(candidates[0]);
+        } else {
+          const exactMatches = candidates.filter(candidate => candidate.output === input.name);
+          if (exactMatches.length === 1) next.push(exactMatches[0]);
         }
       }
       task.input_bindings = next;
