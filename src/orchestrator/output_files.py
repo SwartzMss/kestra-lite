@@ -64,7 +64,8 @@ def open_source(root, path):
     with ExitStack() as stack:
         if os.name == "nt":
             source = stack.enter_context(path.open("rb"))
-            if _windows_handle_path(source) != path:
+            expected_path = root.resolve(strict=True).joinpath(*relative.parts)
+            if _windows_handle_path(source) != expected_path:
                 raise ValueError("输出文件不在指定工作区路径。")
         else:
             # Pin each directory before opening its child, including the workspace root.
