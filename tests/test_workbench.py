@@ -725,6 +725,11 @@ metadata:
                 "id": "collect", "skill": "skill-a",
                 "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
             },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["collect"],
+            },
         ])
         execution_id = store.create_workflow_execution(workflow_id, str(workspace))
 
@@ -742,6 +747,13 @@ metadata:
         )
         self.assertEqual(task["status"], "failed")
         self.assertIn("声明的输出 'findings' 未生成", task["error"])
+        report = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:report"
+        )
+        self.assertEqual(report["status"], "cancelled")
+        self.assertIn("缺少输入 'findings'", report["error"])
+        self.assertIn("collect", report["error"])
 
     def test_independent_tasks_run_before_join_task(self):
         workflow_id = store.create_workflow("并行依赖示例", [
