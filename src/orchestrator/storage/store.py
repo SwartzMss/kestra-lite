@@ -881,7 +881,14 @@ def _resolve_named_output(db, execution_id, task, output_name):
             ).fetchone() if isinstance(artifact_id, int) else None
             if artifact is not None:
                 producer_run_id = declaration.get("task_run_id") or task["id"]
-                return dict(artifact), declaration, producer_run_id
+                producer = db.execute(
+                    "SELECT external_id FROM task_runs WHERE id = ? AND execution_id = ?",
+                    (producer_run_id, execution_id),
+                ).fetchone()
+                producer_task_id = (
+                    producer["external_id"].removeprefix("workflow:") if producer else ""
+                )
+                return dict(artifact), declaration, producer_run_id, producer_task_id
         source_id = output.get("approved_task_run_id") or task["reused_from_task_run_id"]
         if not source_id:
             break
@@ -970,7 +977,7 @@ def claim_next_task(execution_id):
                     "task_id": definition["id"], "error": error,
                 }, ready["id"])
                 return None
-            artifact, declaration, producer_run_id = resolved
+            artifact, declaration, producer_run_id, producer_task_id = resolved
             suffix = Path(artifact["name"]).suffix or Path(declaration.get("path", "")).suffix
             target_path = (
                 Path(execution["workspace"]) / ".kestra" / "inputs"
@@ -980,6 +987,7 @@ def claim_next_task(execution_id):
                 "name": binding["input"],
                 "from_task": binding["from_task"],
                 "output": binding["output"],
+                "source_task_id": producer_task_id,
                 "source_task_run_id": producer_run_id,
                 "artifact_id": artifact["id"],
                 "artifact_name": artifact["name"],
@@ -2240,10 +2248,27 @@ def get_phase_confirmations(execution_id):
 
 def get_task_runs(execution_id):
     with connection() as db:
-        return db.execute(
+        rows = db.execute(
             "SELECT * FROM task_runs WHERE execution_id = ? ORDER BY id",
             (execution_id,),
         ).fetchall()
+    result = []
+    public_fields = (
+        "name", "from_task", "source_task_id", "source_task_run_id",
+        "artifact_id", "artifact_name", "media_type", "size", "digest",
+    )
+    for row in rows:
+        item = dict(row)
+        try:
+            resolved = json.loads(item.pop("resolved_inputs_json", "[]") or "[]")
+        except (TypeError, ValueError):
+            resolved = []
+        item["resolved_inputs"] = [
+            {key: value.get(key) for key in public_fields}
+            for value in resolved if isinstance(value, dict)
+        ]
+        result.append(item)
+    return result
 
 
 def get_events(execution_id, after=0, limit=500):
