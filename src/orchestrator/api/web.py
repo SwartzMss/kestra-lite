@@ -250,9 +250,16 @@ def update_workflow(
 
 def _save_workflow(name, tasks_json, workflow_id=None):
     try:
-        tasks = store.validate_workflow_tasks(json.loads(tasks_json))
-        for skill_name in {task["skill"] for task in tasks if task["type"] == "skill"}:
-            resolve_skill(skill_name)
+        raw_tasks = json.loads(tasks_json)
+        if isinstance(raw_tasks, list):
+            for task in raw_tasks:
+                if not isinstance(task, dict) or task.get("type", "skill") != "skill":
+                    continue
+                skill = resolve_skill(task.get("skill"))
+                # Skill contracts are authoritative; clients only submit explicit source bindings.
+                task["skill_inputs"] = skill["inputs"]
+                task["skill_outputs"] = skill["outputs"]
+        tasks = store.validate_workflow_tasks(raw_tasks)
         if workflow_id is None:
             store.create_workflow(name, tasks)
         else:
