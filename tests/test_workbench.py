@@ -698,6 +698,27 @@ metadata:
             )
         self.assertEqual(protected_manifest.read_text(encoding="utf-8"), "user manifest")
 
+    def test_backend_parallel_approval_candidates_follow_workflow_order(self):
+        tasks = store.validate_workflow_tasks([
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "review-a", "type": "approval", "depends_on": ["collect"]},
+            {"id": "review-b", "type": "approval", "depends_on": ["collect"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": False}],
+                "depends_on": ["review-a", "review-b"],
+            },
+        ])
+        by_id = {task["id"]: task for task in tasks}
+        candidates = store._input_candidates(by_id["report"], "findings", by_id, {})
+        self.assertEqual(
+            [item["from_task"] for item in candidates],
+            ["review-a", "review-b"],
+        )
+
     def test_parallel_approval_gates_require_an_explicit_input_source(self):
         tasks = [
             {
