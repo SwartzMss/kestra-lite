@@ -104,6 +104,9 @@ CREATE TABLE IF NOT EXISTS artifact_sources (
     artifact_id INTEGER NOT NULL UNIQUE REFERENCES artifacts(id) ON DELETE CASCADE,
     PRIMARY KEY (task_run_id, source_path, digest)
 );
+CREATE TABLE IF NOT EXISTS explicit_artifacts (
+    artifact_id INTEGER PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS idx_executions_status_created
     ON executions(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_runs_execution
@@ -1531,7 +1534,7 @@ def add_artifact(execution_id, task_run_id, name, path, media_type, size):
     return add_artifacts(execution_id, task_run_id, [(name, path, media_type, size)])[0]
 
 
-def add_artifacts(execution_id, task_run_id, records):
+def add_artifacts(execution_id, task_run_id, records, *, explicit=False):
     with connection(write=True) as db:
         row = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
@@ -1551,7 +1554,25 @@ def add_artifacts(execution_id, task_run_id, records):
             or task["task_type"] not in {"workflow", "workflow_task"}
         ):
             raise Conflict("Artifacts must belong to a running Workflow or Workflow Task.")
-        return [_insert_artifact(db, execution_id, task_run_id, *record) for record in records]
+        artifact_ids = [_insert_artifact(db, execution_id, task_run_id, *record) for record in records]
+        if explicit and artifact_ids:
+            db.executemany(
+                "INSERT OR IGNORE INTO explicit_artifacts (artifact_id) VALUES (?)",
+                [(artifact_id,) for artifact_id in artifact_ids],
+            )
+        return artifact_ids
+
+
+def task_explicit_artifact_ids(task_run_id):
+    with connection() as db:
+        return [
+            row["artifact_id"] for row in db.execute(
+                """SELECT e.artifact_id FROM explicit_artifacts e
+                   JOIN artifacts a ON a.id = e.artifact_id
+                   WHERE a.task_run_id = ? ORDER BY e.artifact_id""",
+                (task_run_id,),
+            )
+        ]
 
 
 def _insert_artifact(db, execution_id, task_run_id, name, path, media_type, size, source_path=None, digest=None):
