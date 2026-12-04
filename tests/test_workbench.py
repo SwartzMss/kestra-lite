@@ -875,6 +875,46 @@ metadata:
         )
         self.assertIn("I/O 声明", task["error"])
 
+
+    def test_declared_output_rearchives_identical_content_when_rewritten(self):
+        self.write_skill_contract(
+            "skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}]
+        )
+        workspace = self.data_dir / "identical-output-workspace"
+        source = workspace / "research" / "findings.json"
+        source.parent.mkdir(parents=True)
+        source.write_text('{"stable":"same content"}', encoding="utf-8")
+        original_stat = source.stat()
+        workflow_id = store.create_workflow("identical named output", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                source.write_text('{"stable":"same content"}', encoding="utf-8")
+                os.utime(
+                    source,
+                    ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 1_000_000_000),
+                )
+                return "collected"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        task = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:collect"
+        )
+        named = json.loads(task["output_json"])["named_outputs"]["findings"]
+        artifact = next(item for item in store.get_artifacts(execution_id) if item["id"] == named["artifact_id"])
+        self.assertEqual(artifact["task_run_id"], task["id"])
+        self.assertEqual(Path(artifact["path"]).read_text(encoding="utf-8"), '{"stable":"same content"}')
+
     def test_declared_output_missing_after_skill_completion_fails_task(self):
         self.write_skill_contract("skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}])
         self.write_skill_contract("skill-document", inputs=[{"name": "findings", "required": True}])
