@@ -25,8 +25,13 @@ def _skill_roots(home):
 
 
 def _parse_frontmatter(markdown, skill_name):
+    markdown = markdown.removeprefix("\ufeff")
     match = FRONTMATTER_RE.match(markdown)
     if not match:
+        if re.match(r"\\A---[ \\t]*\\r?\\n", markdown):
+            raise ValueError(
+                f"Skill '{skill_name}' 的 SKILL.md Frontmatter 缺少结束分隔符。"
+            )
         return {}
     try:
         value = yaml.safe_load(match.group(1))
@@ -150,7 +155,7 @@ def resolve_skill(skill_name, *, home=None):
         if not path.is_file():
             continue
         try:
-            markdown = path.read_text(encoding="utf-8")
+            markdown = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError) as error:
             raise ValueError(f"无法读取 Skill {skill_name} 的 SKILL.md。") from error
         frontmatter = _parse_frontmatter(markdown, skill_name)
