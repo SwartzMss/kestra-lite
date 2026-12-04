@@ -19,6 +19,7 @@ from orchestrator import output_files, skill_review
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.interaction import SkillTurn
 from orchestrator.adapters.agents.prompt import _build_prompt
+from orchestrator.adapters.agents.acp_launch import resolve_permission_mode, build_acp_command
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.api import web as web_module
 from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
@@ -783,6 +784,34 @@ metadata:
             skill_review._load_result(raw)
         )
         self.assertEqual(parsed["rating"], "good")
+
+    def test_ai_skill_review_extracts_json_surrounded_by_prose(self):
+        payload = {
+            "summary": "Review completed",
+            "rating": "good",
+            "findings": [],
+        }
+        raw = "Outputting the review JSON.\n" + json.dumps(payload)
+        parsed = skill_review._load_review_payload(raw)
+        self.assertEqual(parsed["rating"], "good")
+        self.assertEqual(parsed["io_assessment"], {
+            "inputs": "", "outputs": "", "handoff": ""
+        })
+        self.assertEqual(parsed["checks_not_performed"], [])
+
+    def test_ai_skill_review_rejects_ambiguous_multiple_review_objects(self):
+        first = {"summary": "one", "rating": "good", "findings": []}
+        second = {"summary": "two", "rating": "critical", "findings": []}
+        raw = json.dumps(first) + "\n" + json.dumps(second)
+        with self.assertRaisesRegex(RuntimeError, "多个有效 JSON"):
+            skill_review._load_review_payload(raw)
+
+    def test_read_only_sandbox_can_explicitly_use_auto_approval_without_changing_default(self):
+        self.assertEqual(resolve_permission_mode("read-only"), "default")
+        self.assertEqual(resolve_permission_mode("read-only", "auto"), "auto")
+        command = build_acp_command("traecli", "read-only", permission_mode="auto")
+        self.assertEqual(command[:4], ["traecli", "--sandbox", "read-only", "--permission-mode"])
+        self.assertEqual(command[4], "auto")
 
     def test_ai_skill_review_result_requires_structured_valid_json(self):
         valid = {
