@@ -33,6 +33,20 @@ test("legacy Skill output declarations are shown when definitions are not loaded
   task.skill_outputs=[{name:"findings",path:"findings.csv"}];
   assert.deepEqual(displayedOutputFiles(task),["findings.csv"]);
 });
+test("reconcileBindings preserves multiple selected upstream sources for one input",()=>{
+  const tasks=[];
+  const a=newTask(tasks,"skill","source-a");Object.assign(a,{skill:"collect-a",skill_outputs:[{name:"findings",path:"a.json"}]});tasks.push(a);
+  const b=newTask(tasks,"skill","source-b");Object.assign(b,{skill:"collect-b",skill_outputs:[{name:"findings",path:"b.json"}]});tasks.push(b);
+  const consumer=newTask(tasks,"skill","report");Object.assign(consumer,{skill:"write",skill_inputs:[{name:"findings",required:false}],depends_on:["source-a","source-b"]});tasks.push(consumer);
+  const definitions=new Map([["collect-a",{outputs:a.skill_outputs}],["collect-b",{outputs:b.skill_outputs}],["write",{inputs:consumer.skill_inputs}]]);
+  consumer.input_bindings=[
+    {input:"findings",from_task:"source-a",output:"findings"},
+    {input:"findings",from_task:"source-b",output:"findings"},
+  ];
+  reconcileBindings(tasks,definitions);
+  assert.equal(consumer.input_bindings.length,2);
+  assert.deepEqual(consumer.input_bindings.map(item=>item.from_task),["source-a","source-b"]);
+});
 test("new tasks link by stable id and approval has no agent fields",()=>{
   const tasks=example();
   assert.deepEqual(tasks.map(t=>t.depends_on),[[],["task-1"],["task-2"]]);
