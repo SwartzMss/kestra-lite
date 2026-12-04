@@ -33,11 +33,6 @@
   function inputCandidates(tasks, task, inputName, definitions = new Map()) {
     const byId = new Map(tasks.map(item => [item.id, item]));
     const upstream = ancestors(tasks, task.id);
-    const cache = new Map();
-    const getAncestors = id => {
-      if (!cache.has(id)) cache.set(id, ancestors(tasks, id));
-      return cache.get(id);
-    };
     const candidates = [];
     for (const producerId of upstream) {
       const producer = byId.get(producerId);
