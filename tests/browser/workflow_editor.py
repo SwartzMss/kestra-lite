@@ -236,6 +236,16 @@ def run_test():
                 expect(page.locator("#confirmation-form")).to_have_count(0)
                 assert page.evaluate("window.tabPollSentinel") is True
                 execution_url = page.url
+                cancel_button = page.get_by_role("button", name="取消执行")
+                cancel_dialog = page.locator("#cancel-execution-dialog")
+                cancel_button.click()
+                expect(cancel_dialog).to_be_visible()
+                expect(cancel_dialog).to_contain_text("确定取消这次 Execution？")
+                page.keyboard.press("Escape")
+                expect(cancel_dialog).to_be_hidden()
+                cancel_button.click()
+                cancel_dialog.get_by_role("button", name="暂不取消").click()
+                expect(cancel_dialog).to_be_hidden()
                 for tab, panel in (("logs", "#stage-logs"), ("outputs", "#artifact-list")):
                     page.locator(f'a[href="?tab={tab}"]').click()
                     expect(page.locator(panel)).to_be_visible()

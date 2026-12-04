@@ -3,8 +3,8 @@
 {% block actions %}
 <a class="button ghost" href="/executions/{{ execution.id }}?tab={{ tab }}">{{ icon('refresh') }} 刷新</a>
 {% if execution.status in ['queued', 'running', 'awaiting_input'] %}
-<form action="/executions/{{ execution.id }}/cancel" method="post" class="inline-form" onsubmit="return confirm('确定取消这次 Execution 吗？')">
-  <input type="hidden" name="token" value="{{ csrf }}"><button class="danger" type="submit">取消执行</button>
+<form id="cancel-execution-form" action="/executions/{{ execution.id }}/cancel" method="post" class="inline-form">
+  <input type="hidden" name="token" value="{{ csrf }}"><button class="danger" type="submit" aria-haspopup="dialog" aria-controls="cancel-execution-dialog">取消执行</button>
 </form>
 {% elif execution.status == 'cancelling' %}
 <span class="state cancelling"><span class="state-dot"></span>取消中</span>
@@ -41,6 +41,18 @@
     </div>
     <span id="execution-status" class="state {{ 'not_reported' if reporting_incomplete else execution.status }}">{{ '阶段未验证' if reporting_incomplete else statuses[execution.status] }}</span>
   </header>
+  {% if execution.status in ['queued', 'running', 'awaiting_input'] %}
+  <dialog class="surface confirm-dialog" id="cancel-execution-dialog" aria-labelledby="cancel-execution-title" aria-describedby="cancel-execution-description">
+    <div class="form">
+      <h2 id="cancel-execution-title">确定取消这次 Execution？</h2>
+      <p id="cancel-execution-description" class="muted">确认后会向本次 Execution 发送取消请求；正在运行的任务将进入取消流程，尚未执行的步骤不会继续。</p>
+      <div class="confirm-dialog-actions">
+        <button class="ghost" type="button" id="dismiss-cancel-execution" autofocus>暂不取消</button>
+        <button class="danger" type="button" id="confirm-cancel-execution">确认取消</button>
+      </div>
+    </div>
+  </dialog>
+  {% endif %}
   <nav class="section-tabs execution-tabs" aria-label="Execution 详情">
     {% for key, label in tabs.items() %}
     <a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}{% if key == 'overview' and tab != 'overview' %} <span id="overview-approval-hint"{% if execution.status != 'awaiting_input' %} hidden{% endif %}><span class="state awaiting_input">待确认</span></span>{% endif %}</a>
@@ -149,6 +161,23 @@
 (() => {
   const root = document.getElementById("execution-live");
   if (!root) return;
+  const cancelForm = document.getElementById("cancel-execution-form");
+  const cancelDialog = document.getElementById("cancel-execution-dialog");
+  const confirmCancelButton = document.getElementById("confirm-cancel-execution");
+  const dismissCancelButton = document.getElementById("dismiss-cancel-execution");
+  if (cancelForm && cancelDialog && confirmCancelButton && dismissCancelButton) {
+    let cancellationConfirmed = false;
+    cancelForm.addEventListener("submit", event => {
+      if (cancellationConfirmed || typeof cancelDialog.showModal !== "function") return;
+      event.preventDefault();
+      cancelDialog.showModal();
+    });
+    dismissCancelButton.addEventListener("click", () => cancelDialog.close());
+    confirmCancelButton.addEventListener("click", () => {
+      cancellationConfirmed = true;
+      cancelForm.requestSubmit();
+    });
+  }
   const confirmation = document.getElementById("confirmation-form");
   if (confirmation && document.getElementById("revision-feedback-error")) {
     const feedback = confirmation.elements.namedItem("response");
