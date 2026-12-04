@@ -1255,7 +1255,7 @@ metadata:
 
         current = store.get_execution(execution_id)
         self.assertEqual(current["status"], "failed")
-        self.assertIn("empty final message", current["error"])
+        self.assertIn("Empty Skill turn message", current["error"])
         self.assertEqual(store.get_artifacts(execution_id), [])
 
     def test_worker_executes_a_multi_task_workflow(self):
