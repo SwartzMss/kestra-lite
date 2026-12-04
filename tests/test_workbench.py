@@ -1280,6 +1280,29 @@ metadata:
         self.assertIn("模块入口是 main", prompt)
         self.assertIn("梳理模块主线", prompt)
 
+
+    def test_prompt_includes_named_input_paths_and_provenance(self):
+        prompt = _build_prompt({
+            "task_name": "生成报告",
+            "skill_name": "skill-document",
+            "prompt": "根据研究结果生成报告。",
+            "resolved_inputs": [{
+                "name": "findings",
+                "target_path": "/work/.kestra/inputs/task-run-12/findings.json",
+                "from_task": "review",
+                "source_task_id": "collect",
+                "source_task_run_id": 7,
+                "artifact_id": 19,
+                "digest": "abc123",
+            }],
+        }, "python event_cli.py")
+        self.assertIn("findings", prompt)
+        self.assertIn("/work/.kestra/inputs/task-run-12/findings.json", prompt)
+        self.assertIn("Task collect", prompt)
+        self.assertIn("Artifact #19", prompt)
+        self.assertIn("KESTRA_INPUTS", prompt)
+        self.assertIn("KESTRA_INPUT_MANIFEST", prompt)
+
     def test_worker_sigterm_handler_raises_interrupt_for_adapter_cleanup(self):
         from orchestrator.worker import _handle_sigterm
 
