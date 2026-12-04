@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Skill 检查 · Kestra Lite{% endblock %}
+{% block actions %}
+<a class="button ghost" href="/skills">重新检查</a>
+{% endblock %}
+{% block content %}
+<div class="content">
+  <section class="page-heading">
+    <h1>Skill 检查</h1>
+    <p class="muted">检查用户级 Skill 的基础元数据和 Kestra Lite I/O 契约。只读检查，不会执行或修改 Skill。</p>
+  </section>
+  <section class="surface skill-check-summary" aria-label="检查统计">
+    <div><strong>{{ total }}</strong><span>Skill 总数</span></div>
+    <div><strong class="text-success">{{ passed }}</strong><span>通过</span></div>
+    <div><strong class="text-warning">{{ warnings }}</strong><span>警告</span></div>
+    <div><strong class="text-danger">{{ failed }}</strong><span>失败</span></div>
+  </section>
+  <section class="surface skill-check-list">
+    <div class="section-heading"><h2>检查结果</h2><span class="muted">静态规范检查</span></div>
+    {% for skill in skills %}
+    <article class="skill-check-item">
+      <div class="skill-check-header">
+        <div><h3>{{ skill.name }}</h3><p class="muted">Inputs：{{ skill.inputs|length }} · Outputs：{{ skill.outputs|length }}</p></div>
+        {% if skill.status == "passed" %}
+        <span class="state succeeded"><span class="state-dot"></span>通过</span>
+        {% elif skill.status == "warning" %}
+        <span class="state waiting"><span class="state-dot"></span>警告</span>
+        {% else %}
+        <span class="state failed"><span class="state-dot"></span>失败</span>
+        {% endif %}
+      </div>
+      <div class="skill-check-findings">
+        {% for finding in skill.findings %}
+        <div class="skill-check-finding {{ finding.severity }}">
+          {% if finding.severity == "error" %}<span aria-hidden="true">✕</span>
+          {% elif finding.severity == "warning" %}<span aria-hidden="true">!</span>
+          {% elif finding.severity == "success" %}<span aria-hidden="true">✓</span>
+          {% else %}<span aria-hidden="true">·</span>{% endif %}
+          <span>{{ finding.message }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% if skill.inputs %}
+      <div class="skill-check-contract"><strong>Inputs</strong>
+        {% for item in skill.inputs %}<span>{{ item.name }}{% if item.required %}（必需）{% else %}（可选）{% endif %}</span>{% endfor %}
+      </div>
+      {% endif %}
+      {% if skill.outputs %}
+      <div class="skill-check-contract"><strong>Outputs</strong>
+        {% for item in skill.outputs %}<span>{{ item.name }} → {{ item.path }}</span>{% endfor %}
+      </div>
+      {% endif %}
+    </article>
+    {% else %}
+    <p class="empty">没有发现可检查的用户级 Skill。请确认 Skill 位于支持的 skills 目录，且包含 SKILL.md。</p>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}
