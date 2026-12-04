@@ -141,6 +141,16 @@ metadata:
             """outputs:
       - name: CON
         path: reports/result.json""",
+            """outputs:
+      - name: first
+        path: reports/result.json
+      - name: second
+        path: REPORTS/RESULT.JSON""",
+            """outputs:
+      - name: first
+        path: reports
+      - name: second
+        path: reports/result.json""",
             """inputs:
       - name: NUL""",
             """inputs:
