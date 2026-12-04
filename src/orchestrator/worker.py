@@ -84,18 +84,45 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
                 f"Task 输入 '{item['name']}' 与 '{target_names[key]}' 会生成相同文件名：{target_name}"
             )
         target_names[key] = item["name"]
+
     workspace = Path(execution["workspace"]).resolve(strict=True)
     reserved_root = workspace / ".kestra"
     inputs_root = reserved_root / "inputs"
     input_dir = inputs_root / f"task-run-{task_run_id}"
+    manifest_path = inputs_root / f"task-run-{task_run_id}.manifest.json"
+    owner_path = input_dir / ".kestra-inputs-owner"
+    owner_content = f"kestra-lite-task-inputs-v1\n{task_run_id}\n"
     for directory in (reserved_root, inputs_root, input_dir):
         if directory.is_symlink() or directory.resolve() != directory:
             raise RuntimeError("Task 输入目录不能是符号链接或指向 Workspace 之外。")
-    if input_dir.exists():
+
+    existing_input_dir = input_dir.exists()
+    if existing_input_dir:
         if not input_dir.is_dir():
             raise RuntimeError("Task 输入路径不是目录。")
+        if owner_path.is_symlink() or not owner_path.is_file():
+            raise RuntimeError("Task 输入目录已存在且不属于当前 Task Run，拒绝覆盖。")
+        try:
+            owned = owner_path.read_text(encoding="utf-8") == owner_content
+        except (OSError, UnicodeError):
+            owned = False
+        if not owned:
+            raise RuntimeError("Task 输入目录已存在且不属于当前 Task Run，拒绝覆盖。")
+    elif manifest_path.exists():
+        raise RuntimeError("Task 输入清单路径已存在且不属于当前 Task Run，拒绝覆盖。")
+
+    if manifest_path.is_symlink() or manifest_path.resolve() != manifest_path:
+        raise RuntimeError("Task 输入清单路径不能是符号链接或指向 Workspace 之外。")
+    if manifest_path.exists():
+        if not manifest_path.is_file() or not existing_input_dir:
+            raise RuntimeError("Task 输入清单路径已存在且不属于当前 Task Run，拒绝覆盖。")
+        manifest_path.unlink()
+
+    if existing_input_dir:
         shutil.rmtree(input_dir)
-    input_dir.mkdir(parents=True, exist_ok=True)
+    input_dir.mkdir(parents=True, exist_ok=False)
+    with owner_path.open("x", encoding="utf-8") as stream:
+        stream.write(owner_content)
     if input_dir.resolve(strict=True) != input_dir or not input_dir.is_relative_to(workspace):
         raise RuntimeError("Task 输入目录解析到 Workspace 之外。")
 
@@ -146,15 +173,6 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
             "media_type": item["media_type"],
             "size": size,
         })
-    manifest_path = inputs_root / f"task-run-{task_run_id}.manifest.json"
-    if manifest_path.is_symlink() or manifest_path.resolve() != manifest_path:
-        raise RuntimeError("Task 输入清单路径不能是符号链接或指向 Workspace 之外。")
-    if manifest_path.exists():
-        if not manifest_path.is_file():
-            raise RuntimeError("Task 输入清单路径不是普通文件。")
-        # Unlink an existing regular file before recreating it, so a hard link
-        # left by an Agent cannot make the platform overwrite another file.
-        manifest_path.unlink()
     with manifest_path.open("x", encoding="utf-8") as stream:
         stream.write(json.dumps(
             {"task_run_id": task_run_id, "inputs": manifest},
