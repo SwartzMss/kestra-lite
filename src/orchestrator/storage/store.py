@@ -1759,14 +1759,59 @@ def fail_task_run(execution_id, task_run_id, error, *, turn_seconds=None):
                AND status = 'queued'""",
             (execution_id, task_run_id),
         )
-        db.execute(
-            """UPDATE task_runs SET status = 'cancelled',
-               error = 'A previous Workflow Task failed.',
-               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
-               WHERE execution_id = ? AND attempt = ? AND task_type = 'workflow_task'
-               AND status IN ('queued', 'blocked')""",
+        pending_tasks = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ? AND attempt = ?
+               AND task_type = 'workflow_task' AND status IN ('queued', 'blocked')""",
             (execution_id, task["attempt"]),
-        )
+        ).fetchall()
+        all_tasks = db.execute(
+            """SELECT * FROM task_runs WHERE execution_id = ? AND attempt = ?
+               AND task_type = 'workflow_task'""",
+            (execution_id, task["attempt"]),
+        ).fetchall()
+        by_external_id = {
+            row["external_id"].removeprefix("workflow:"): row for row in all_tasks
+        }
+        failed_task_id = db.execute(
+            "SELECT external_id FROM task_runs WHERE id = ?", (task_run_id,)
+        ).fetchone()["external_id"].removeprefix("workflow:")
+
+        def source_depends_on_failed(source_id, visited=None):
+            if source_id == failed_task_id:
+                return True
+            visited = visited or set()
+            if source_id in visited:
+                return False
+            visited.add(source_id)
+            source = by_external_id.get(source_id)
+            if source is None:
+                return False
+            try:
+                dependencies = json.loads(source["input_json"]).get("depends_on", [])
+            except (TypeError, ValueError):
+                return False
+            return any(source_depends_on_failed(item, visited) for item in dependencies)
+
+        for pending_task in pending_tasks:
+            definition = json.loads(pending_task["input_json"] or "{}")
+            missing = [
+                binding for binding in definition.get("input_bindings", [])
+                if source_depends_on_failed(binding.get("from_task", ""))
+            ]
+            if missing:
+                details = "；".join(
+                    f"缺少输入 '{binding['input']}'：上游 Task '{failed_task_id}' "
+                    f"未能成功完成，无法提供输出 '{binding['output']}'。"
+                    for binding in missing
+                )
+            else:
+                details = "A previous Workflow Task failed."
+            db.execute(
+                """UPDATE task_runs SET status = 'cancelled', error = ?,
+                   ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                   WHERE id = ? AND status IN ('queued', 'blocked')""",
+                (details, pending_task["id"]),
+            )
         root = db.execute(
             """SELECT id FROM task_runs WHERE execution_id = ?
                AND external_id = '__workflow__' AND attempt = ? AND status = 'running'""",
