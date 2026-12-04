@@ -43,6 +43,16 @@
         <input type="hidden" name="token" value="{{ csrf }}">
         <button type="submit" class="button secondary">AI Review</button>
       </form>
+      {% if review_history.get(skill.name) %}
+      <div class="skill-review-history">
+        <span class="muted">最近的 AI Review</span>
+        {% for item in review_history.get(skill.name) %}
+        <a href="/skill-checks?review_id={{ item.id }}">
+          {{ item.created_at }} · {% if item.status == "succeeded" %}完成{% elif item.status == "failed" %}失败{% elif item.status == "running" %}运行中{% else %}排队中{% endif %}
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
       {% if skill.inputs %}
       <div class="skill-check-contract"><strong>Inputs</strong>
         {% for item in skill.inputs %}<span>{{ item.name }}{% if item.required %}（必需）{% else %}（可选）{% endif %}</span>{% endfor %}
