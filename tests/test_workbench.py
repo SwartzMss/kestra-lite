@@ -704,7 +704,7 @@ metadata:
                 store.validate_workflow_tasks([{
                     "id": "consume",
                     "skill": "skill-a",
-                    "skill_inputs": [{"name": name, "required": True}],
+                    "skill_inputs": [{"name": name, "required": False}],
                 }])
 
     def test_backend_parallel_approval_candidates_follow_workflow_order(self):
