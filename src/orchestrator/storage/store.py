@@ -446,8 +446,6 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
         if producer["type"] != "skill":
             continue
         for output in producer.get("skill_outputs", []):
-            if output["name"] != input_name:
-                continue
             approvals = [
                 ancestor_id for ancestor_id in by_id
                 if ancestor_id in ancestors
@@ -456,7 +454,7 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
             ]
             # Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
             for source_id in approvals or [producer_id]:
-                candidate = {"input": input_name, "from_task": source_id, "output": input_name}
+                candidate = {"input": input_name, "from_task": source_id, "output": output["name"]}
                 if candidate not in candidates:
                     candidates.append(candidate)
     return candidates
@@ -565,9 +563,10 @@ def validate_workflow_tasks(tasks):
             output_name = binding["output"].strip()
             if not all(TASK_ID_PATTERN.fullmatch(value) for value in (input_name, source_id, output_name)):
                 raise ValueError(f"Task '{task_id}' 的 input binding 名称或来源格式无效。")
-            if input_name in bound_inputs:
-                raise ValueError(f"Task '{task_id}' 的 input '{input_name}' 只能绑定一次。")
-            bound_inputs.add(input_name)
+            binding_key = (input_name, source_id, output_name)
+            if binding_key in bound_inputs:
+                raise ValueError(f"Task '{task_id}' 的 input '{input_name}' 包含重复来源。")
+            bound_inputs.add(binding_key)
             input_bindings.append({
                 "input": input_name, "from_task": source_id, "output": output_name,
             })
@@ -620,7 +619,9 @@ def validate_workflow_tasks(tasks):
                 raise ValueError(f"Task '{task['id']}' 没有声明 Skill 输入，不能配置 input_bindings。")
             continue
         declared = {item["name"]: item for item in task["skill_inputs"]}
-        bindings = {item["input"]: item for item in task.get("input_bindings", [])}
+        bindings = {}
+        for item in task.get("input_bindings", []):
+            bindings.setdefault(item["input"], []).append(item)
         unknown_bindings = set(bindings) - set(declared)
         if unknown_bindings:
             raise ValueError(
@@ -629,23 +630,26 @@ def validate_workflow_tasks(tasks):
         resolved = []
         for input_name, input_definition in declared.items():
             candidates = _input_candidates(task, input_name, by_id, ancestor_cache)
-            selected = bindings.get(input_name)
+            selected = bindings.get(input_name, [])
             if selected:
-                if selected not in candidates:
+                invalid = [item for item in selected if item not in candidates]
+                if invalid:
                     raise ValueError(
-                        f"Task '{task['id']}' 的输入 '{input_name}' 绑定来源无效，必须来自前置依赖中声明同名输出的 Task。"
+                        f"Task '{task['id']}' 的输入 '{input_name}' 绑定来源无效，必须来自前置依赖中声明的输出。"
                     )
-                resolved.append(selected)
-            elif len(candidates) == 1:
-                resolved.append(candidates[0])
-            elif len(candidates) > 1 and input_definition["required"]:
-                raise ValueError(
-                    f"Task '{task['id']}' 的必需输入 '{input_name}' 存在多个候选，请在 Workflow 编辑器中选择来源。"
-                )
-            elif not candidates and input_definition["required"]:
-                raise ValueError(
-                    f"Task '{task['id']}' 的必需输入 '{input_name}' 没有匹配的前置输出。"
-                )
+                resolved.extend(selected)
+            else:
+                exact_matches = [item for item in candidates if item["output"] == input_name]
+                if len(exact_matches) == 1:
+                    resolved.append(exact_matches[0])
+                elif candidates and input_definition["required"]:
+                    raise ValueError(
+                        f"Task '{task['id']}' 的必需输入 '{input_name}' 存在多个候选或非同名文件，请至少选择一个来源。"
+                    )
+                elif not candidates and input_definition["required"]:
+                    raise ValueError(
+                        f"Task '{task['id']}' 的必需输入 '{input_name}' 没有匹配的前置输出。"
+                    )
         if resolved:
             task["input_bindings"] = resolved
         else:
@@ -1017,12 +1021,20 @@ def claim_next_task(execution_id):
                 "".join(Path(artifact["name"]).suffixes)
                 or "".join(Path(declaration.get("path", "")).suffixes)
             )
+            multiple_for_input = sum(
+                1 for item in definition.get("input_bindings", [])
+                if item["input"] == binding["input"]
+            ) > 1
+            materialized_name = (
+                f"{binding['input']}__{binding['from_task']}" if multiple_for_input else binding["input"]
+            )
             target_path = (
                 Path(execution["workspace"]).resolve() / ".kestra" / "inputs"
-                / f"task-run-{ready['id']}" / f"{binding['input']}{suffix}"
+                / f"task-run-{ready['id']}" / f"{materialized_name}{suffix}"
             )
             resolved_inputs.append({
-                "name": binding["input"],
+                "name": materialized_name,
+                "input": binding["input"],
                 "from_task": binding["from_task"],
                 "output": binding["output"],
                 "source_task_id": producer_task_id,

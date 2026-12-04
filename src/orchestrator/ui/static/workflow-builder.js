@@ -39,15 +39,17 @@
       if (!upstream.has(producerId) || producer.type === "approval") continue;
       const contract = definitions.get(producer.skill) || {};
       const outputs = contract.outputs || producer.skill_outputs || [];
-      if (!outputs.some(output => output.name === inputName)) continue;
+      if (!outputs.length) continue;
       const approvals = tasks.filter(gate =>
         upstream.has(gate.id) && gate.type === "approval"
         && gate.depends_on.length === 1 && gate.depends_on[0] === producerId
       ).map(gate => gate.id);
       // Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
       for (const sourceId of approvals.length ? approvals : [producerId]) {
-        if (!candidates.some(item => item.from_task === sourceId && item.output === inputName)) {
-          candidates.push({input: inputName, from_task: sourceId, output: inputName});
+        for (const output of outputs) {
+          if (!candidates.some(item => item.from_task === sourceId && item.output === output.name)) {
+            candidates.push({input: inputName, from_task: sourceId, output: output.name});
+          }
         }
       }
     }
@@ -70,16 +72,22 @@
       if (task.type === "approval") continue;
       const contract = definitions.get(task.skill) || {};
       const inputs = contract.inputs || task.skill_inputs || [];
-      const existing = new Map((task.input_bindings || []).map(binding => [binding.input, binding]));
+      const existing = new Map();
+      for (const binding of task.input_bindings || []) {
+        if (!existing.has(binding.input)) existing.set(binding.input, []);
+        existing.get(binding.input).push(binding);
+      }
       const next = [];
       for (const input of inputs) {
         const candidates = inputCandidates(tasks, task, input.name, definitions);
-        const current = existing.get(input.name);
-        if (current && candidates.some(candidate =>
-          candidate.from_task === current.from_task && candidate.output === current.output)) {
-          next.push(current);
-        } else if (candidates.length === 1) {
-          next.push(candidates[0]);
+        const current = existing.get(input.name) || [];
+        const retained = current.filter(binding => candidates.some(candidate =>
+          candidate.from_task === binding.from_task && candidate.output === binding.output));
+        if (retained.length) {
+          next.push(...retained);
+        } else {
+          const exactMatches = candidates.filter(candidate => candidate.output === input.name);
+          if (exactMatches.length === 1) next.push(exactMatches[0]);
         }
       }
       task.input_bindings = next;
@@ -120,17 +128,22 @@
         const contract = definitions.get(task.skill) || {};
         if (contract.error) return label + "：Skill I/O 声明无效，请先修复 SKILL.md。";
         const inputs = contract.inputs || task.skill_inputs || [];
-        const bindings = new Map((task.input_bindings || []).map(binding => [binding.input, binding]));
+        const bindings = new Map();
+        for (const binding of task.input_bindings || []) {
+          if (!bindings.has(binding.input)) bindings.set(binding.input, []);
+          bindings.get(binding.input).push(binding);
+        }
         for (const input of inputs) {
           const candidates = inputCandidates(tasks, task, input.name, definitions);
-          const binding = bindings.get(input.name);
-          if (binding && !candidates.some(candidate =>
-            candidate.from_task === binding.from_task && candidate.output === binding.output))
+          const selected = bindings.get(input.name) || [];
+          if (selected.some(binding => !candidates.some(candidate =>
+            candidate.from_task === binding.from_task && candidate.output === binding.output)))
             return label + "：输入 " + input.name + " 的来源已失效，请重新选择。";
-          if (input.required && !binding && candidates.length === 0)
+          if (input.required && !selected.length && candidates.length === 0)
             return label + "：必需输入 " + input.name + " 没有匹配的前置输出。";
-          if (input.required && !binding && candidates.length > 1)
-            return label + "：必需输入 " + input.name + " 有多个候选，请选择来源。";
+          if (input.required && !selected.length && candidates.length
+              && !(candidates.length === 1 && candidates[0].output === input.name))
+            return label + "：必需输入 " + input.name + " 至少选择一个来源。";
         }
         if (task.prompt.trim().length > 20000) return label + "：Prompt 不能超过 20000 个字符。";
         if (task.timeout_seconds !== null && (!Number.isInteger(task.timeout_seconds) || task.timeout_seconds < 1 || task.timeout_seconds > 86400))
@@ -300,26 +313,34 @@
           card.append(summary);
           for (const inputDefinition of inputs) {
             const candidates = inputCandidates(tasks, task, inputDefinition.name, skillDefinitions);
-            const current = (task.input_bindings || []).find(item => item.input === inputDefinition.name);
-            if (candidates.length > 1) {
-              const bindingSelect = element("select");
-              bindingSelect.append(new Option(inputDefinition.required ? "选择上游输出来源" : "不绑定（可选）", ""));
-              candidates.forEach(candidate => {
+            const selected = (task.input_bindings || []).filter(item => item.input === inputDefinition.name);
+            if (candidates.length > 1 || (candidates.length === 1 && candidates[0].output !== inputDefinition.name)) {
+              const choices = element("div", undefined, "builder-input-choices");
+              for (const candidate of candidates) {
                 const sourceTask = tasks.find(item => item.id === candidate.from_task);
                 const sourceLabel = sourceTask ? dependencyLabel(sourceTask) : candidate.from_task;
-                bindingSelect.append(new Option(sourceLabel + " · " + candidate.output, candidate.from_task));
-              });
-              bindingSelect.value = current?.from_task || "";
-              bindingSelect.addEventListener("change", () => {
-                task.input_bindings = (task.input_bindings || []).filter(item => item.input !== inputDefinition.name);
-                if (bindingSelect.value) task.input_bindings.push({
-                  input: inputDefinition.name, from_task: bindingSelect.value, output: inputDefinition.name,
+                const wrapper = element("label", undefined, "builder-input-choice");
+                const checkbox = element("input");
+                checkbox.type = "checkbox";
+                checkbox.checked = selected.some(item =>
+                  item.from_task === candidate.from_task && item.output === candidate.output);
+                checkbox.addEventListener("change", () => {
+                  task.input_bindings = (task.input_bindings || []).filter(item =>
+                    item.input !== inputDefinition.name
+                    || item.from_task !== candidate.from_task || item.output !== candidate.output);
+                  if (checkbox.checked) task.input_bindings.push(candidate);
+                  reconcileBindings(tasks, skillDefinitions);
+                  refresh();
                 });
-                reconcileBindings(tasks, skillDefinitions);
-                refresh();
-              });
-              field(card, "输入 " + inputDefinition.name + (inputDefinition.required ? "（必需）" : "（可选）"), bindingSelect,
-                task.id + "-input-" + inputDefinition.name);
+                wrapper.append(checkbox, element("span", sourceLabel + " · " + candidate.output));
+                choices.append(wrapper);
+              }
+              field(card, "输入 " + inputDefinition.name + (inputDefinition.required ? "（必需，可多选）" : "（可选，可多选）"),
+                choices, task.id + "-input-" + inputDefinition.name);
+              card.append(element("small",
+                selected.length ? "已选择 " + selected.length + " 个上游文件" :
+                  inputDefinition.required ? "至少选择一个上游文件" : "未选择（可选输入）",
+                selected.length || !inputDefinition.required ? "muted" : "error-text"));
             } else {
               const message = candidates.length === 1
                 ? "自动绑定：" + dependencyLabel(tasks.find(item => item.id === candidates[0].from_task)) + " · " + inputDefinition.name

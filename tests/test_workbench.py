@@ -524,7 +524,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             [{"input": "findings", "from_task": "source-a", "output": "findings"}],
         )
         consumer["depends_on"] = ["source-a", "source-b"]
-        with self.assertRaisesRegex(ValueError, "多个候选"):
+        with self.assertRaisesRegex(ValueError, "存在多个候选"):
             store.validate_workflow_tasks([producer_a, producer_b, consumer])
         consumer["input_bindings"] = [
             {"input": "findings", "from_task": "source-b", "output": "findings"}
@@ -532,6 +532,69 @@ class WorkbenchStoreTests(unittest.TestCase):
         normalized = store.validate_workflow_tasks([producer_a, producer_b, consumer])
         self.assertEqual(normalized[2]["input_bindings"][0]["from_task"], "source-b")
 
+
+    def test_skill_input_can_bind_multiple_upstream_artifacts(self):
+        producer_a = {
+            "id": "source-a", "skill": "skill-a",
+            "skill_outputs": [{"name": "findings", "path": "a/findings.json"}],
+        }
+        producer_b = {
+            "id": "source-b", "skill": "skill-b",
+            "skill_outputs": [{"name": "findings", "path": "b/findings.json"}],
+        }
+        consumer = {
+            "id": "report", "skill": "skill-document",
+            "skill_inputs": [{"name": "findings", "required": False}],
+            "depends_on": ["source-a", "source-b"],
+            "input_bindings": [
+                {"input": "findings", "from_task": "source-a", "output": "findings"},
+                {"input": "findings", "from_task": "source-b", "output": "findings"},
+            ],
+        }
+        normalized = store.validate_workflow_tasks([producer_a, producer_b, consumer])
+        self.assertEqual(len(normalized[2]["input_bindings"]), 2)
+        self.assertEqual(
+            [item["from_task"] for item in normalized[2]["input_bindings"]],
+            ["source-a", "source-b"],
+        )
+
+    def test_skill_input_can_select_multiple_different_outputs_from_one_upstream(self):
+        producer = {
+            "id": "source", "skill": "skill-a",
+            "skill_outputs": [
+                {"name": "findings", "path": "findings.csv"},
+                {"name": "summary", "path": "summary.json"},
+                {"name": "attachments", "path": "attachments.zip"},
+            ],
+        }
+        consumer = {
+            "id": "report", "skill": "skill-document",
+            "skill_inputs": [{"name": "context", "required": False}],
+            "depends_on": ["source"],
+            "input_bindings": [
+                {"input": "context", "from_task": "source", "output": "findings"},
+                {"input": "context", "from_task": "source", "output": "summary"},
+                {"input": "context", "from_task": "source", "output": "attachments"},
+            ],
+        }
+        normalized = store.validate_workflow_tasks([producer, consumer])
+        self.assertEqual(
+            [item["output"] for item in normalized[1]["input_bindings"]],
+            ["findings", "summary", "attachments"],
+        )
+
+    def test_optional_skill_input_can_remain_unbound_with_multiple_candidates(self):
+        tasks = [
+            {"id": "source-a", "skill": "skill-a",
+             "skill_outputs": [{"name": "findings", "path": "a/findings.json"}]},
+            {"id": "source-b", "skill": "skill-b",
+             "skill_outputs": [{"name": "findings", "path": "b/findings.json"}]},
+            {"id": "report", "skill": "skill-document",
+             "skill_inputs": [{"name": "findings", "required": False}],
+             "depends_on": ["source-a", "source-b"]},
+        ]
+        normalized = store.validate_workflow_tasks(tasks)
+        self.assertNotIn("input_bindings", normalized[2])
 
     def test_same_consumer_skill_contract_is_reused_across_workflows(self):
         skills_root = self.data_dir / ".trae" / "skills"

@@ -33,6 +33,20 @@ test("legacy Skill output declarations are shown when definitions are not loaded
   task.skill_outputs=[{name:"findings",path:"findings.csv"}];
   assert.deepEqual(displayedOutputFiles(task),["findings.csv"]);
 });
+test("reconcileBindings preserves multiple selected upstream sources for one input",()=>{
+  const tasks=[];
+  const a=newTask(tasks,"skill","source-a");Object.assign(a,{skill:"collect-a",skill_outputs:[{name:"findings",path:"a.json"}]});tasks.push(a);
+  const b=newTask(tasks,"skill","source-b");Object.assign(b,{skill:"collect-b",skill_outputs:[{name:"findings",path:"b.json"}]});tasks.push(b);
+  const consumer=newTask(tasks,"skill","report");Object.assign(consumer,{skill:"write",skill_inputs:[{name:"findings",required:false}],depends_on:["source-a","source-b"]});tasks.push(consumer);
+  const definitions=new Map([["collect-a",{outputs:a.skill_outputs}],["collect-b",{outputs:b.skill_outputs}],["write",{inputs:consumer.skill_inputs}]]);
+  consumer.input_bindings=[
+    {input:"findings",from_task:"source-a",output:"findings"},
+    {input:"findings",from_task:"source-b",output:"findings"},
+  ];
+  reconcileBindings(tasks,definitions);
+  assert.equal(consumer.input_bindings.length,2);
+  assert.deepEqual(consumer.input_bindings.map(item=>item.from_task),["source-a","source-b"]);
+});
 test("new tasks link by stable id and approval has no agent fields",()=>{
   const tasks=example();
   assert.deepEqual(tasks.map(t=>t.depends_on),[[],["task-1"],["task-2"]]);
@@ -117,10 +131,23 @@ test("named input candidates include transitive dependencies and approved output
   ]);
   assert.deepEqual(inputCandidates(tasks,c,"findings",definitions),[
     {input:"findings",from_task:"approve",output:"findings"},
+    {input:"findings",from_task:"summarize",output:"summary"},
   ]);
   assert.deepEqual(inputCandidates(tasks,c,"summary",definitions),[
+    {input:"summary",from_task:"approve",output:"findings"},
     {input:"summary",from_task:"summarize",output:"summary"},
   ]);
+});
+test("input candidates expose every declared upstream output for multi-select",()=>{
+  const tasks=[];
+  const source=newTask(tasks,"skill","source");Object.assign(source,{skill:"collect"});tasks.push(source);
+  const consumer=newTask(tasks,"skill","consumer");Object.assign(consumer,{skill:"analyze",depends_on:["source"]});tasks.push(consumer);
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"},{name:"summary"},{name:"attachments"}]}],
+    ["analyze",{inputs:[{name:"findings",required:false}]}],
+  ]);
+  assert.deepEqual(inputCandidates(tasks,consumer,"findings",definitions).map(item=>item.output),
+    ["findings","summary","attachments"]);
 });
 test("Approval only proxies outputs from its direct Skill dependency",()=>{
   const tasks=[];
@@ -154,7 +181,7 @@ test("parallel Approval gates remain distinct input candidates",()=>{
     {input:"findings",from_task:"review-a",output:"findings"},
     {input:"findings",from_task:"review-b",output:"findings"},
   ]);
-  assert.match(validate(tasks,"test",["collect","report"],true,definitions),/多个候选/);
+  assert.match(validate(tasks,"test",["collect","report"],true,definitions),/至少选择一个/);
   report.input_bindings=[{input:"findings",from_task:"review-b",output:"findings"}];
   assert.equal(validate(tasks,"test",["collect","report"],true,definitions),"");
 });
@@ -170,7 +197,7 @@ test("multiple matching outputs require an explicit source for required inputs",
     ["b",{outputs:[{name:"findings"}]}],
     ["c",{inputs:[{name:"findings",required:true}]}],
   ]);
-  assert.match(validate(tasks,"test",["a","b","c"],true,definitions),/多个候选/);
+  assert.match(validate(tasks,"test",["a","b","c"],true,definitions),/至少选择一个/);
   c.input_bindings=[{input:"findings",from_task:"b",output:"findings"}];
   assert.equal(validate(tasks,"test",["a","b","c"],true,definitions),"");
 });
