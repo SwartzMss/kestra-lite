@@ -202,7 +202,7 @@ def skills_for_workspace():
     return {"skills": list_skill_names(), "definitions": list_skill_definitions()}
 
 
-@app.get("/skills")
+@app.get("/skill-checks")
 def skill_checks_page(request: Request):
     results = validate_skills()
     return templates.TemplateResponse(
