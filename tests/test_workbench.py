@@ -859,6 +859,26 @@ metadata:
         task = next(row for row in store.get_task_runs(execution_id) if row["external_id"] == "workflow:collect")
         self.assertIn("I/O 声明", task["error"])
 
+
+    def test_worker_requires_resaving_legacy_workflow_when_skill_adds_contract(self):
+        self.write_skill_contract(
+            "skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}]
+        )
+        workspace = self.data_dir / "legacy-contract-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("legacy without contract snapshot", [
+            {"id": "collect", "skill": "skill-a"},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        with patch("orchestrator.worker.get_agent_adapter", side_effect=AssertionError("Agent must not start")):
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+        task = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:collect"
+        )
+        self.assertIn("I/O 声明", task["error"])
+
     def test_declared_output_missing_after_skill_completion_fails_task(self):
         self.write_skill_contract("skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}])
         self.write_skill_contract("skill-document", inputs=[{"name": "findings", "required": True}])
