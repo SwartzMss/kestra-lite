@@ -139,10 +139,17 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
     manifest_path = inputs_root / f"task-run-{task_run_id}.manifest.json"
     if manifest_path.is_symlink() or manifest_path.resolve() != manifest_path:
         raise RuntimeError("Task 输入清单路径不能是符号链接或指向 Workspace 之外。")
-    manifest_path.write_text(
-        json.dumps({"task_run_id": task_run_id, "inputs": manifest}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    if manifest_path.exists():
+        if not manifest_path.is_file():
+            raise RuntimeError("Task 输入清单路径不是普通文件。")
+        # Unlink an existing regular file before recreating it, so a hard link
+        # left by an Agent cannot make the platform overwrite another file.
+        manifest_path.unlink()
+    with manifest_path.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(
+            {"task_run_id": task_run_id, "inputs": manifest},
+            ensure_ascii=False, indent=2,
+        ))
     return str(input_dir), str(manifest_path)
 
 
