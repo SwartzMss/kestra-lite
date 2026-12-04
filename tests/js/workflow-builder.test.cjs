@@ -131,6 +131,7 @@ test("named input candidates include transitive dependencies and approved output
   ]);
   assert.deepEqual(inputCandidates(tasks,c,"findings",definitions),[
     {input:"findings",from_task:"approve",output:"findings"},
+    {input:"findings",from_task:"summarize",output:"summary"},
   ]);
   assert.deepEqual(inputCandidates(tasks,c,"summary",definitions),[
     {input:"summary",from_task:"summarize",output:"summary"},
