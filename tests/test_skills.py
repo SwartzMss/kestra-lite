@@ -138,6 +138,9 @@ metadata:
             """outputs:
       - name: result
         path: reports/CON.txt""",
+            """outputs:
+      - name: CON
+        path: reports/result.json""",
             """inputs:
       - name: NUL""",
             """inputs:
