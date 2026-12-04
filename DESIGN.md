@@ -123,8 +123,8 @@ Task 成功前，Worker 将声明的 output path 合并到文件归档规则，�
 1. 校验 Artifact 属于当前 Execution，且归档文件路径在 Execution Artifact 根目录内。
 2. 重新计算 SHA-256 和大小，防止归档内容变化。
 3. 复制到 Workspace 的 \`.kestra/inputs/task-run-<task_run_id>/\`。
-4. 写入 \`manifest.json\`，记录输入名称、来源 Task Run、Artifact ID、摘要和媒体类型。
-5. 设置 \`KESTRA_INPUTS\` 与 \`KESTRA_INPUT_MANIFEST\`，并在首轮 Prompt 中列出输入路径和来源。
+4. 在输入目录旁写入 \`task-run-<task_run_id>.manifest.json\`，记录输入名称、来源 Task Run、Artifact ID、摘要和媒体类型，避免与用户声明的 \`manifest.json\` 输入文件冲突。
+5. 设置 \`KESTRA_INPUTS\` 与 \`KESTRA_INPUT_MANIFEST\`，并在每轮 Prompt 中列出输入路径和来源。
 
 输入副本按 Task Run 隔离，归档 Artifact 不会直接暴露给 Agent 写入。平台保留 \`.kestra/\` 目录，文件输出扫描不得收集该目录。
 
