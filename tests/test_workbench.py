@@ -692,7 +692,7 @@ metadata:
         ))
 
     def test_skill_validation_page_and_api_routes_are_registered(self):
-        response = web_module.skill_checks_page(Request({"type": "http", "method": "GET", "path": "/skills", "headers": []}))
+        response = web_module.skill_checks_page(Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []}))
         self.assertEqual(response.template.name, "skills.html")
         self.assertEqual(response.context["total"], len(web_module.validate_skills()))
         self.assertEqual(web_module.skill_checks_api()["skills"], web_module.validate_skills())
@@ -2778,7 +2778,7 @@ metadata:
         self.assertTrue((UI_DIR / "templates" / "workflows.html").is_file())
         paths = {route.path for route in app.routes}
         expected = {
-            "/", "/workflows", "/skills", "/api/skills/checks", "/executions/{execution_id}",
+            "/", "/workflows", "/skills", "/skill-checks", "/api/skills/checks", "/executions/{execution_id}",
             "/workflows/{workflow_id}/executions",
             "/api/executions/{execution_id}/events",
             "/api/executions/{execution_id}/snapshot",
