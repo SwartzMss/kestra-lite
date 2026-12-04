@@ -667,6 +667,51 @@ metadata:
         )
 
 
+
+    def test_worker_hands_named_output_file_to_next_skill(self):
+        workspace = self.data_dir / "worker-handoff-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("worker named handoff", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["collect"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+
+        class FakeAdapter:
+            received = None
+
+            def run(self, execution, on_output):
+                if execution["skill_name"] == "skill-a":
+                    output = workspace / "research" / "findings.json"
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    output.write_text('{"topic":"agent workflows"}', encoding="utf-8")
+                    return "collected"
+                inputs = Path(execution["inputs_path"])
+                self.received = {
+                    "content": (inputs / "findings.json").read_text(encoding="utf-8"),
+                    "manifest": json.loads(Path(execution["input_manifest_path"]).read_text(encoding="utf-8")),
+                }
+                return "report generated"
+
+        adapter = FakeAdapter()
+        with patch("orchestrator.worker.get_agent_adapter", return_value=adapter):
+            execute(store.claim())
+
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual(adapter.received["content"], '{"topic":"agent workflows"}')
+        self.assertEqual(adapter.received["manifest"]["inputs"][0]["name"], "findings")
+        runs = store.get_task_runs(execution_id)
+        report = next(row for row in runs if row["external_id"] == "workflow:report")
+        output = json.loads(report["output_json"])
+        self.assertEqual(output["text"], "report generated")
+
     def test_declared_output_missing_after_skill_completion_fails_task(self):
         workspace = self.data_dir / "missing-output-workspace"
         workspace.mkdir()
