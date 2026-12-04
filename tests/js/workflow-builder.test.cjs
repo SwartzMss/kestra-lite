@@ -1,6 +1,6 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
-const {newTask,moveTask,dependents,ancestors,inputCandidates,reconcileBindings,topology,validate,serialize,graphLayout,dependencyLabel}=require("../../src/orchestrator/ui/static/workflow-builder.js");
+const {newTask,moveTask,dependents,ancestors,inputCandidates,reconcileBindings,topology,validate,serialize,graphLayout,dependencyLabel,declaredOutputPaths,displayedOutputFiles,extraOutputFiles}=require("../../src/orchestrator/ui/static/workflow-builder.js");
 function example(){
   const tasks=[];
   const a=newTask(tasks,"skill","task-1"); Object.assign(a,{skill:"collect",prompt:"collect"});tasks.push(a);
@@ -8,6 +8,31 @@ function example(){
   const b=newTask(tasks,"skill","task-3"); Object.assign(b,{skill:"write",prompt:"write"});tasks.push(b);
   return tasks;
 }
+test("declared Skill output paths appear in output files without losing named I/O contracts",()=>{
+  const task=newTask([],"skill","producer");
+  Object.assign(task,{skill:"kestra-io-producer",output_files:["*.xlsx"]});
+  const contract={outputs:[
+    {name:"findings",path:"io-demo/findings.csv"},
+    {name:"summary",path:"reports/summary.json"},
+    {name:"findings-copy",path:"io-demo/findings.csv"},
+  ]};
+  assert.deepEqual(declaredOutputPaths(contract,task),[
+    "io-demo/findings.csv","reports/summary.json",
+  ]);
+  assert.deepEqual(displayedOutputFiles(task,contract),[
+    "io-demo/findings.csv","reports/summary.json","*.xlsx",
+  ]);
+  assert.deepEqual(extraOutputFiles(
+    "io-demo/findings.csv\\nreports/summary.json\\n*.xlsx\\n*.xlsx",
+    contract,task
+  ),["*.xlsx"]);
+  assert.deepEqual(JSON.parse(serialize([task]))[0].output_files,["*.xlsx"]);
+});
+test("legacy Skill output declarations are shown when definitions are not loaded",()=>{
+  const task=newTask([],"skill","legacy");
+  task.skill_outputs=[{name:"findings",path:"findings.csv"}];
+  assert.deepEqual(displayedOutputFiles(task),["findings.csv"]);
+});
 test("new tasks link by stable id and approval has no agent fields",()=>{
   const tasks=example();
   assert.deepEqual(tasks.map(t=>t.depends_on),[[],["task-1"],["task-2"]]);
