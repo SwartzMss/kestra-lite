@@ -697,6 +697,50 @@ metadata:
             for item in results["broken-skill"]["findings"]
         ))
 
+    def test_skill_validation_checks_local_resource_links_and_images(self):
+        skill_dir = self.data_dir / ".trae" / "skills" / "linked-skill"
+        (skill_dir / "references").mkdir(parents=True)
+        (skill_dir / "images").mkdir()
+        (skill_dir / "references" / "guide.md").write_text("# Guide\\n", encoding="utf-8")
+        (skill_dir / "images" / "logo.png").write_bytes(b"image")
+        (skill_dir / "SKILL.md").write_text(
+            "---\\nname: linked-skill\\ndescription: Skill with local resources\\n---\\n"
+            "[Guide](references/guide.md)\\n"
+            "![Logo](images/logo.png)\\n"
+            "[External](https://example.com/docs)\\n"
+            "[Missing](references/missing.md)\\n"
+            "[Escape](../outside.md)\\n",
+            encoding="utf-8",
+        )
+
+        result = next(
+            item for item in web_module.validate_skills()
+            if item["name"] == "linked-skill"
+        )
+        codes = [item["code"] for item in result["findings"]]
+        self.assertEqual(codes.count("resource_missing"), 1)
+        self.assertEqual(codes.count("resource_path_unsafe"), 1)
+        self.assertNotIn("resource_not_file", codes)
+        self.assertEqual(result["status"], "failed")
+
+    def test_skill_validation_ignores_external_and_fragment_only_links(self):
+        skill_dir = self.data_dir / ".trae" / "skills" / "external-links"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\\nname: external-links\\ndescription: External links are allowed\\n---\\n"
+            "[External](https://example.com/docs) [Anchor](#section) [Email](mailto:test@example.com)\\n",
+            encoding="utf-8",
+        )
+        result = next(
+            item for item in web_module.validate_skills()
+            if item["name"] == "external-links"
+        )
+        self.assertEqual(result["status"], "passed")
+        self.assertFalse(any(
+            item["code"].startswith("resource_")
+            for item in result["findings"]
+        ))
+
     def test_skill_validation_page_and_api_routes_are_registered(self):
         response = web_module.skill_checks_page(Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []}))
         self.assertEqual(response.template.name, "skills.html")
