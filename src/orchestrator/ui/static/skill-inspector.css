@@ -97,6 +97,7 @@
 .inspector-identity .inspector-skill-icon { flex-basis: 3rem; block-size: 3rem; background: var(--accent-soft); }
 .inspector-identity .inspector-skill-icon .icon { inline-size: 1.45rem; block-size: 1.45rem; }
 .inspector-detail-header button { min-block-size: 2.75rem; }
+.inspector-recent-review { display: inline-flex; align-items: center; gap: .25rem; margin-inline-start: .5rem; min-block-size: 2rem; font-size: .85rem; }
 .inspector-tabs { margin: 0; padding: .25rem var(--inspector-pad) .5rem; border-radius: 0; }
 .inspector-tabs a { min-block-size: 2.4rem; }
 .inspector-static, .inspector-reviews { display: grid; gap: 1.35rem; padding: var(--inspector-pad); }
@@ -134,12 +135,14 @@
 .inspector-reviews .skill-ai-review-top h3 { margin: 0; font-size: 1.2rem; }
 .inspector-reviews .skill-review-findings > .section-heading { padding-inline: 0; }
 .inspector-reviews .skill-review-footer { margin-block-start: .65rem; }
-.inspector-reviews .skill-ai-review + .inspector-review-history { border-block-start: 1px solid var(--line); padding-block-start: 1rem; }
-.inspector-history-list { border: 1px solid var(--line); border-radius: .85rem; }
+.inspector-review-history + .skill-ai-review { border-block-start: 1px solid var(--line); padding-block-start: 1rem; }
+.inspector-history-list { border: 1px solid var(--line); border-radius: .85rem; max-block-size: 12rem; overflow: auto; }
 .inspector-history-list a { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .65rem .85rem; color: var(--text); text-decoration: none; }
+.inspector-history-list a:focus-visible { outline-offset: -3px; }
 .inspector-history-list a:is(:hover, [aria-current]) { border-radius: .7rem; background: var(--surface-hover); color: var(--link); }
 .inspector-history-list a > span:first-child { display: flex; align-items: center; gap: .5rem; }
 .inspector-history-list a .icon { color: var(--link); }
+.inspector-review-pagination { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; margin-block-start: .65rem; color: var(--muted); }
 
 @container skill-inspector (width >= 46rem) {
   .inspector-layout { grid-template-columns: clamp(15rem, 24%, 21rem) minmax(0, 1fr); }

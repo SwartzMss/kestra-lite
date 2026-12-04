@@ -920,6 +920,24 @@ metadata:
             self.assertEqual(historical.context["selected_name"], "removed-skill")
             self.assertEqual(historical.context["view"], "review")
 
+    def test_skill_inspector_opens_latest_review_and_pages_saved_history(self):
+        request = Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []})
+        skill = {"name": "demo-skill", "status": "passed", "inputs": [], "outputs": [], "findings": []}
+        for index in range(12):
+            review_id = f"saved-review-{index}"
+            store.create_skill_review(review_id, skill["name"], "SKILL.md")
+            store.fail_skill_review(review_id, "Example test result")
+        with patch.object(web_module, "validate_skills", return_value=[skill]):
+            checks = web_module.skill_checks_page(request)
+            self.assertIn("查看最近审查", checks.body.decode("utf-8"))
+            self.assertIsNone(checks.context["review"])
+            latest = web_module.skill_checks_page(request, view="review")
+            self.assertEqual(latest.context["review"]["id"], "saved-review-11")
+            self.assertTrue(latest.context["has_more_reviews"])
+            older = web_module.skill_checks_page(request, review_id="saved-review-0", review_page=2)
+            self.assertEqual([item["id"] for item in older.context["review_history"]], ["saved-review-1", "saved-review-0"])
+            self.assertEqual(older.context["review"]["id"], "saved-review-0")
+
     def test_workflow_rejects_windows_path_aliases_in_skill_contracts(self):
         invalid_definitions = [
             [{

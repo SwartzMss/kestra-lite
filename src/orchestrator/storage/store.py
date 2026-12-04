@@ -2496,12 +2496,13 @@ def get_skill_review(review_id):
     return result
 
 
-def list_skill_reviews(skill_name, limit=5):
+def list_skill_reviews(skill_name, limit=5, *, offset=0):
     with connection() as db:
         rows = db.execute(
             """SELECT id, skill_name, status, error, created_at, started_at, ended_at, result_json
-               FROM skill_reviews WHERE skill_name = ? ORDER BY created_at DESC LIMIT ?""",
-            (skill_name, max(1, min(int(limit), 20))),
+               FROM skill_reviews WHERE skill_name = ?
+               ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?""",
+            (skill_name, max(1, min(int(limit), 20)), offset),
         ).fetchall()
     results = []
     for row in rows:

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Skill 检查 · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=2">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3">{% endblock %}
 {% block actions %}
 <a class="button ghost" href="/skill-checks{% if selected %}?{{ {'skill': selected.name, 'q': query}|urlencode }}{% endif %}">{{ icon('refresh') }} 重新检查</a>
 {% endblock %}
@@ -65,19 +65,22 @@
           <div><h2 id="inspector-selected-title">{{ selected_name }}</h2>
           {% if selected %}
           <span class="state {{ status_styles[selected.status] }}"><span class="state-dot"></span>静态检查{{ status_labels[selected.status] }}</span>
+          {% if view == "checks" and review_history %}
+          <a class="inspector-recent-review" href="/skill-checks?{{ selected_params|urlencode }}&amp;view=review">{{ icon('clock') }} 查看最近审查</a>
+          {% endif %}
           {% else %}<span class="muted">该 Skill 目前不在安装列表中</span>{% endif %}</div>
         </div>
         {% if selected %}
         <form method="post" action="/skill-checks/{{ selected.name }}/ai-review">
           <input type="hidden" name="token" value="{{ csrf }}">
-          <button type="submit" class="primary">{{ icon('play') }} 运行 AI 审查</button>
+          <button type="submit" class="primary">{{ icon('play') }} 发起 AI 审查</button>
         </form>
         {% endif %}
       </header>
       {% if selected %}
       <nav class="section-tabs inspector-tabs" aria-label="Skill 详情">
         <a href="/skill-checks?{{ selected_params|urlencode }}" {% if view == "checks" %}aria-current="page"{% endif %}>静态检查</a>
-        <a href="/skill-checks?{{ selected_params|urlencode }}&amp;view=review" {% if view == "review" %}aria-current="page"{% endif %}>AI 审查</a>
+        <a href="/skill-checks?{{ selected_params|urlencode }}&amp;view=review" {% if view == "review" %}aria-current="page"{% endif %}>AI 审查记录</a>
       </nav>
       {% endif %}
 
@@ -118,23 +121,32 @@
       </div>
       {% else %}
       <div class="inspector-reviews">
-        {% if review %}
-        {% include "skill_review_report.html" %}
-        {% endif %}
         <section class="inspector-review-history" aria-labelledby="inspector-history-title">
-          <div class="inspector-section-title"><h3 id="inspector-history-title">最近审查</h3></div>
+          <div class="inspector-section-title"><h3 id="inspector-history-title">审查记录</h3></div>
           {% if review_history %}
           <ul class="inspector-history-list">
             {% for item in review_history %}
-            {% set review_params = {'review_id': item.id, 'q': query} if query else {'review_id': item.id} %}
+            {% set review_params = {'review_id': item.id, 'q': query, 'review_page': review_page} %}
             <li><a href="/skill-checks?{{ review_params|urlencode }}" {% if review and item.id == review.id %}aria-current="page"{% endif %}>
               <span>{{ icon('clock') }} {{ item.created_at|beijing_time }}</span>
               <span class="state {{ item.status }}">{{ {"succeeded": "已完成", "failed": "失败", "running": "审查中", "queued": "排队中"}.get(item.status, item.status) }}</span>
             </a></li>
             {% endfor %}
           </ul>
-          {% else %}<p class="inspector-empty">还没有审查记录。可以运行 AI 审查来分析这个 Skill 的设计。</p>{% endif %}
+          {% elif review_page == 1 %}<p class="inspector-empty">还没有审查记录。</p>
+          {% else %}<p class="inspector-empty">此页没有审查记录。</p>{% endif %}
+          {% if review_page > 1 or has_more_reviews %}
+          <nav class="inspector-review-pagination" aria-label="审查记录分页">
+            {% set history_url = '/skill-checks?' ~ (selected_params|urlencode) ~ '&view=review&review_page=' %}
+            {% if review_page > 1 %}<a class="button ghost" href="{{ history_url }}{{ review_page - 1 }}">上一页</a>{% endif %}
+            <span>第 {{ review_page }} 页</span>
+            {% if has_more_reviews %}<a class="button ghost" href="{{ history_url }}{{ review_page + 1 }}">下一页</a>{% endif %}
+          </nav>
+          {% endif %}
         </section>
+        {% if review %}
+        {% include "skill_review_report.html" %}
+        {% endif %}
       </div>
       {% endif %}
     </section>
