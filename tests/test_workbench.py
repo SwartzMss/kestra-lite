@@ -715,6 +715,12 @@ metadata:
                     {"name": "Findings", "required": False},
                 ],
             }])
+        with self.assertRaises(ValueError):
+            store.validate_workflow_tasks([{
+                "id": "produce",
+                "skill": "skill-a",
+                "skill_outputs": [{"name": "CON", "path": "reports/result.json"}],
+            }])
 
     def test_backend_parallel_approval_candidates_follow_workflow_order(self):
         tasks = store.validate_workflow_tasks([
