@@ -47,6 +47,25 @@ class WorkbenchStoreTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
+
+    def write_skill_contract(self, skill_name, *, inputs=None, outputs=None):
+        lines = ["---", f"name: {skill_name}", "metadata:", "  kestra_lite:"]
+        if inputs:
+            lines.append("    inputs:")
+            for item in inputs:
+                lines.append(f"      - name: {item['name']}")
+                lines.append(f"        required: {'true' if item.get('required', True) else 'false'}")
+        if outputs:
+            lines.append("    outputs:")
+            for item in outputs:
+                lines.append(f"      - name: {item['name']}")
+                lines.append(f"        path: {item['path']}")
+        lines.extend(["---", f"# {skill_name}", ""])
+        path = self.data_dir / ".trae" / "skills" / skill_name / "SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
     def tearDown(self):
         for item in reversed(self.patches):
             item.stop()
@@ -738,6 +757,8 @@ metadata:
 
 
     def test_worker_hands_named_output_file_to_next_skill(self):
+        self.write_skill_contract("skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}])
+        self.write_skill_contract("skill-document", inputs=[{"name": "findings", "required": True}])
         workspace = self.data_dir / "worker-handoff-workspace"
         workspace.mkdir()
         workflow_id = store.create_workflow("worker named handoff", [
@@ -814,6 +835,8 @@ metadata:
         self.assertIn("I/O 声明", task["error"])
 
     def test_declared_output_missing_after_skill_completion_fails_task(self):
+        self.write_skill_contract("skill-a", outputs=[{"name": "findings", "path": "research/findings.json"}])
+        self.write_skill_contract("skill-document", inputs=[{"name": "findings", "required": True}])
         workspace = self.data_dir / "missing-output-workspace"
         workspace.mkdir()
         workflow_id = store.create_workflow("missing named output", [
@@ -1332,8 +1355,8 @@ metadata:
         self.assertIn("/work/.kestra/inputs/task-run-12/findings.json", prompt)
         self.assertIn("Task collect", prompt)
         self.assertIn("Artifact #19", prompt)
-        self.assertIn("KESTRA_INPUTS", prompt)
-        self.assertIn("KESTRA_INPUT_MANIFEST", prompt)
+        self.assertIn("请优先读取", prompt)
+        self.assertIn("不要修改输入副本", prompt)
 
     def test_worker_sigterm_handler_raises_interrupt_for_adapter_cleanup(self):
         from orchestrator.worker import _handle_sigterm
