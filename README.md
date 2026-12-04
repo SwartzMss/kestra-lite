@@ -117,9 +117,9 @@ message 是 Skill 所要求的业务正文，保持原格式；不改变交付�
 
 ### Skill 输入输出声明
 
-Skill 可在 SKILL.md Frontmatter 的 \`metadata.kestra_lite\` 中声明具名文件输入和输出：
+Skill 可在 SKILL.md Frontmatter 的 `metadata.kestra_lite` 中声明具名文件输入和输出：
 
-\`\`\`yaml
+```yaml
 ---
 name: research-collect
 description: 收集并整理技术资料
@@ -132,11 +132,11 @@ metadata:
       - name: findings
         path: research/findings.json
 ---
-\`\`\`
+```
 
 消费 Skill 声明同名输入：
 
-\`\`\`yaml
+```yaml
 ---
 name: report-generate
 description: 根据研究资料生成报告
@@ -149,14 +149,14 @@ metadata:
       - name: report
         path: output/report.md
 ---
-\`\`\`
+```
 
-- \`inputs[].name\` 与上游 \`outputs[].name\` 按名称匹配；\`required\` 默认 \`true\`。
-- \`outputs[].path\` 是 Workspace 内的精确相对文件路径，不支持通配符、绝对路径或 \`.kestra/\` 保留目录。
+- `inputs[].name` 与上游 `outputs[].name` 按名称匹配；`required` 默认 `true`。
+- `outputs[].path` 是 Workspace 内的精确相对文件路径，不支持通配符、绝对路径或 `.kestra/` 保留目录。
 - 一个前置输出候选会自动绑定；多个候选时在 Workflow 编辑器中选择来源；必需输入没有候选时不能保存 Workflow。可选输入可以不绑定。
 - 匹配范围为 DAG 中所有传递前置节点。若输出经过 Approval，绑定到最近的审批节点，运行时解析为该审批实际批准的 Task Run 产物。
-- 声明的输出文件必须由当前 Task Run 生成并成功归档，否则该 Skill Task 失败。旧的 \`output_files\` 仍可用于额外归档匹配文件，但不构成必需输出契约。
-- 下游启动前，平台按已绑定的 Artifact ID 和内容摘要，将文件复制到 Workspace 的 \`.kestra/inputs/task-run-<id>/\`。Agent 通过 \`KESTRA_INPUTS\` 和 \`KESTRA_INPUT_MANIFEST\` 读取；输入副本不应修改。
+- 声明的输出文件必须由当前 Task Run 生成并成功归档，否则该 Skill Task 失败。旧的 `output_files` 仍可用于额外归档匹配文件，但不构成必需输出契约。
+- 下游启动前，平台按已绑定的 Artifact ID 和内容摘要，将文件复制到 Workspace 的 `.kestra/inputs/task-run-<id>/`。Agent 通过 `KESTRA_INPUTS` 和 `KESTRA_INPUT_MANIFEST` 读取；输入副本不应修改。
 - 执行记录保存实际输入的来源 Task Run、Artifact ID 和摘要。Approval、退回重跑以及成功 Task 复用都按具体产物版本交接，不按文件名寻找“最新文件”。
 - 未声明 I/O 的旧 Skill 保持原有文本输出和 Artifact 引用传递方式，不要求修改。
 
