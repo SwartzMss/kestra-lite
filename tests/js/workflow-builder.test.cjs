@@ -62,6 +62,59 @@ test("blank names use Skill name; duplicate names have stable dependency labels"
   assert.notEqual(dependencyLabel(tasks[0]),dependencyLabel(tasks[2]));
   assert.equal(dependencyLabel(tasks[0]),"collect (task-1)");
 });
+
+test("named inputs auto-bind one matching upstream output",()=>{
+  const tasks=[];
+  const a=newTask(tasks,"skill","collect"); Object.assign(a,{skill:"collect"});
+  const b=newTask(tasks,"skill","report"); Object.assign(b,{skill:"report"});
+  tasks.push(a,b);
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"}]}],
+    ["report",{inputs:[{name:"findings",required:true}]}],
+  ]);
+  reconcileBindings(tasks,definitions);
+  assert.deepEqual(b.input_bindings,[{input:"findings",from_task:"collect",output:"findings"}]);
+  assert.equal(validate(tasks,"test",["collect","report"],true,definitions),"");
+  assert.deepEqual(JSON.parse(serialize(tasks))[1].input_bindings,b.input_bindings);
+});
+test("named input candidates include transitive dependencies and approved outputs",()=>{
+  const tasks=[];
+  const a=newTask(tasks,"skill","collect"); Object.assign(a,{skill:"collect"});
+  const gate=newTask(tasks,"approval","approve");
+  const b=newTask(tasks,"skill","summarize"); Object.assign(b,{skill:"summarize"});
+  const c=newTask(tasks,"skill","report"); Object.assign(c,{skill:"report"});
+  tasks.push(a,gate,b,c);
+  gate.depends_on=["collect"];
+  b.depends_on=["approve"];
+  c.depends_on=["summarize"];
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"}]}],
+    ["summarize",{outputs:[{name:"summary"}]}],
+    ["report",{inputs:[{name:"findings",required:true},{name:"summary",required:true}]}],
+  ]);
+  assert.deepEqual(inputCandidates(tasks,c,"findings",definitions),[
+    {input:"findings",from_task:"approve",output:"findings"},
+  ]);
+  assert.deepEqual(inputCandidates(tasks,c,"summary",definitions),[
+    {input:"summary",from_task:"summarize",output:"summary"},
+  ]);
+});
+test("multiple matching outputs require an explicit source for required inputs",()=>{
+  const tasks=[];
+  const a=newTask(tasks,"skill","a"); Object.assign(a,{skill:"a"});
+  const b=newTask(tasks,"skill","b"); Object.assign(b,{skill:"b"});
+  const c=newTask(tasks,"skill","c"); Object.assign(c,{skill:"c"});
+  c.depends_on=["a","b"]; tasks.push(a,b,c);
+  const definitions=new Map([
+    ["a",{outputs:[{name:"findings"}]}],
+    ["b",{outputs:[{name:"findings"}]}],
+    ["c",{inputs:[{name:"findings",required:true}]}],
+  ]);
+  assert.match(validate(tasks,"test",["a","b","c"],true,definitions),/多个候选/);
+  c.input_bindings=[{input:"findings",from_task:"b",output:"findings"}];
+  assert.equal(validate(tasks,"test",["a","b","c"],true,definitions),"");
+});
+
 test("graph edges have distinct paths and long edges have distinct side lanes",()=>{
   const tasks=example();
   const d=newTask(tasks,"skill","task-4"); d.depends_on=["task-3","task-1","task-2"];tasks.push(d);
