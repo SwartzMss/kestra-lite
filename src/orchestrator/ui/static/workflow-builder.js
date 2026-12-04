@@ -426,9 +426,9 @@
     graph.append(svg);
   }
   function updateViews() {
+    reconcileBindings(tasks, skillDefinitions);
     const json = serialize(tasks);
     get("workflow-tasks").value = json;
-    reconcileBindings(tasks, skillDefinitions);
     const issue = validate(tasks, name.value, skills, scanned, skillDefinitions);
     const status = get("builder-validation");
     status.textContent = validationRequested && !saving ? issue : "";
@@ -477,7 +477,8 @@
     if (saving) return;
     validationRequested = true;
     errorNode.hidden = true;
-    if (validate(tasks,name.value,skills,scanned)) {
+    reconcileBindings(tasks, skillDefinitions);
+    if (validate(tasks,name.value,skills,scanned,skillDefinitions)) {
       updateViews();
       get("builder-validation").scrollIntoView({block:"center"});
       return;
