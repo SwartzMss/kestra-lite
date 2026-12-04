@@ -96,6 +96,7 @@ def _parse_contract_items(items, skill_name, kind):
         raise ValueError(f"Skill '{skill_name}' 的 kestra_lite.{kind} 必须是列表。")
     result = []
     names = set()
+    output_paths = set()
     allowed = {"name", "required"} if kind == "inputs" else {"name", "path"}
     for index, item in enumerate(items):
         if not isinstance(item, dict):
@@ -116,7 +117,17 @@ def _parse_contract_items(items, skill_name, kind):
                 raise ValueError(f"Skill '{skill_name}' 的 input '{name}' required 必须是布尔值。")
             result.append({"name": name, "required": required})
         else:
-            result.append({"name": name, "path": _contract_path(item.get("path"), skill_name)})
+            path = _contract_path(item.get("path"), skill_name)
+            parts = tuple(part.casefold() for part in PurePosixPath(path).parts)
+            if any(
+                parts[:len(existing)] == existing or existing[:len(parts)] == parts
+                for existing in output_paths
+            ):
+                raise ValueError(
+                    f"Skill '{skill_name}' 的 outputs 路径冲突或存在父子路径重叠：{path}"
+                )
+            output_paths.add(parts)
+            result.append({"name": name, "path": path})
     return result
 
 
