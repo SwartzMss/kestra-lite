@@ -1227,10 +1227,12 @@ def _resume_approval(db, execution_id, pending, decision, response):
                                      "revision_artifacts": _task_artifacts(db, execution_id, upstream)}, ensure_ascii=False)
             db.execute("""INSERT INTO task_runs
                 (execution_id, external_id, name, parent_id, task_type, attempt, status,
-                 input_json, output_json, started_at, ended_at, reused_from_task_run_id)
-                VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?)""",
+                 input_json, output_json, resolved_inputs_json, started_at, ended_at, reused_from_task_run_id)
+                VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (execution_id, row["external_id"], row["name"], new_root, next_attempt,
-                 status, row["input_json"], output, row["started_at"] if reusable else None,
+                 status, row["input_json"], output,
+                 row["resolved_inputs_json"] if reusable else "[]",
+                 row["started_at"] if reusable else None,
                  row["ended_at"] if reusable else None, row["id"] if reusable else None))
         db.execute("""UPDATE task_runs SET status = 'cancelled', error = 'Returned for revision.',
                    ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
@@ -2049,9 +2051,9 @@ def retry_task_run(execution_id, task_run_id):
             db.execute(
                 """INSERT INTO task_runs
                    (execution_id, external_id, name, parent_id, task_type, attempt,
-                    status, input_json, output_json, error, started_at, ended_at,
+                    status, input_json, output_json, resolved_inputs_json, error, started_at, ended_at,
                     reused_from_task_run_id)
-                   VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, 'workflow_task', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     execution_id,
                     previous["external_id"],
@@ -2061,6 +2063,7 @@ def retry_task_run(execution_id, task_run_id):
                     status,
                     previous["input_json"],
                     output_json,
+                    previous["resolved_inputs_json"] if reusable else "[]",
                     error,
                     started_at,
                     ended_at,
