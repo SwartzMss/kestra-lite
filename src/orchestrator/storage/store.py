@@ -590,7 +590,11 @@ def validate_workflow_tasks(tasks):
 
     ancestor_cache = {}
     for task in normalized:
-        if task["type"] != "skill" or not task.get("skill_inputs"):
+        if task["type"] != "skill":
+            continue
+        if not task.get("skill_inputs"):
+            if task.get("input_bindings"):
+                raise ValueError(f"Task '{task['id']}' 没有声明 Skill 输入，不能配置 input_bindings。")
             continue
         declared = {item["name"]: item for item in task["skill_inputs"]}
         bindings = {item["input"]: item for item in task.get("input_bindings", [])}
