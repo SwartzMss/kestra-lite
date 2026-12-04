@@ -781,6 +781,38 @@ metadata:
         output = json.loads(report["output_json"])
         self.assertEqual(output["text"], "report generated")
 
+
+    def test_worker_rejects_skill_contract_drift_after_workflow_save(self):
+        skill_dir = self.data_dir / ".trae" / "skills" / "skill-a"
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(
+            """---
+name: skill-a
+metadata:
+  kestra_lite:
+    outputs:
+      - name: findings
+        path: research/new-findings.json
+---
+# Skill A
+""",
+            encoding="utf-8",
+        )
+        workspace = self.data_dir / "contract-drift-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("contract drift", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/old-findings.json"}],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        with patch("orchestrator.worker.get_agent_adapter", side_effect=AssertionError("Agent must not start")):
+            execute(store.claim())
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+        task = next(row for row in store.get_task_runs(execution_id) if row["external_id"] == "workflow:collect")
+        self.assertIn("I/O 声明", task["error"])
+
     def test_declared_output_missing_after_skill_completion_fails_task(self):
         workspace = self.data_dir / "missing-output-workspace"
         workspace.mkdir()
