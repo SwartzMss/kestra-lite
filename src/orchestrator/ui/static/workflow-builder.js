@@ -356,7 +356,11 @@
           select.append(option);
         });
         select.value = task.depends_on[0] || "";
-        select.addEventListener("change", () => {task.depends_on = select.value ? [select.value] : []; updateViews(); updateDeletes();});
+        select.addEventListener("change", () => {
+          task.depends_on = select.value ? [select.value] : [];
+          reconcileBindings(tasks, skillDefinitions);
+          refresh();
+        });
         field(card, "前置 Skill Task", select, task.id + "-dependency");
       } else if (candidates.length) {
         const group = element("fieldset", undefined, "builder-dependencies");
