@@ -446,8 +446,6 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
         if producer["type"] != "skill":
             continue
         for output in producer.get("skill_outputs", []):
-            if output["name"] != input_name:
-                continue
             approvals = [
                 ancestor_id for ancestor_id in by_id
                 if ancestor_id in ancestors
@@ -456,7 +454,7 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
             ]
             # Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
             for source_id in approvals or [producer_id]:
-                candidate = {"input": input_name, "from_task": source_id, "output": input_name}
+                candidate = {"input": input_name, "from_task": source_id, "output": output["name"]}
                 if candidate not in candidates:
                     candidates.append(candidate)
     return candidates
@@ -640,7 +638,7 @@ def validate_workflow_tasks(tasks):
                         f"Task '{task['id']}' 的输入 '{input_name}' 绑定来源无效，必须来自前置依赖中声明同名输出的 Task。"
                     )
                 resolved.extend(selected)
-            elif len(candidates) == 1:
+            elif len(candidates) == 1 and candidates[0]["output"] == input_name:
                 resolved.append(candidates[0])
             elif len(candidates) > 1 and input_definition["required"]:
                 raise ValueError(
