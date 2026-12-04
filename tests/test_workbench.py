@@ -299,6 +299,7 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_initialize_adds_task_reuse_metadata_to_existing_database(self):
         with store.connection(write=True) as db:
             db.execute("ALTER TABLE task_runs DROP COLUMN reused_from_task_run_id")
+            db.execute("ALTER TABLE task_runs DROP COLUMN resolved_inputs_json")
 
         store.initialize()
 
@@ -307,6 +308,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                 row["name"] for row in db.execute("PRAGMA table_info(task_runs)")
             }
         self.assertIn("reused_from_task_run_id", columns)
+        self.assertIn("resolved_inputs_json", columns)
 
     def test_task_retry_reuses_successful_tasks_and_resumes_cancelled_tasks(self):
         workflow_id = store.create_workflow("task-retry-flow", [
