@@ -165,6 +165,7 @@ def initialize():
     _migrate_event_count()
     _migrate_execution_workspace()
     _migrate_legacy_executions()
+    recover_interrupted_skill_reviews()
     with connection() as db:
         pending_cleanup = db.execute(
             "SELECT id, workspace_path, scratch_path FROM deleted_executions WHERE cleanup_pending = 1"
