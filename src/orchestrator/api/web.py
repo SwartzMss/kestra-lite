@@ -16,7 +16,7 @@ from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from orchestrator import output_files
+from orchestrator import output_files, skill_review
 from orchestrator.config import workspace_root
 from orchestrator.skills import SkillNotFound, list_skill_definitions, list_skill_names, resolve_skill, validate_skills
 from orchestrator.api.execution_view import beijing_time, completed_duration, execution_overview, flow_view, phase_reporting_incomplete
@@ -203,8 +203,9 @@ def skills_for_workspace():
 
 
 @app.get("/skill-checks")
-def skill_checks_page(request: Request):
+def skill_checks_page(request: Request, review_id: str = ""):
     results = validate_skills()
+    review = store.get_skill_review(review_id) if review_id else None
     return templates.TemplateResponse(
         request=request,
         name="skills.html",
@@ -214,8 +215,31 @@ def skill_checks_page(request: Request):
             "passed": sum(item["status"] == "passed" for item in results),
             "warnings": sum(item["status"] == "warning" for item in results),
             "failed": sum(item["status"] == "failed" for item in results),
+            "review": review,
+            "csrf": CSRF,
         },
     )
+
+
+@app.post("/skill-checks/{skill_name}/ai-review")
+def start_skill_ai_review(skill_name: str, token: str = Form(max_length=128)):
+    protect(token)
+    try:
+        definition = resolve_skill(skill_name)
+        review_id = skill_review.start_review(skill_name, definition["path"])
+    except SkillNotFound as error:
+        raise HTTPException(404, "找不到指定 Skill。") from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return RedirectResponse(f"/skill-checks?review_id={review_id}", status_code=303)
+
+
+@app.get("/api/skills/reviews/{review_id}")
+def get_skill_ai_review(review_id: str):
+    review = store.get_skill_review(review_id)
+    if review is None:
+        raise HTTPException(404, "找不到 AI Review 记录。")
+    return review
 
 
 @app.get("/api/skills/checks")
