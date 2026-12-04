@@ -315,7 +315,10 @@ def execute(execution):
         turn_seconds = None
         try:
             skill = resolve_skill(definition["skill"])
-            if "skill_inputs" in definition or "skill_outputs" in definition:
+            if (
+                skill["inputs"] or skill["outputs"]
+                or "skill_inputs" in definition or "skill_outputs" in definition
+            ):
                 if (
                     skill["inputs"] != definition.get("skill_inputs", [])
                     or skill["outputs"] != definition.get("skill_outputs", [])
