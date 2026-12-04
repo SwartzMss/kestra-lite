@@ -185,18 +185,38 @@ def _verify_materialized_inputs(inputs_path, resolved_inputs):
     """Fail the Task if an Agent modifies or removes a platform-provided input copy."""
     if not resolved_inputs:
         return
-    input_root = Path(inputs_path).resolve(strict=True)
+    input_dir = Path(inputs_path)
+    try:
+        input_root = input_dir.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise RuntimeError("Task 输入目录被删除或替换为不安全路径。") from error
+    if input_root != input_dir or not input_root.is_dir():
+        raise RuntimeError("Task 输入目录被替换为不安全路径。")
+    owner_path = input_root / ".kestra-inputs-owner"
+    expected_owner = f"kestra-lite-task-inputs-v1\n{input_root.name.removeprefix('task-run-')}\n"
+    try:
+        if owner_path.is_symlink() or not owner_path.is_file() or owner_path.read_text(encoding="utf-8") != expected_owner:
+            raise RuntimeError("Task 输入目录归属标记被删除或修改。")
+    except (OSError, UnicodeError) as error:
+        raise RuntimeError("Task 输入目录归属标记不可读取。") from error
+
     for item in resolved_inputs:
         target = Path(item["target_path"])
-        if (target.resolve(strict=True) != target or not target.is_file()
-                or not target.is_relative_to(input_root)):
+        try:
+            resolved_target = target.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError(f"输入 '{item['name']}' 被删除或替换为不安全路径。") from error
+        if resolved_target != target or not target.is_file() or not target.is_relative_to(input_root):
             raise RuntimeError(f"输入 '{item['name']}' 被删除或替换为不安全路径。")
         digest = hashlib.sha256()
         size = 0
-        with target.open("rb") as source:
-            while chunk := source.read(256 * 1024):
-                size += len(chunk)
-                digest.update(chunk)
+        try:
+            with target.open("rb") as source:
+                while chunk := source.read(256 * 1024):
+                    size += len(chunk)
+                    digest.update(chunk)
+        except OSError as error:
+            raise RuntimeError(f"输入 '{item['name']}' 无法读取。") from error
         if digest.hexdigest() != item.get("digest") or size != item.get("size"):
             raise RuntimeError(f"输入 '{item['name']}' 在执行期间被修改；请将输入视为只读。")
 
