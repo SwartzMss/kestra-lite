@@ -253,6 +253,7 @@ def _skill_resource_references(markdown, skill_dir):
             windows_path = PureWindowsPath(raw_path)
             if (
                 raw_path.startswith("/")
+                or ".." in PurePosixPath(raw_path).parts
                 or windows_path.drive
                 or "\\\\" in raw_path
                 or "\x00" in raw_path
