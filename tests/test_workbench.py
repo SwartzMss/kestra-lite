@@ -1685,6 +1685,14 @@ metadata:
         with self.assertRaisesRegex(KeyboardInterrupt, "Worker received signal"):
             _handle_sigterm(signal.SIGTERM, None)
 
+    def test_skill_tasks_are_always_multi_turn_even_for_legacy_definitions(self):
+        normalized = store.validate_workflow_tasks([
+            {"id": "default", "skill": "skill-a"},
+            {"id": "legacy-single", "skill": "skill-b", "interactive": False},
+            {"id": "explicit-multi", "skill": "skill-c", "interactive": True},
+        ])
+        self.assertEqual([task["interactive"] for task in normalized], [True, True, True])
+
     def test_task_timeout_seconds_is_optional_and_bounded(self):
         valid = store.validate_workflow_tasks([
             {
@@ -2321,7 +2329,7 @@ metadata:
         self.assertFalse(scratch.exists())
         self.assertFalse(self_dir.exists())
 
-    def test_noninteractive_skill_failure_preserves_declared_files(self):
+    def test_default_multi_turn_skill_failure_preserves_declared_files(self):
         workflow_id = store.create_workflow("ordinary failure", [
             {"id": "collect", "skill": "skill-a", "output_files": ["draft.md"]},
             {"id": "next", "skill": "skill-b", "depends_on": ["collect"]},
