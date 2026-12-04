@@ -1238,7 +1238,11 @@ metadata:
         self.assertEqual(list(archive.iterdir()), [])
 
     def test_output_file_patterns_reject_paths_outside_workspace(self):
-        for pattern in ["../secret", "/absolute/report.xlsx", r"C:\temp\file", r"..\file", "**/*.pdf", ".kestra/inputs/*.json"]:
+        for pattern in [
+            "../secret", "/absolute/report.xlsx", r"C:\temp\file", r"..\file",
+            "**/*.pdf", ".kestra/inputs/*.json", "reports/.. /secret.pdf",
+            "reports/CON.txt", "reports/bad|name.pdf",
+        ]:
             with self.subTest(pattern=pattern), self.assertRaises(ValueError):
                 store.validate_workflow_tasks([{"id": "run", "skill": "skill-a", "output_files": [pattern]}])
 
