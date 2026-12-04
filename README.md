@@ -34,7 +34,7 @@ python3 -m venv .venv
 .venv/bin/python scripts/acp_probe.py --mode interactive
 ```
 
-单轮验证不要求 `loadSession`；多轮验证需要跨进程恢复原 Session。输出 `passed` 仅表示本机对应文本测试通过，不代表本机真实 Skill 或沙箱已验证。如果只使用普通 Skill，可先执行 single 模式。使用多轮交互前须通过 interactive 模式。探针默认请求 workspace-write；权限模式默认取 KESTRA_ACP_PERMISSION_MODE 或 bypass_permissions；可指定 `--sandbox read-only`、`--permission-mode default` 或 `--permission-mode auto` 测试对应配置。
+single 探针仅用于诊断单次 ACP Prompt；Kestra Lite 的 Skill Task 统一采用多轮交互，必须通过 interactive 探针验证跨进程恢复原 Session。输出 `passed` 仅表示本机对应文本测试通过，不代表本机真实 Skill 或沙箱已验证。探针默认请求 workspace-write；权限模式默认取 KESTRA_ACP_PERMISSION_MODE 或 bypass_permissions；可指定 `--sandbox read-only`、`--permission-mode default` 或 `--permission-mode auto` 测试对应配置。
 
 ### 2. 安装示例 Skill
 
@@ -72,8 +72,7 @@ Workflow 支持 1–20 个节点，通过依赖关系组织 Task；当前单 Wor
 
 | 类型 | 行为 |
 | --- | --- |
-| 单轮执行 | 一个 ACP Session、一次 Prompt；完成后释放下游 |
-| 多轮交互 | 同一 Task Run 和 Session 多轮执行；等待用户期间关闭 Agent、释放 Worker |
+| Skill 执行 | 统一采用多轮交互；同一 Task Run 和 Session 可跨轮恢复，等待用户期间关闭 Agent 并释放 Worker |
 | 人工确认 | 独立 Approval Task，不启动 Agent；确认后继续，退回则重跑相关上游 |
 
 ### 节点之间的人工确认
@@ -90,7 +89,7 @@ Workflow 支持 1–20 个节点，通过依赖关系组织 Task；当前单 Wor
 
 ### Skill 内部多轮交互
 
-安装 [kestra-interaction-smoke](examples/skills/kestra-interaction-smoke)，创建一个 Skill Task，选择「多轮交互」，输出文件分别填写 draft.md 和 final.md。运行后确认第 1 轮已生成 draft.md 且等待回复，没有 final.md；提交修改或确认意见后原 Task 继续。明确确认后应生成包含 KESTRA_INTERACTION_OK 的 final.md。
+安装 [kestra-interaction-smoke](examples/skills/kestra-interaction-smoke)，创建一个 Skill Task，输出文件分别填写 draft.md 和 final.md（Skill Task 默认且固定采用多轮交互）。运行后确认第 1 轮已生成 draft.md 且等待回复，没有 final.md；提交修改或确认意见后原 Task 继续。明确确认后应生成包含 KESTRA_INTERACTION_OK 的 final.md。
 
 多轮模式必须支持 ACP session/load。等待时不保留 Agent 进程，回复后加载原会话；失败不创建替代会话。两类人工确认不等同于工具权限授权。
 
