@@ -1,5 +1,6 @@
 """Read-only AI review of a Skill using the configured TRAE ACP runtime."""
 import asyncio
+import fnmatch
 import json
 import os
 import shutil
@@ -68,6 +69,11 @@ MAX_FILES = 500
 MAX_FILE_BYTES = 1024 * 1024
 MAX_TOTAL_BYTES = 10 * 1024 * 1024
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".idea", ".vscode"}
+SENSITIVE_PATTERNS = (
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx",
+    "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc",
+    "credentials", "credentials.*", "secrets", "secrets.*",
+)
 
 
 def _snapshot_skill(source, destination):
@@ -76,6 +82,9 @@ def _snapshot_skill(source, destination):
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
         if any(part in SKIP_DIRS for part in relative.parts):
+            continue
+        if any(fnmatch.fnmatch(part.casefold(), pattern) for part in relative.parts
+               for pattern in SENSITIVE_PATTERNS):
             continue
         if path.is_symlink():
             continue
@@ -107,6 +116,15 @@ def _validate_result(message):
         raise ValueError("AI Review rating 不符合约定。")
     if not isinstance(result.get("summary"), str) or not isinstance(result.get("findings"), list):
         raise ValueError("AI Review 缺少 summary 或 findings。")
+    assessment = result.get("io_assessment")
+    if not isinstance(assessment, dict) or any(
+        not isinstance(assessment.get(key), str) for key in ("inputs", "outputs", "handoff")
+    ):
+        raise ValueError("AI Review io_assessment 格式无效。")
+    if not isinstance(result.get("checks_not_performed"), list) or not all(
+        isinstance(item, str) for item in result["checks_not_performed"]
+    ):
+        raise ValueError("AI Review checks_not_performed 格式无效。")
     if len(result["findings"]) > 30:
         raise ValueError("AI Review findings 超过 30 条。")
     for finding in result["findings"]:
@@ -116,7 +134,18 @@ def _validate_result(message):
             raise ValueError("AI Review finding 格式无效。")
         if not isinstance(finding.get("title"), str) or not isinstance(finding.get("description"), str):
             raise ValueError("AI Review finding 缺少标题或描述。")
-        if not isinstance(finding.get("evidence", []), list):
+        if finding.get("category") not in {
+            "purpose", "workflow", "inputs", "outputs", "resources",
+            "kestra_compatibility", "maintainability",
+        }:
+            raise ValueError("AI Review finding category 格式无效。")
+        if not isinstance(finding.get("recommendation"), str):
+            raise ValueError("AI Review finding 缺少 recommendation。")
+        evidence = finding.get("evidence", [])
+        if not isinstance(evidence, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("path"), str)
+            for item in evidence
+        ):
             raise ValueError("AI Review finding evidence 格式无效。")
     return result
 
