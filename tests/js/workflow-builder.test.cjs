@@ -136,6 +136,17 @@ test("named input candidates include transitive dependencies and approved output
     {input:"summary",from_task:"summarize",output:"summary"},
   ]);
 });
+test("input candidates expose every declared upstream output for multi-select",()=>{
+  const tasks=[];
+  const source=newTask(tasks,"skill","source");Object.assign(source,{skill:"collect"});tasks.push(source);
+  const consumer=newTask(tasks,"skill","consumer");Object.assign(consumer,{skill:"analyze",depends_on:["source"]});tasks.push(consumer);
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"},{name:"summary"},{name:"attachments"}]}],
+    ["analyze",{inputs:[{name:"findings",required:false}]}],
+  ]);
+  assert.deepEqual(inputCandidates(tasks,consumer,"findings",definitions).map(item=>item.output),
+    ["findings","summary","attachments"]);
+});
 test("Approval only proxies outputs from its direct Skill dependency",()=>{
   const tasks=[];
   const collect=newTask(tasks,"skill","collect"); Object.assign(collect,{skill:"collect"});
@@ -168,7 +179,7 @@ test("parallel Approval gates remain distinct input candidates",()=>{
     {input:"findings",from_task:"review-a",output:"findings"},
     {input:"findings",from_task:"review-b",output:"findings"},
   ]);
-  assert.match(validate(tasks,"test",["collect","report"],true,definitions),/多个候选/);
+  assert.match(validate(tasks,"test",["collect","report"],true,definitions),/至少选择一个/);
   report.input_bindings=[{input:"findings",from_task:"review-b",output:"findings"}];
   assert.equal(validate(tasks,"test",["collect","report"],true,definitions),"");
 });
@@ -184,7 +195,7 @@ test("multiple matching outputs require an explicit source for required inputs",
     ["b",{outputs:[{name:"findings"}]}],
     ["c",{inputs:[{name:"findings",required:true}]}],
   ]);
-  assert.match(validate(tasks,"test",["a","b","c"],true,definitions),/多个候选/);
+  assert.match(validate(tasks,"test",["a","b","c"],true,definitions),/至少选择一个/);
   c.input_bindings=[{input:"findings",from_task:"b",output:"findings"}];
   assert.equal(validate(tasks,"test",["a","b","c"],true,definitions),"");
 });
