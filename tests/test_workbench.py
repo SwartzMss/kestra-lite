@@ -1623,6 +1623,7 @@ metadata:
 
     def test_prompt_includes_named_input_paths_and_provenance(self):
         prompt = _build_prompt({
+            "workspace": "/work",
             "task_name": "生成报告",
             "skill_name": "skill-document",
             "prompt": "根据研究结果生成报告。",
@@ -1645,6 +1646,9 @@ metadata:
         self.assertIn("输入副本仅供读取", prompt)
         self.assertIn("必须生成并交付的具名输出", prompt)
         self.assertIn("output/report.md", prompt)
+        self.assertIn("归档 Artifact 由平台管理", prompt)
+        self.assertIn("不属于 Workspace 输出目录", prompt)
+        self.assertNotIn("Artifact 路径相对于 Workspace", prompt)
 
     def test_worker_sigterm_handler_raises_interrupt_for_adapter_cleanup(self):
         from orchestrator.worker import _handle_sigterm
