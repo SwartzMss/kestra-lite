@@ -421,7 +421,10 @@ def _task_ancestors(task_id, by_id, cache):
 def _input_candidates(task, input_name, by_id, ancestor_cache):
     ancestors = _task_ancestors(task["id"], by_id, ancestor_cache)
     candidates = []
-    for producer_id in ancestors:
+    # Iterate in Workflow definition order; ancestor sets have no stable ordering.
+    for producer_id in by_id:
+        if producer_id not in ancestors:
+            continue
         producer = by_id[producer_id]
         if producer["type"] != "skill":
             continue
@@ -429,8 +432,9 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
             if output["name"] != input_name:
                 continue
             approvals = [
-                ancestor_id for ancestor_id in ancestors
-                if by_id[ancestor_id]["type"] == "approval"
+                ancestor_id for ancestor_id in by_id
+                if ancestor_id in ancestors
+                and by_id[ancestor_id]["type"] == "approval"
                 and by_id[ancestor_id]["depends_on"] == [producer_id]
             ]
             # Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
