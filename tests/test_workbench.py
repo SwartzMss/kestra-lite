@@ -697,7 +697,7 @@ metadata:
                 "depends_on": ["review-a", "review-b"],
             },
         ]
-        with self.assertRaisesRegex(ValueError, "多个前置输出"):
+        with self.assertRaisesRegex(ValueError, "存在多个候选"):
             store.validate_workflow_tasks(tasks)
         tasks[-1]["input_bindings"] = [
             {"input": "findings", "from_task": "review-b", "output": "findings"},
