@@ -524,7 +524,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             [{"input": "findings", "from_task": "source-a", "output": "findings"}],
         )
         consumer["depends_on"] = ["source-a", "source-b"]
-        with self.assertRaisesRegex(ValueError, "至少选择一个来源"):
+        with self.assertRaisesRegex(ValueError, "存在多个候选"):
             store.validate_workflow_tasks([producer_a, producer_b, consumer])
         consumer["input_bindings"] = [
             {"input": "findings", "from_task": "source-b", "output": "findings"}
