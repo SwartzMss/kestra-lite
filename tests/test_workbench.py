@@ -701,15 +701,15 @@ metadata:
         skill_dir = self.data_dir / ".trae" / "skills" / "linked-skill"
         (skill_dir / "references").mkdir(parents=True)
         (skill_dir / "images").mkdir()
-        (skill_dir / "references" / "guide.md").write_text("# Guide\\n", encoding="utf-8")
+        (skill_dir / "references" / "guide.md").write_text("# Guide\n", encoding="utf-8")
         (skill_dir / "images" / "logo.png").write_bytes(b"image")
         (skill_dir / "SKILL.md").write_text(
-            "---\\nname: linked-skill\\ndescription: Skill with local resources\\n---\\n"
-            "[Guide](references/guide.md)\\n"
-            "![Logo](images/logo.png)\\n"
-            "[External](https://example.com/docs)\\n"
-            "[Missing](references/missing.md)\\n"
-            "[Escape](../outside.md)\\n",
+            "---\nname: linked-skill\ndescription: Skill with local resources\n---\n"
+            "[Guide](references/guide.md)\n"
+            "![Logo](images/logo.png)\n"
+            "[External](https://example.com/docs)\n"
+            "[Missing](references/missing.md)\n"
+            "[Escape](../outside.md)\n",
             encoding="utf-8",
         )
 
@@ -727,8 +727,8 @@ metadata:
         skill_dir = self.data_dir / ".trae" / "skills" / "external-links"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text(
-            "---\\nname: external-links\\ndescription: External links are allowed\\n---\\n"
-            "[External](https://example.com/docs) [Anchor](#section) [Email](mailto:test@example.com)\\n",
+            "---\nname: external-links\ndescription: External links are allowed\n---\n"
+            "[External](https://example.com/docs) [Anchor](#section) [Email](mailto:test@example.com)\n",
             encoding="utf-8",
         )
         result = next(
