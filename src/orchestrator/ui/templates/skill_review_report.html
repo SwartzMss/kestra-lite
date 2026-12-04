@@ -1,0 +1,137 @@
+<section class="skill-ai-review" id="skill-ai-review"
+           data-review-id="{{ review.id }}" data-review-status="{{ review.status }}">
+    <div class="skill-ai-review-top">
+      <div>
+        <h3>审查报告</h3>
+        <p class="muted">由 Trae CLI 执行的只读语义审查 · {{ review.created_at|beijing_time }}</p>
+      </div>
+      {% if review.status == "succeeded" %}
+      <span class="state succeeded"><span class="state-dot"></span>审查完成</span>
+      {% elif review.status == "failed" %}
+      <span class="state failed"><span class="state-dot"></span>执行失败</span>
+      {% elif review.status == "running" %}
+      <span class="state running"><span class="state-dot"></span>正在审查</span>
+      {% else %}
+      <span class="state waiting"><span class="state-dot"></span>等待执行</span>
+      {% endif %}
+    </div>
+
+    {% if review.status in ["queued", "running"] %}
+    <div class="skill-review-progress" role="status">
+      <span class="skill-review-spinner" aria-hidden="true"></span>
+      <div><strong>{% if review.status == "running" %}AI 正在阅读并分析 Skill{% else %}Review 任务已排队{% endif %}</strong>
+      <p class="muted">可以离开此页面。审查结果会保存，稍后可从该 Skill 的历史记录重新打开。</p></div>
+    </div>
+    <div class="skill-review-progress-track"><span></span></div>
+    {% elif review.status == "failed" %}
+    <div class="skill-review-failure">
+      <strong>本次审查未能完成</strong>
+      <p>{{ review.error }}</p>
+      <span class="muted">原始 Skill 未被修改。可重新发起 AI Review。</span>
+    </div>
+    {% elif review.status == "succeeded" %}
+    {% set result = review.result %}
+    {% set findings = result.findings or [] %}
+    {% set critical_count = findings|selectattr("severity", "equalto", "critical")|list|length %}
+    {% set major_count = findings|selectattr("severity", "equalto", "major")|list|length %}
+    {% set suggestion_count = findings|selectattr("severity", "equalto", "suggestion")|list|length %}
+    <div class="skill-review-summary">
+      <div class="skill-review-rating {{ result.rating }}">
+        <span class="muted">总体评价</span>
+        <strong>{% if result.rating == "good" %}整体良好{% elif result.rating == "critical" %}存在严重问题{% else %}需要改进{% endif %}</strong>
+      </div>
+      <div class="skill-review-count"><strong>{{ findings|length }}</strong><span class="muted">发现项</span></div>
+      <div class="skill-review-count"><strong>{{ critical_count + major_count }}</strong><span class="muted">重要问题</span></div>
+      <div class="skill-review-count"><strong>{{ suggestion_count }}</strong><span class="muted">改进建议</span></div>
+    </div>
+    <div class="skill-review-overview">
+      <h3>审查摘要</h3>
+      <p>{{ result.summary }}</p>
+    </div>
+
+    <div class="skill-review-findings">
+      <div class="section-heading">
+        <h3>审查发现</h3>
+        <span class="muted">按严重程度排序</span>
+      </div>
+      {% for finding in findings|sort(attribute="severity") %}
+      <details class="skill-review-finding severity-{{ finding.severity }}" {% if finding.severity in ["critical", "major"] %}open{% endif %}>
+        <summary>
+          <span class="skill-review-severity">{{ {"critical":"严重","major":"重要","minor":"一般","suggestion":"建议"}.get(finding.severity, finding.severity) }}</span>
+          <span class="skill-review-finding-title">{{ finding.title }}</span>
+          <span class="skill-review-category">{{ {"purpose":"职责定位","workflow":"执行流程","inputs":"输入设计","outputs":"输出设计","resources":"资源依赖","kestra_compatibility":"Kestra 兼容性","maintainability":"可维护性"}.get(finding.category, finding.category) }}</span>
+          <span class="skill-review-expand" aria-hidden="true"></span>
+        </summary>
+        <div class="skill-review-finding-body">
+          <p>{{ finding.description }}</p>
+          {% if finding.evidence %}
+          <div class="skill-review-evidence">
+            <strong>证据</strong>
+            {% for evidence in finding.evidence %}
+            <div class="skill-review-evidence-item">
+              <code>{{ evidence.path }}{% if evidence.line %}:{{ evidence.line }}{% endif %}</code>
+              {% if evidence.excerpt %}<p>{{ evidence.excerpt }}</p>{% endif %}
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if finding.recommendation %}
+          <div class="skill-review-recommendation"><strong>改进建议</strong><p>{{ finding.recommendation }}</p></div>
+          {% endif %}
+        </div>
+      </details>
+      {% else %}
+      <div class="skill-review-empty"><strong>未发现明确问题</strong><p class="muted">本次审查没有发现需要报告的缺陷。</p></div>
+      {% endfor %}
+    </div>
+
+    {% if result.io_assessment %}
+    <div class="skill-review-io">
+      <h3>I/O 与上下游交接评估</h3>
+      <div class="skill-review-io-grid">
+        <div><strong>Inputs</strong><p>{{ result.io_assessment.inputs }}</p></div>
+        <div><strong>Outputs</strong><p>{{ result.io_assessment.outputs }}</p></div>
+        <div><strong>上下游交接</strong><p>{{ result.io_assessment.handoff }}</p></div>
+      </div>
+    </div>
+    {% endif %}
+    {% if result.checks_not_performed %}
+    <details class="skill-review-not-checked">
+      <summary>本次未验证的事项（{{ result.checks_not_performed|length }}）</summary>
+      <ul>{% for item in result.checks_not_performed %}<li>{{ item }}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    {% endif %}
+    <div class="skill-review-footer">
+      <span class="muted">只读审查 · 不会自动修改 Skill</span>
+    </div>
+  </section>
+{% if review and review.status in ["queued", "running"] %}
+<script>
+(() => {
+  const panel = document.getElementById("skill-ai-review");
+  if (!panel) return;
+  const reviewId = panel.dataset.reviewId;
+  const statusUrl = "/api/skills/reviews/" + encodeURIComponent(reviewId);
+  let stopped = false;
+  const poll = async () => {
+    if (stopped || !document.getElementById("skill-ai-review")) return;
+    try {
+      const response = await fetch(statusUrl, { headers: { "Accept": "application/json" } });
+      if (!response.ok) throw new Error("Review status unavailable");
+      const result = await response.json();
+      if (result.status === "succeeded" || result.status === "failed") {
+        stopped = true;
+        window.location.reload();
+        return;
+      }
+      panel.dataset.reviewStatus = result.status;
+    } catch (_) {
+      // Keep the persisted review URL usable; retry transient polling errors.
+    }
+    if (!stopped) window.setTimeout(poll, 2500);
+  };
+  window.setTimeout(poll, 1500);
+})();
+</script>
+{% endif %}

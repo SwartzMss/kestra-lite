@@ -431,58 +431,14 @@ summary { cursor: pointer; }
 #builder-validation, #builder-error { scroll-margin-top: 5rem; }
 
 
-/* Skill validation workspace */
-.skill-check-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; padding: 1rem 1.2rem; margin-block: 1rem; }
-.skill-check-summary > div { display: grid; gap: .2rem; }
-.skill-check-summary strong { font-size: 1.55rem; font-variant-numeric: tabular-nums; }
-.skill-check-summary span { color: var(--muted); font-size: .84rem; }
 .text-success { color: var(--success); }
 .text-warning { color: var(--waiting); }
 .text-danger { color: var(--failed); }
-.skill-check-list { padding: 1rem 1.2rem; }
-.skill-check-item { padding: 1rem 0; border-top: 1px solid var(--line); display: grid; gap: .7rem; min-width: 0; }
-.skill-check-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
-.skill-check-header h3 { margin: 0; overflow-wrap: anywhere; }
-.skill-check-header p { margin: .2rem 0 0; font-size: .84rem; }
-.skill-check-findings { display: grid; gap: .35rem; }
-.skill-check-finding { display: flex; gap: .55rem; align-items: baseline; font-size: .88rem; overflow-wrap: anywhere; }
-.skill-check-finding.success { color: var(--success); }
-.skill-check-finding.error { color: var(--failed); }
-.skill-check-finding.warning { color: var(--waiting); }
-.skill-check-finding.info { color: var(--muted); }
-.skill-check-contract { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; font-size: .84rem; }
-.skill-check-contract strong { min-width: 5rem; }
-.skill-check-contract span { padding: .2rem .5rem; border: 1px solid var(--line); border-radius: .35rem; overflow-wrap: anywhere; }
-@media (max-width: 43rem) {
-  .skill-check-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .skill-check-list { padding-inline: .8rem; }
-}
 
-
-/* AI Skill Review */
-.skill-review-action { margin-top: .8rem; }
-.skill-ai-review { padding: 1rem 1.2rem; margin-top: 1rem; }
-.skill-review-finding { padding: .85rem 0; border-top: 1px solid var(--line); display: grid; gap: .35rem; }
-.skill-review-finding p { margin: 0; overflow-wrap: anywhere; }
-.skill-review-finding-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
-.skill-review-error { color: var(--failed); overflow-wrap: anywhere; }
-.skill-review-io { border-top: 1px solid var(--line); padding-top: .8rem; margin-top: .8rem; }
-.skill-review-io p { margin: .35rem 0; }
-
-.skill-review-history { display: flex; flex-wrap: wrap; gap: .45rem .8rem; align-items: center; margin-top: .55rem; font-size: .82rem; }
-.skill-review-history a { color: var(--muted); text-decoration: none; }
-.skill-review-history a:hover { color: var(--text); text-decoration: underline; }
-
-
-/* Skill checks and AI Review report refresh */
-.skill-workspace { min-width: 0; }
-.skill-workspace .page-heading { align-items: flex-start; }
-.skill-workspace .page-heading p { margin: .35rem 0 0; max-width: 54rem; }
-.skill-ai-review { padding: 1.25rem; margin: 1rem 0; min-width: 0; }
+/* AI Skill Review report */
+.skill-ai-review { min-width: 0; }
 .skill-ai-review-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
-.skill-ai-review-top h2 { margin: .2rem 0; overflow-wrap: anywhere; }
 .skill-ai-review-top p { margin: .25rem 0 0; font-size: .85rem; }
-.eyebrow { color: var(--muted); font-size: .72rem; letter-spacing: .1em; font-weight: 700; }
 .skill-review-summary { display: grid; grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); gap: .75rem; margin: 1.1rem 0; }
 .skill-review-rating, .skill-review-count { border: 1px solid var(--line); border-radius: .65rem; padding: .8rem .9rem; display: flex; flex-direction: column; justify-content: center; gap: .25rem; min-width: 0; }
 .skill-review-rating strong { font-size: 1.1rem; }
@@ -536,17 +492,7 @@ summary { cursor: pointer; }
 .skill-review-failure p { margin: .35rem 0; overflow-wrap: anywhere; }
 .skill-review-empty { padding: 1rem; border: 1px dashed var(--line); border-radius: .5rem; }
 .skill-review-empty p { margin: .3rem 0 0; }
-.skill-check-contracts { display: grid; gap: .45rem; }
-.skill-check-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; padding-top: .2rem; }
-.skill-check-actions form { margin: 0; }
-.skill-review-history { position: relative; }
-.skill-review-history > summary { color: var(--muted); font-size: .84rem; cursor: pointer; }
-.skill-review-history-list { display: grid; gap: .35rem; margin-top: .45rem; min-width: min(24rem, 80vw); }
-.skill-review-history-list a { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .45rem .55rem; border-radius: .35rem; color: var(--text); text-decoration: none; font-size: .8rem; }
-.skill-review-history-list a:hover, .skill-review-history-list a.active { background: var(--surface-muted, var(--surface)); }
-.skill-check-no-io { font-size: .82rem; }
 @media (max-width: 43rem) {
-  .skill-ai-review { padding: .9rem; }
   .skill-review-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .skill-review-rating { grid-column: 1 / -1; }
   .skill-review-finding > summary { grid-template-columns: 3.5rem minmax(0, 1fr) 1rem; gap: .45rem; }
@@ -554,5 +500,4 @@ summary { cursor: pointer; }
   .skill-review-expand { grid-column: 3; grid-row: 1 / span 2; }
   .skill-review-io-grid { grid-template-columns: 1fr; }
   .skill-review-footer { align-items: flex-start; flex-direction: column; }
-  .skill-check-actions { align-items: flex-start; flex-direction: column; }
 }

@@ -206,7 +206,7 @@ def run_test():
                     row.get_by_role("button", name="运行").click()
                 assert navigation.value.status == 200
                 expect(page).to_have_url(__import__("re").compile(r"/executions/\d+\?tab=flow$"))
-                expect(page.locator("#execution-title")).to_have_count(0)
+                expect(page.locator("#execution-title")).to_contain_text(workflow_name)
                 expect(page.locator("#execution-flow")).to_be_visible()
                 expect(page.locator("#overview-approval-hint")).to_be_hidden()
                 skill_node = page.locator(".flow-node").filter(has=page.locator(".flow-node-name", has_text="收集资料"))
@@ -239,7 +239,7 @@ def run_test():
                 for tab, panel in (("logs", "#stage-logs"), ("outputs", "#artifact-list")):
                     page.locator(f'a[href="?tab={tab}"]').click()
                     expect(page.locator(panel)).to_be_visible()
-                    expect(page.locator("#execution-title")).to_have_count(0)
+                    expect(page.locator("#execution-title")).to_contain_text(workflow_name)
                     expect(page.locator("#confirmation-form")).to_have_count(0)
                     expect(page.locator("#overview-approval-hint")).to_be_visible()
                     page.evaluate("window.tabPollSentinel = true")
