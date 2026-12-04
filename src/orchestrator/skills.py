@@ -6,9 +6,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import yaml
 
 
-SKILL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\\Z")
-CONTRACT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,79}\\Z")
-FRONTMATTER_RE = re.compile(r"\\A---[ \\t]*\\r?\\n(.*?)\\r?\\n---[ \\t]*(?:\\r?\\n|\\Z)", re.S)
+SKILL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
+CONTRACT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,79}\Z")
+FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 
 
 class SkillNotFound(FileNotFoundError):
@@ -50,14 +50,14 @@ def _contract_name(value, skill_name, kind):
 def _contract_path(value, skill_name):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"Skill '{skill_name}' 的 output path 必须是非空工作区相对路径。")
-    path = value.strip().replace("\\\\", "/")
+    path = value.strip().replace("\\", "/")
     parts = path.split("/")
     if (
         len(path) > 512
         or path.startswith("/")
         or PureWindowsPath(path).drive
         or ":" in path
-        or "\\x00" in path
+        or "\x00" in path
         or any(part in {"", ".", ".."} for part in parts)
         or any(char in path for char in "*?[]")
         or parts[0].casefold() == ".kestra"
@@ -166,8 +166,8 @@ def resolve_skill(skill_name, *, home=None):
             "description": description.strip(),
             **contract,
         }
-    locations = "\\n".join(f"- {path}" for path in attempted)
-    raise SkillNotFound(f"Skill '{skill_name}' was not found. Checked:\\n{locations}")
+    locations = "\n".join(f"- {path}" for path in attempted)
+    raise SkillNotFound(f"Skill '{skill_name}' was not found. Checked:\n{locations}")
 
 
 def list_skill_definitions(*, home=None):
