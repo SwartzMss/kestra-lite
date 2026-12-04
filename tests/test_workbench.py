@@ -652,16 +652,19 @@ metadata:
             }
         inputs_path, manifest_path = _materialize_inputs(execution, task["id"], [resolved])
         self.assertEqual((Path(inputs_path) / "bundle.tar.gz").read_bytes(), b"compressed payload")
-        _verify_materialized_inputs(inputs_path, [resolved])
+        _verify_materialized_inputs(inputs_path, [resolved], manifest_path)
         self.assertTrue(Path(manifest_path).is_file())
-        resumed_inputs_path, _ = _materialize_inputs(execution, task["id"], [resolved])
+        Path(manifest_path).write_text('{"tampered":true}', encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "输入清单.*修改"):
+            _verify_materialized_inputs(inputs_path, [resolved], manifest_path)
+        resumed_inputs_path, resumed_manifest_path = _materialize_inputs(execution, task["id"], [resolved])
         self.assertEqual(
             (Path(resumed_inputs_path) / "bundle.tar.gz").read_bytes(),
             b"compressed payload",
         )
         (Path(resumed_inputs_path) / "bundle.tar.gz").write_bytes(b"modified")
         with self.assertRaisesRegex(RuntimeError, "在执行期间被修改"):
-            _verify_materialized_inputs(resumed_inputs_path, [resolved])
+            _verify_materialized_inputs(resumed_inputs_path, [resolved], resumed_manifest_path)
 
         with self.assertRaisesRegex(RuntimeError, "相同文件名"):
             _materialize_inputs(execution, task["id"] + 1, [
@@ -1643,7 +1646,7 @@ metadata:
         self.assertIn("Task collect", prompt)
         self.assertIn("Artifact #19", prompt)
         self.assertIn("优先读取这些文件", prompt)
-        self.assertIn("输入副本仅供读取", prompt)
+        self.assertIn("输入副本和清单均为只读", prompt)
         self.assertIn("必须生成并交付的具名输出", prompt)
         self.assertIn("output/report.md", prompt)
         self.assertIn("归档 Artifact 由平台管理", prompt)
