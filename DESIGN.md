@@ -73,9 +73,9 @@ Skill 是可复用的能力定义；Workflow 决定 Task 依赖和数据绑定�
 
 ### Skill 声明
 
-在 SKILL.md Frontmatter 的 \`metadata.kestra_lite\` 声明具名文件输入输出：
+在 SKILL.md Frontmatter 的 `metadata.kestra_lite` 声明具名文件输入输出：
 
-\`\`\`yaml
+```yaml
 metadata:
   kestra_lite:
     inputs:
@@ -84,12 +84,12 @@ metadata:
     outputs:
       - name: findings
         path: research/findings.json
-\`\`\`
+```
 
-- 输入字段：\`name\`、\`required\`（默认 true）。
-- 输出字段：\`name\`、\`path\`；path 是精确 Workspace 相对文件路径。
+- 输入字段：`name`、`required`（默认 true）。
+- 输出字段：`name`、`path`；path 是精确 Workspace 相对文件路径。
 - 名称仅允许字母开头，后续为字母、数字、点、下划线或连字符；同一 Skill 的输入名或输出名不可重复。
-- 输出路径拒绝绝对路径、盘符、父目录跳转、通配符及平台保留的 \`.kestra/\` 目录。
+- 输出路径拒绝绝对路径、盘符、父目录跳转、通配符及平台保留的 `.kestra/` 目录。
 - 没有该元数据的 Skill 是合法的旧 Skill，继续使用原有文本和 Artifact 引用传递机制。
 
 ### Workflow 绑定
@@ -98,41 +98,41 @@ metadata:
 
 绑定格式：
 
-\`\`\`json
+```json
 {
   "input_bindings": [
     {"input": "findings", "from_task": "review", "output": "findings"}
   ]
 }
-\`\`\`
+```
 
-\`depends_on\` 决定调度顺序；\`input_bindings\` 决定消费哪个具名输出。匹配范围是 DAG 的传递前置节点。匹配规则：
+`depends_on` 决定调度顺序；`input_bindings` 决定消费哪个具名输出。匹配范围是 DAG 的传递前置节点。匹配规则：
 
 1. 同名候选只有一个时自动绑定。
 2. 有多个候选时，必需输入必须显式选择一个来源；可选输入允许留空。
 3. 必需输入没有候选时拒绝保存。
-4. Approval 不生产新文件，但将其唯一上游 Skill 的具名输出向下游透传；如果消费节点经过 Approval，则绑定到最近的审批节点，运行时跟随 \`approved_task_run_id\` 解析被批准的 Task Run。
+4. Approval 不生产新文件，但将其唯一上游 Skill 的具名输出向下游透传；如果消费节点经过 Approval，则绑定到最近的审批节点，运行时跟随 `approved_task_run_id` 解析被批准的 Task Run。
 5. 不允许从无依赖关系的节点读取产物。
 
 ### Runtime Data Handoff
 
-Task 成功前，Worker 将声明的 output path 合并到文件归档规则，并校验文件确实由当前 Task Run 生成且有对应 Artifact 版本。成功结果的 \`output_json.named_outputs\` 保存具名输出到 Artifact ID、源路径、SHA-256 和来源 Task Run 的映射。
+Task 成功前，Worker 将声明的 output path 合并到文件归档规则，并校验文件确实由当前 Task Run 生成且有对应 Artifact 版本。成功结果的 `output_json.named_outputs` 保存具名输出到 Artifact ID、源路径、SHA-256 和来源 Task Run 的映射。
 
-下游 Task 领取时，Scheduler 根据 \`input_bindings\` 和上游 Task Run 的具名输出解析具体 Artifact，写入 \`task_runs.resolved_inputs_json\`。随后 Worker：
+下游 Task 领取时，Scheduler 根据 `input_bindings` 和上游 Task Run 的具名输出解析具体 Artifact，写入 `task_runs.resolved_inputs_json`。随后 Worker：
 
 1. 校验 Artifact 属于当前 Execution，且归档文件路径在 Execution Artifact 根目录内。
 2. 重新计算 SHA-256 和大小，防止归档内容变化。
-3. 复制到 Workspace 的 \`.kestra/inputs/task-run-<task_run_id>/\`。
-4. 在输入目录旁写入 \`task-run-<task_run_id>.manifest.json\`，记录输入名称、来源 Task Run、Artifact ID、摘要和媒体类型，避免与用户声明的 \`manifest.json\` 输入文件冲突。
-5. 设置 \`KESTRA_INPUTS\` 与 \`KESTRA_INPUT_MANIFEST\`，并在每轮 Prompt 中列出输入路径和来源。
+3. 复制到 Workspace 的 `.kestra/inputs/task-run-<task_run_id>/`。
+4. 在输入目录旁写入 `task-run-<task_run_id>.manifest.json`，记录输入名称、来源 Task Run、Artifact ID、摘要和媒体类型，避免与用户声明的 `manifest.json` 输入文件冲突。
+5. 设置 `KESTRA_INPUTS` 与 `KESTRA_INPUT_MANIFEST`，并在每轮 Prompt 中列出输入路径和来源。
 
-输入副本按 Task Run 隔离，归档 Artifact 不会直接暴露给 Agent 写入。平台保留 \`.kestra/\` 目录，文件输出扫描不得收集该目录。
+输入副本按 Task Run 隔离，归档 Artifact 不会直接暴露给 Agent 写入。平台保留 `.kestra/` 目录，文件输出扫描不得收集该目录。
 
 ### Approval、Retry 与 Reuse
 
-- Approval 通过后，审批 Task Run 的 \`approved_task_run_id\` 指向被批准的上游 Task Run；下游解析具名输出时沿此关系读取对应版本。
+- Approval 通过后，审批 Task Run 的 `approved_task_run_id` 指向被批准的上游 Task Run；下游解析具名输出时沿此关系读取对应版本。
 - Approval 退回创建新 Attempt。重跑节点生成新的 named outputs；下游在新 Attempt 中重新解析。
-- Task 级重试复用成功节点时，复用 Task Run 保留原始 \`named_outputs\` 和 Artifact ID；下游继续读取原版本，不按文件名选择最新产物。
+- Task 级重试复用成功节点时，复用 Task Run 保留原始 `named_outputs` 和 Artifact ID；下游继续读取原版本，不按文件名选择最新产物。
 - 每个下游 Task Run 保存实际 resolved input 来源；执行详情展示来源 Task、Task Run、Artifact ID 和摘要，供审计和故障排查。
 
 本阶段只支持具名文件输入输出，不实现 JSONPath、表达式求值、数据转换或通用变量系统。
