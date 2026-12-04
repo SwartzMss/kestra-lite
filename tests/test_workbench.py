@@ -15,7 +15,7 @@ import unittest
 from starlette.requests import Request
 from unittest.mock import patch
 
-from orchestrator import output_files
+from orchestrator import output_files, skill_review
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.interaction import SkillTurn
 from orchestrator.adapters.agents.prompt import _build_prompt
@@ -740,6 +740,66 @@ metadata:
             item["code"].startswith("resource_")
             for item in result["findings"]
         ))
+
+    def test_ai_skill_review_result_requires_structured_valid_json(self):
+        valid = {
+            "summary": "整体清晰，输出契约需要补充。",
+            "rating": "needs_improvement",
+            "findings": [{
+                "severity": "major", "category": "outputs", "title": "输出路径不明确",
+                "description": "成功路径没有说明何时生成报告。",
+                "evidence": [{"path": "SKILL.md", "line": 12, "excerpt": "生成报告"}],
+                "recommendation": "明确报告生成步骤和路径。",
+            }],
+            "io_assessment": {"inputs": "合理", "outputs": "不完整", "handoff": "可改进"},
+            "checks_not_performed": ["运行时执行验证"],
+        }
+        parsed = skill_review._validate_result(json.dumps(valid, ensure_ascii=False))
+        self.assertEqual(parsed["rating"], "needs_improvement")
+        self.assertEqual(len(parsed["findings"]), 1)
+        with self.assertRaises(ValueError):
+            skill_review._validate_result("not json")
+        valid["rating"] = "maybe"
+        with self.assertRaises(ValueError):
+            skill_review._validate_result(json.dumps(valid))
+
+    def test_ai_skill_review_snapshot_copies_regular_files_only(self):
+        source = self.data_dir / "skill-source"
+        destination = self.data_dir / "review-snapshot"
+        (source / "references").mkdir(parents=True)
+        (source / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+        (source / "references" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+        (source / ".git").mkdir()
+        (source / ".git" / "config").write_text("secret", encoding="utf-8")
+        (source / ".env").write_text("API_KEY=secret", encoding="utf-8")
+        skill_review._snapshot_skill(source, destination)
+        self.assertTrue((destination / "SKILL.md").is_file())
+        self.assertTrue((destination / "references" / "guide.md").is_file())
+        self.assertFalse((destination / ".git").exists())
+        self.assertFalse((destination / ".env").exists())
+
+    def test_ai_skill_review_store_persists_job_state_and_result(self):
+        review_id = "review-test-1"
+        store.create_skill_review(review_id, "demo-skill", str(self.data_dir / "demo-skill" / "SKILL.md"))
+        self.assertEqual(store.get_skill_review(review_id)["status"], "queued")
+        self.assertTrue(store.start_skill_review(review_id))
+        result = {
+            "summary": "Review completed",
+            "rating": "good",
+            "findings": [],
+            "io_assessment": {"inputs": "n/a", "outputs": "n/a", "handoff": "n/a"},
+            "checks_not_performed": [],
+        }
+        store.finish_skill_review(review_id, result)
+        saved = store.get_skill_review(review_id)
+        self.assertEqual(saved["status"], "succeeded")
+        self.assertEqual(saved["result"], result)
+        self.assertEqual(store.list_skill_reviews("demo-skill")[0]["id"], review_id)
+
+    def test_ai_skill_review_routes_are_registered(self):
+        paths = {route.path for route in app.routes}
+        self.assertIn("/skill-checks/{skill_name}/ai-review", paths)
+        self.assertIn("/api/skills/reviews/{review_id}", paths)
 
     def test_skill_validation_page_and_api_routes_are_registered(self):
         response = web_module.skill_checks_page(Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []}))

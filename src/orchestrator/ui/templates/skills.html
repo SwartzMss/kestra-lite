@@ -39,6 +39,20 @@
         </div>
         {% endfor %}
       </div>
+      <form method="post" action="/skill-checks/{{ skill.name }}/ai-review" class="skill-review-action">
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <button type="submit" class="button secondary">AI Review</button>
+      </form>
+      {% if review_history.get(skill.name) %}
+      <div class="skill-review-history">
+        <span class="muted">最近的 AI Review</span>
+        {% for item in review_history.get(skill.name) %}
+        <a href="/skill-checks?review_id={{ item.id }}">
+          {{ item.created_at }} · {% if item.status == "succeeded" %}完成{% elif item.status == "failed" %}失败{% elif item.status == "running" %}运行中{% else %}排队中{% endif %}
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
       {% if skill.inputs %}
       <div class="skill-check-contract"><strong>Inputs</strong>
         {% for item in skill.inputs %}<span>{{ item.name }}{% if item.required %}（必需）{% else %}（可选）{% endif %}</span>{% endfor %}
@@ -54,5 +68,49 @@
     <p class="empty">没有发现可检查的用户级 Skill。请确认 Skill 位于支持的 skills 目录，且包含 SKILL.md。</p>
     {% endfor %}
   </section>
+  {% if review %}
+  <section class="surface skill-ai-review">
+    <div class="section-heading">
+      <h2>AI Review · {{ review.skill_name }}</h2>
+      {% if review.status == "succeeded" %}<span class="state succeeded"><span class="state-dot"></span>完成</span>
+      {% elif review.status == "failed" %}<span class="state failed"><span class="state-dot"></span>失败</span>
+      {% elif review.status == "running" %}<span class="state running"><span class="state-dot"></span>运行中</span>
+      {% else %}<span class="state waiting"><span class="state-dot"></span>排队中</span>{% endif %}
+    </div>
+    {% if review.status == "failed" %}
+    <p class="skill-review-error">{{ review.error }}</p>
+    {% elif review.status == "succeeded" %}
+    <p>{{ review.result.summary }}</p>
+    <p><strong>总体评价：</strong>{{ review.result.rating }}</p>
+    {% for finding in review.result.findings %}
+    <article class="skill-review-finding">
+      <div class="skill-review-finding-heading"><strong>{{ finding.title }}</strong><span class="muted">{{ finding.severity }} · {{ finding.category }}</span></div>
+      <p>{{ finding.description }}</p>
+      {% for evidence in finding.evidence %}
+      <p class="muted">{{ evidence.path }}{% if evidence.line %}:{{ evidence.line }}{% endif %} {% if evidence.excerpt %}— {{ evidence.excerpt }}{% endif %}</p>
+      {% endfor %}
+      <p><strong>建议：</strong>{{ finding.recommendation }}</p>
+    </article>
+    {% else %}
+    <p class="muted">未发现需要报告的问题。</p>
+    {% endfor %}
+    {% if review.result.io_assessment %}
+    <div class="skill-review-io">
+      <strong>I/O 评估</strong>
+      <p>Inputs：{{ review.result.io_assessment.inputs }}</p>
+      <p>Outputs：{{ review.result.io_assessment.outputs }}</p>
+      <p>上下游交接：{{ review.result.io_assessment.handoff }}</p>
+    </div>
+    {% endif %}
+    {% if review.result.checks_not_performed %}
+    <p class="muted">未执行的检查：{{ review.result.checks_not_performed|join("；") }}</p>
+    {% endif %}
+    {% endif %}
+    {% if review.status in ["queued", "running"] %}
+    <p class="muted">AI Review 正在后台运行。完成后刷新页面查看结果。</p>
+    <meta http-equiv="refresh" content="5">
+    {% endif %}
+  </section>
+  {% endif %}
 </div>
 {% endblock %}
