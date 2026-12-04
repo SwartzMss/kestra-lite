@@ -377,6 +377,10 @@ def _normalize_task_contract(items, task_id, kind):
             raise ValueError(f"Task '{task_id}' 的 Skill {kind} 存在重复名称：{name}")
         names.add(name)
         if kind == "inputs":
+            if name.endswith(".") or is_windows_reserved_component(name):
+                raise ValueError(
+                    f"Task '{task_id}' 的 input '{name}' 不能以点结尾或使用 Windows 保留设备名。"
+                )
             required = item.get("required", True)
             if not isinstance(required, bool):
                 raise ValueError(f"Task '{task_id}' 的 input '{name}' required 必须是布尔值。")
