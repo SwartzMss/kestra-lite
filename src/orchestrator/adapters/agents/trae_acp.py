@@ -45,8 +45,14 @@ class TraeAcpAdapter(AgentAdapter):
                    KESTRA_LITE_TASK_RUN_ID=str(execution["task_run_id"]),
                    KESTRA_WORKSPACE=str(workspace))
         env.pop("KESTRA_SCRATCH", None)
+        env.pop("KESTRA_INPUTS", None)
+        env.pop("KESTRA_INPUT_MANIFEST", None)
         if scratch:
             env["KESTRA_SCRATCH"] = scratch
+        if execution.get("inputs_path"):
+            env["KESTRA_INPUTS"] = execution["inputs_path"]
+        if execution.get("input_manifest_path"):
+            env["KESTRA_INPUT_MANIFEST"] = execution["input_manifest_path"]
         event_helper = Path(__file__).resolve().parents[2] / "event_cli.py"
         parts = [sys.executable, str(event_helper)]
         helper = subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
