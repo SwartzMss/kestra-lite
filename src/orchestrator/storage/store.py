@@ -542,9 +542,9 @@ def validate_workflow_tasks(tasks):
             or not 1 <= timeout_seconds <= 86400
         ):
             raise ValueError(f"Task '{task_id}' 的 timeout_seconds 必须是 1 到 86400 的整数。")
-        interactive = raw.get("interactive", False)
-        if not isinstance(interactive, bool):
-            raise ValueError(f"Task '{task_id}' 的 interactive 必须是布尔值。")
+        # All Skill Tasks use the resumable multi-turn ACP lifecycle.
+        # Ignore the legacy opt-in flag so old clients and saved definitions migrate safely.
+        interactive = True
         output_files = validate_patterns(raw.get("output_files", []))
         skill_inputs = _normalize_task_contract(raw.get("skill_inputs", []), task_id, "inputs")
         skill_outputs = _normalize_task_contract(raw.get("skill_outputs", []), task_id, "outputs")
@@ -575,7 +575,7 @@ def validate_workflow_tasks(tasks):
             "agent": agent,
             "prompt": prompt,
             **({"output_files": output_files} if output_files else {}),
-            **({"interactive": True} if interactive else {}),
+            "interactive": True,
             **({"skill_inputs": skill_inputs} if skill_inputs else {}),
             **({"skill_outputs": skill_outputs} if skill_outputs else {}),
             **({"input_bindings": input_bindings} if input_bindings else {}),
