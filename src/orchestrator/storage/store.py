@@ -363,6 +363,7 @@ def _normalize_task_contract(items, task_id, kind):
         raise ValueError(f"Task '{task_id}' 的 Skill {kind} 必须是列表。")
     result = []
     names = set()
+    output_paths = set()
     allowed = {"name", "required"} if kind == "inputs" else {"name", "path"}
     for index, item in enumerate(items):
         if not isinstance(item, dict) or set(item) - allowed:
@@ -402,7 +403,17 @@ def _normalize_task_contract(items, task_id, kind):
                     )
                     or parts[0].casefold() == ".kestra"):
                 raise ValueError(f"Task '{task_id}' 的 output '{name}' 必须使用安全的 Workspace 相对文件路径。")
-            result.append({"name": name, "path": PurePosixPath(*parts).as_posix()})
+            normalized_path = PurePosixPath(*parts).as_posix()
+            path_key = tuple(part.casefold() for part in PurePosixPath(normalized_path).parts)
+            if any(
+                path_key[:len(existing)] == existing or existing[:len(path_key)] == path_key
+                for existing in output_paths
+            ):
+                raise ValueError(
+                    f"Task '{task_id}' 的 Skill outputs 路径冲突或存在父子路径重叠：{normalized_path}"
+                )
+            output_paths.add(path_key)
+            result.append({"name": name, "path": normalized_path})
     return result
 
 
