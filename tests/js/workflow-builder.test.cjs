@@ -18,11 +18,8 @@ test("new tasks link by stable id and approval has no agent fields",()=>{
   assert.equal(saved[0].agent,"trae");
   assert.deepEqual(saved,JSON.parse(serialize(tasks,true)));
 });
-test("interactive mode is opt-in and never changes approval definitions",()=>{
+test("all Skill Tasks use multi-turn interaction without a mode selector",()=>{
   const tasks=example();
-  assert.equal(JSON.parse(serialize(tasks))[0].interactive,undefined);
-  tasks[0].interactive=true;
-  tasks[1].interactive=true;
   const saved=JSON.parse(serialize(tasks));
   assert.equal(saved[0].interactive,true);
   assert.equal(saved[1].interactive,undefined);
