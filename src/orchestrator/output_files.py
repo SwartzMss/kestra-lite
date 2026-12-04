@@ -19,7 +19,7 @@ _WINDOWS_RESERVED_BASENAMES = frozenset(
 
 def is_windows_reserved_component(component):
     """Return whether a path component aliases a reserved Windows device name."""
-    basename = component.rstrip(" .").split(".", 1)[0].upper()
+    basename = component.split(".", 1)[0].rstrip(" .").upper()
     return basename in _WINDOWS_RESERVED_BASENAMES
 
 
