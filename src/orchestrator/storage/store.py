@@ -990,7 +990,10 @@ def claim_next_task(execution_id):
                 }, ready["id"])
                 return None
             artifact, declaration, producer_run_id, producer_task_id = resolved
-            suffix = Path(artifact["name"]).suffix or Path(declaration.get("path", "")).suffix
+            suffix = (
+                "".join(Path(artifact["name"]).suffixes)
+                or "".join(Path(declaration.get("path", "")).suffixes)
+            )
             target_path = (
                 Path(execution["workspace"]).resolve() / ".kestra" / "inputs"
                 / f"task-run-{ready['id']}" / f"{binding['input']}{suffix}"
