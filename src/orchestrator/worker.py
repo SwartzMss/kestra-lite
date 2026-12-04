@@ -135,7 +135,9 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
             "media_type": item["media_type"],
             "size": size,
         })
-    manifest_path = input_dir / "manifest.json"
+    manifest_path = inputs_root / f"task-run-{task_run_id}.manifest.json"
+    if manifest_path.is_symlink() or manifest_path.resolve() != manifest_path:
+        raise RuntimeError("Task 输入清单路径不能是符号链接或指向 Workspace 之外。")
     manifest_path.write_text(
         json.dumps({"task_run_id": task_run_id, "inputs": manifest}, ensure_ascii=False, indent=2),
         encoding="utf-8",
