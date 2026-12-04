@@ -717,17 +717,11 @@ metadata:
         workflow_id = store.create_workflow("reuse named input", [
             {
                 "id": "collect", "skill": "skill-a",
-                "skill_outputs": [
-                    {"name": "findings", "path": "research/findings.json"},
-                    {"name": "manifest", "path": "research/manifest.json"},
-                ],
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
             },
             {
                 "id": "report", "skill": "skill-document",
-                "skill_inputs": [
-                    {"name": "findings", "required": True},
-                    {"name": "manifest", "required": True},
-                ],
+                "skill_inputs": [{"name": "findings", "required": True}],
                 "depends_on": ["collect"],
             },
         ])
