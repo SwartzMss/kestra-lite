@@ -620,7 +620,7 @@ metadata:
         with output_files.archive_file(workspace, source, archive_dir, "archive.tar.gz") as record:
             artifact_id = store.add_artifacts(execution_id, task["id"], [record])[0]
             target = (
-                workspace / ".kestra" / "inputs" / f"task-run-{task['id']}" / "bundle.tar.gz"
+                workspace.resolve() / ".kestra" / "inputs" / f"task-run-{task['id']}" / "bundle.tar.gz"
             )
             resolved = {
                 "name": "bundle",
