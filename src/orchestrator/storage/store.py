@@ -1272,7 +1272,7 @@ def _finish_agent_steps(db, task_run_id, status, error):
     )
 
 
-def complete_task_run(execution_id, task_run_id, output_text, *, interaction=None, active_artifact_ids=None):
+def complete_task_run(execution_id, task_run_id, output_text, *, interaction=None, active_artifact_ids=None, named_outputs=None):
     with connection(write=True) as db:
         execution = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
@@ -1297,8 +1297,10 @@ def complete_task_run(execution_id, task_run_id, output_text, *, interaction=Non
         db.execute(
             """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-            (json.dumps({"text": output_text, **({"interaction": interaction} if interaction else {}),
-                         **({"active_artifact_ids": active_artifact_ids} if active_artifact_ids is not None else {})},
+            (json.dumps({"text": output_text,
+                         **({"interaction": interaction} if interaction else {}),
+                         **({"active_artifact_ids": active_artifact_ids} if active_artifact_ids is not None else {}),
+                         **({"named_outputs": named_outputs} if named_outputs is not None else {})},
                         ensure_ascii=False), task_run_id),
         )
         _finish_agent_steps(
