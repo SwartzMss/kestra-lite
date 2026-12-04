@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from orchestrator import store
+from orchestrator.storage import store
 from orchestrator.adapters.agents.acp_launch import build_acp_command
 from orchestrator.adapters.agents.acp_client import run_turn
 from orchestrator.adapters.agents.interaction import parse_acp_turn
