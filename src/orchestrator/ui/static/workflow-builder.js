@@ -34,17 +34,17 @@
     const byId = new Map(tasks.map(item => [item.id, item]));
     const upstream = ancestors(tasks, task.id);
     const candidates = [];
-    for (const producerId of upstream) {
-      const producer = byId.get(producerId);
-      if (!producer || producer.type === "approval") continue;
+    // Keep candidate order aligned with the Workflow definition, not DFS Set order.
+    for (const producer of tasks) {
+      const producerId = producer.id;
+      if (!upstream.has(producerId) || producer.type === "approval") continue;
       const contract = definitions.get(producer.skill) || {};
       const outputs = contract.outputs || producer.skill_outputs || [];
       if (!outputs.some(output => output.name === inputName)) continue;
-      const approvals = [...upstream].filter(id => {
-        const gate = byId.get(id);
-        return gate?.type === "approval" && gate.depends_on.length === 1
-          && gate.depends_on[0] === producerId;
-      });
+      const approvals = tasks.filter(gate =>
+        upstream.has(gate.id) && gate.type === "approval"
+        && gate.depends_on.length === 1 && gate.depends_on[0] === producerId
+      ).map(gate => gate.id);
       // Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
       for (const sourceId of approvals.length ? approvals : [producerId]) {
         if (!candidates.some(item => item.from_task === sourceId && item.output === inputName)) {
