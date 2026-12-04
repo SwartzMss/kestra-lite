@@ -635,14 +635,14 @@ def validate_workflow_tasks(tasks):
                 invalid = [item for item in selected if item not in candidates]
                 if invalid:
                     raise ValueError(
-                        f"Task '{task['id']}' 的输入 '{input_name}' 绑定来源无效，必须来自前置依赖中声明同名输出的 Task。"
+                        f"Task '{task['id']}' 的输入 '{input_name}' 绑定来源无效，必须来自前置依赖中声明的输出。"
                     )
                 resolved.extend(selected)
             elif len(candidates) == 1 and candidates[0]["output"] == input_name:
                 resolved.append(candidates[0])
-            elif len(candidates) > 1 and input_definition["required"]:
+            elif candidates and input_definition["required"]:
                 raise ValueError(
-                    f"Task '{task['id']}' 的必需输入 '{input_name}' 存在多个候选，请至少选择一个来源。"
+                    f"Task '{task['id']}' 的必需输入 '{input_name}' 尚未选择上游文件来源。"
                 )
             elif not candidates and input_definition["required"]:
                 raise ValueError(
