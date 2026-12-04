@@ -20,7 +20,7 @@ from orchestrator.api.web import UI_DIR, app
 from orchestrator.api import web as web_module
 from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
 from orchestrator.storage import store
-from orchestrator.worker import _materialize_inputs, execute, main as worker_main
+from orchestrator.worker import _materialize_inputs, _verify_materialized_inputs, execute, main as worker_main
 
 
 class WorkbenchStoreTests(unittest.TestCase):
@@ -635,14 +635,53 @@ metadata:
                 "digest": record[-1].hex(),
                 "target_path": str(target),
             }
-        inputs_path, _ = _materialize_inputs(execution, task["id"], [resolved])
+        inputs_path, manifest_path = _materialize_inputs(execution, task["id"], [resolved])
         self.assertEqual((Path(inputs_path) / "bundle.tar.gz").read_bytes(), b"compressed payload")
+        _verify_materialized_inputs(inputs_path, [resolved])
+        self.assertTrue(Path(manifest_path).is_file())
+        resumed_inputs_path, _ = _materialize_inputs(execution, task["id"], [resolved])
+        self.assertEqual(
+            (Path(resumed_inputs_path) / "bundle.tar.gz").read_bytes(),
+            b"compressed payload",
+        )
+        (Path(resumed_inputs_path) / "bundle.tar.gz").write_bytes(b"modified")
+        with self.assertRaisesRegex(RuntimeError, "在执行期间被修改"):
+            _verify_materialized_inputs(resumed_inputs_path, [resolved])
 
         with self.assertRaisesRegex(RuntimeError, "相同文件名"):
             _materialize_inputs(execution, task["id"] + 1, [
                 {"name": "findings", "artifact_name": "findings.json"},
                 {"name": "findings.json", "artifact_name": "plain"},
             ])
+
+    def test_materialize_inputs_refuses_to_overwrite_unowned_workspace_files(self):
+        workspace = self.data_dir / "unowned-input-workspace"
+        input_dir = workspace / ".kestra" / "inputs" / "task-run-77"
+        input_dir.mkdir(parents=True)
+        protected = input_dir / "keep.txt"
+        protected.write_text("user data", encoding="utf-8")
+        manifest_path = workspace / ".kestra" / "inputs" / "task-run-77.manifest.json"
+        with self.assertRaisesRegex(RuntimeError, "不属于当前 Task Run"):
+            _materialize_inputs(
+                {"workspace": str(workspace), "id": 1},
+                77,
+                [{"name": "findings", "artifact_name": "findings.json"}],
+            )
+        self.assertEqual(protected.read_text(encoding="utf-8"), "user data")
+        self.assertFalse(manifest_path.exists())
+
+        empty_workspace = self.data_dir / "unowned-manifest-workspace"
+        inputs_root = empty_workspace / ".kestra" / "inputs"
+        inputs_root.mkdir(parents=True)
+        protected_manifest = inputs_root / "task-run-88.manifest.json"
+        protected_manifest.write_text("user manifest", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "不属于当前 Task Run"):
+            _materialize_inputs(
+                {"workspace": str(empty_workspace), "id": 1},
+                88,
+                [{"name": "findings", "artifact_name": "findings.json"}],
+            )
+        self.assertEqual(protected_manifest.read_text(encoding="utf-8"), "user manifest")
 
     def test_approval_gate_passes_the_approved_named_artifact_to_downstream(self):
         workspace = self.data_dir / "approval-workspace"
