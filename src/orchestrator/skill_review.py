@@ -112,7 +112,7 @@ def _load_review_payload(raw):
     continues to use the strict {status, message} result contract.
     """
     try:
-        return _load_result(raw)
+        return _validate_result(_load_result(raw))
     except (RuntimeError, ValueError, TypeError):
         pass
 
