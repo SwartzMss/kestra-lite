@@ -423,7 +423,7 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
             approvals = [
                 ancestor_id for ancestor_id in ancestors
                 if by_id[ancestor_id]["type"] == "approval"
-                and producer_id in _task_ancestors(ancestor_id, by_id, ancestor_cache)
+                and by_id[ancestor_id]["depends_on"] == [producer_id]
             ]
             latest_approvals = [
                 approval_id for approval_id in approvals
