@@ -66,6 +66,77 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 
 当前支持 1–20 个 Task。创建时校验 Task ID 唯一性、Skill / Agent 字段、依赖引用完整性、自依赖和 DAG 无环性。Skill Task 的 `timeout_seconds` 为可选字段，范围 1–86400 秒；未设置时不限制 Prompt 的业务执行时间；初始化、会话加载和退出仍有固定保护时限。可在 Workflows 列表中编辑定义。新定义用于之后创建的 Execution，已有 Execution 继续使用创建时保存的定义。
 
+
+## Skill I/O Contract 与数据交接
+
+Skill 是可复用的能力定义；Workflow 决定 Task 依赖和数据绑定；Artifact 是不可变的文件交接载体。平台不把整个上游对话历史拼入下游 Prompt，也不要求 Skill 知道调用者是谁。
+
+### Skill 声明
+
+在 SKILL.md Frontmatter 的 \`metadata.kestra_lite\` 声明具名文件输入输出：
+
+\`\`\`yaml
+metadata:
+  kestra_lite:
+    inputs:
+      - name: findings
+        required: true
+    outputs:
+      - name: findings
+        path: research/findings.json
+\`\`\`
+
+- 输入字段：\`name\`、\`required\`（默认 true）。
+- 输出字段：\`name\`、\`path\`；path 是精确 Workspace 相对文件路径。
+- 名称仅允许字母开头，后续为字母、数字、点、下划线或连字符；同一 Skill 的输入名或输出名不可重复。
+- 输出路径拒绝绝对路径、盘符、父目录跳转、通配符及平台保留的 \`.kestra/\` 目录。
+- 没有该元数据的 Skill 是合法的旧 Skill，继续使用原有文本和 Artifact 引用传递机制。
+
+### Workflow 绑定
+
+保存 Workflow 时，后端从用户级 Skill 目录解析声明，并将 I/O 契约快照写入 Workflow Task Definition。客户端不能伪造 Skill 声明，只提交有歧义时的显式绑定。
+
+绑定格式：
+
+\`\`\`json
+{
+  "input_bindings": [
+    {"input": "findings", "from_task": "review", "output": "findings"}
+  ]
+}
+\`\`\`
+
+\`depends_on\` 决定调度顺序；\`input_bindings\` 决定消费哪个具名输出。匹配范围是 DAG 的传递前置节点。匹配规则：
+
+1. 同名候选只有一个时自动绑定。
+2. 有多个候选时，必需输入必须显式选择一个来源；可选输入允许留空。
+3. 必需输入没有候选时拒绝保存。
+4. Approval 不生产新文件，但将其唯一上游 Skill 的具名输出向下游透传；如果消费节点经过 Approval，则绑定到最近的审批节点，运行时跟随 \`approved_task_run_id\` 解析被批准的 Task Run。
+5. 不允许从无依赖关系的节点读取产物。
+
+### Runtime Data Handoff
+
+Task 成功前，Worker 将声明的 output path 合并到文件归档规则，并校验文件确实由当前 Task Run 生成且有对应 Artifact 版本。成功结果的 \`output_json.named_outputs\` 保存具名输出到 Artifact ID、源路径、SHA-256 和来源 Task Run 的映射。
+
+下游 Task 领取时，Scheduler 根据 \`input_bindings\` 和上游 Task Run 的具名输出解析具体 Artifact，写入 \`task_runs.resolved_inputs_json\`。随后 Worker：
+
+1. 校验 Artifact 属于当前 Execution，且归档文件路径在 Execution Artifact 根目录内。
+2. 重新计算 SHA-256 和大小，防止归档内容变化。
+3. 复制到 Workspace 的 \`.kestra/inputs/task-run-<task_run_id>/\`。
+4. 写入 \`manifest.json\`，记录输入名称、来源 Task Run、Artifact ID、摘要和媒体类型。
+5. 设置 \`KESTRA_INPUTS\` 与 \`KESTRA_INPUT_MANIFEST\`，并在首轮 Prompt 中列出输入路径和来源。
+
+输入副本按 Task Run 隔离，归档 Artifact 不会直接暴露给 Agent 写入。平台保留 \`.kestra/\` 目录，文件输出扫描不得收集该目录。
+
+### Approval、Retry 与 Reuse
+
+- Approval 通过后，审批 Task Run 的 \`approved_task_run_id\` 指向被批准的上游 Task Run；下游解析具名输出时沿此关系读取对应版本。
+- Approval 退回创建新 Attempt。重跑节点生成新的 named outputs；下游在新 Attempt 中重新解析。
+- Task 级重试复用成功节点时，复用 Task Run 保留原始 \`named_outputs\` 和 Artifact ID；下游继续读取原版本，不按文件名选择最新产物。
+- 每个下游 Task Run 保存实际 resolved input 来源；执行详情展示来源 Task、Task Run、Artifact ID 和摘要，供审计和故障排查。
+
+本阶段只支持具名文件输入输出，不实现 JSONPath、表达式求值、数据转换或通用变量系统。
+
 ## 执行架构
 
 ~~~text
@@ -107,7 +178,7 @@ Task Run 状态：
 5. 上游 Task 失败时，当前 Execution 失败，其余 queued / blocked Task 标记为 cancelled；当前版本采用 fail-fast。
 6. 所有 Task succeeded 后，Workflow 根 Task Run 和 Execution 才能进入 succeeded。
 
-上游 Task 的最终文本和已登记归档文件引用会传给直接依赖的下游 Task（含审批及历史复用链）。内联文本共 30000 字符预算，各依赖共享预算；文件实际读取仍受沙箱权限限制。声明的 output_files 用于归档匹配，不是必需交付物契约；非取消的 Skill 失败时尽力归档匹配的新增或变更文件。当前不提供任意变量表达式、文件映射或复杂数据类型传递。
+上游 Task 的最终文本和已登记归档文件引用继续传给直接依赖的下游 Task（含审批及历史复用链）。内联文本共 30000 字符预算，各依赖共享预算。具名文件通过 Skill I/O Contract 显式绑定和物化；声明输出必须成功归档，旧的 output_files 仍只是额外归档规则。当前不提供任意变量表达式、JSONPath、文件映射或复杂数据类型传递。
 
 ## Agent 可选进度事件
 
