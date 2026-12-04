@@ -176,10 +176,6 @@ def _validate_result(payload):
     elif not isinstance(checks, list) or not all(isinstance(item, str) for item in checks):
         raise ValueError("AI Review checks_not_performed 格式无效。")
     result["checks_not_performed"] = checks
-    if not isinstance(result.get("checks_not_performed"), list) or not all(
-        isinstance(item, str) for item in result["checks_not_performed"]
-    ):
-        raise ValueError("AI Review checks_not_performed 格式无效。")
     if len(result["findings"]) > 30:
         raise ValueError("AI Review findings 超过 30 条。")
     for finding in result["findings"]:
