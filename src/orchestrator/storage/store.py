@@ -425,14 +425,8 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
                 if by_id[ancestor_id]["type"] == "approval"
                 and by_id[ancestor_id]["depends_on"] == [producer_id]
             ]
-            latest_approvals = [
-                approval_id for approval_id in approvals
-                if not any(
-                    approval_id in _task_ancestors(other_id, by_id, ancestor_cache)
-                    for other_id in approvals if other_id != approval_id
-                )
-            ]
-            for source_id in latest_approvals or [producer_id]:
+            # Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
+            for source_id in approvals or [producer_id]:
                 candidate = {"input": input_name, "from_task": source_id, "output": input_name}
                 if candidate not in candidates:
                     candidates.append(candidate)
