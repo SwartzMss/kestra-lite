@@ -106,9 +106,10 @@ def _parse_contract_items(items, skill_name, kind):
                 f"Skill '{skill_name}' 的 {kind}[{index}] 包含不支持的字段：{', '.join(sorted(unknown))}"
             )
         name = _contract_name(item.get("name"), skill_name, kind)
-        if name in names:
+        name_key = name.casefold() if kind == "inputs" else name
+        if name_key in names:
             raise ValueError(f"Skill '{skill_name}' 的 {kind} 存在重复名称：{name}")
-        names.add(name)
+        names.add(name_key)
         if kind == "inputs":
             if name.endswith(".") or is_windows_reserved_component(name):
                 raise ValueError(
