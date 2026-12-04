@@ -879,20 +879,20 @@ def _resolve_named_output(db, execution_id, task, output_name):
         declaration = named_outputs.get(output_name)
         if isinstance(declaration, dict):
             artifact_id = declaration.get("artifact_id")
+            producer_run_id = declaration.get("task_run_id") or task["id"]
             artifact = db.execute(
-                "SELECT id, name, path, media_type, size FROM artifacts WHERE id = ? AND execution_id = ?",
-                (artifact_id, execution_id),
-            ).fetchone() if isinstance(artifact_id, int) else None
+                """SELECT id, name, path, media_type, size FROM artifacts
+                   WHERE id = ? AND execution_id = ? AND task_run_id = ?""",
+                (artifact_id, execution_id, producer_run_id),
+            ).fetchone() if type(artifact_id) is int and type(producer_run_id) is int else None
             if artifact is not None:
-                producer_run_id = declaration.get("task_run_id") or task["id"]
                 producer = db.execute(
                     "SELECT external_id FROM task_runs WHERE id = ? AND execution_id = ?",
                     (producer_run_id, execution_id),
                 ).fetchone()
-                producer_task_id = (
-                    producer["external_id"].removeprefix("workflow:") if producer else ""
-                )
-                return dict(artifact), declaration, producer_run_id, producer_task_id
+                if producer is not None:
+                    producer_task_id = producer["external_id"].removeprefix("workflow:")
+                    return dict(artifact), declaration, producer_run_id, producer_task_id
         source_id = output.get("approved_task_run_id") or task["reused_from_task_run_id"]
         if not source_id:
             break
