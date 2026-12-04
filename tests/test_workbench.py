@@ -1391,6 +1391,7 @@ metadata:
                 "artifact_id": 19,
                 "digest": "abc123",
             }],
+            "skill_outputs": [{"name": "report", "path": "output/report.md"}],
         }, "python event_cli.py")
         self.assertIn("findings", prompt)
         self.assertIn("/work/.kestra/inputs/task-run-12/findings.json", prompt)
@@ -1398,6 +1399,8 @@ metadata:
         self.assertIn("Artifact #19", prompt)
         self.assertIn("请优先读取", prompt)
         self.assertIn("不要修改输入副本", prompt)
+        self.assertIn("必须生成并交付的具名输出", prompt)
+        self.assertIn("output/report.md", prompt)
 
     def test_worker_sigterm_handler_raises_interrupt_for_adapter_cleanup(self):
         from orchestrator.worker import _handle_sigterm
