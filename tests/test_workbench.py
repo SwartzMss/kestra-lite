@@ -771,10 +771,12 @@ metadata:
         (source / "references" / "guide.md").write_text("# Guide\n", encoding="utf-8")
         (source / ".git").mkdir()
         (source / ".git" / "config").write_text("secret", encoding="utf-8")
+        (source / ".env").write_text("API_KEY=secret", encoding="utf-8")
         skill_review._snapshot_skill(source, destination)
         self.assertTrue((destination / "SKILL.md").is_file())
         self.assertTrue((destination / "references" / "guide.md").is_file())
         self.assertFalse((destination / ".git").exists())
+        self.assertFalse((destination / ".env").exists())
 
     def test_ai_skill_review_routes_are_registered(self):
         paths = {route.path for route in app.routes}
