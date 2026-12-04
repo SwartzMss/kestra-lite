@@ -2,22 +2,26 @@
 {% block title %}Executions · Kestra Lite{% endblock %}
 {% from "delete_messages.html" import execution_effect %}
 {% block content %}
-<div class="content">
-  <h1 class="visually-hidden">执行记录</h1>
-  <form method="get" action="/" class="filters" aria-label="筛选 Execution">
-    <div class="search-field">{{ icon('search') }}<input aria-label="搜索 Execution" name="q" type="search" value="{{ q }}" placeholder="搜索 Workflow、任务或 Execution ID" maxlength="160"></div>
-    <select name="status" aria-label="Execution 状态">
-      <option value="">所有状态</option>
-      {% for item in run_states %}<option value="{{ item }}" {% if item == status %}selected{% endif %}>{{ statuses[item] }}</option>{% endfor %}
-    </select>
-    <button type="submit">筛选</button>
-    {% if q or status %}<a class="plain" href="/">清除</a>{% endif %}
-    <a class="button ghost refresh" href="/?{{ {'q': q, 'status': status}|urlencode }}">{{ icon('refresh') }} 刷新</a>
-  </form>
-  <section class="surface execution-list">
-    <div class="section-heading"><h2>执行历史</h2><span class="muted">{{ executions|length }} 条记录</span></div>
-    <div class="table-scroll" role="region" aria-label="Execution 列表" tabindex="0">
-      <table>
+<div class="content executions-page">
+  <header class="page-heading workbench-heading workspace-page-heading">
+    <div><h1>执行记录</h1><p class="muted">查看工作流的运行状态、耗时和产物。</p></div>
+  </header>
+  <section class="surface execution-list" aria-labelledby="execution-list-title">
+    <div class="section-heading records-toolbar">
+      <h2 id="execution-list-title">执行历史 <small class="record-count muted">{{ executions|length }} 条记录</small></h2>
+      <form method="get" action="/" class="filters execution-filters" aria-label="筛选执行记录">
+        <div class="search-field">{{ icon('search') }}<input aria-label="搜索执行记录" name="q" type="search" value="{{ q }}" placeholder="搜索工作流、任务或执行 ID" maxlength="160"></div>
+        <select name="status" aria-label="执行状态">
+          <option value="">所有状态</option>
+          {% for item in run_states %}<option value="{{ item }}" {% if item == status %}selected{% endif %}>{{ statuses[item] }}</option>{% endfor %}
+        </select>
+        <button class="secondary" type="submit">筛选</button>
+        {% if q or status %}<a class="plain" href="/">清除</a>{% endif %}
+        <a class="button ghost refresh" href="/?{{ {'q': q, 'status': status}|urlencode }}">{{ icon('refresh') }} 刷新</a>
+      </form>
+    </div>
+    <div class="table-scroll" role="region" aria-labelledby="execution-list-title" tabindex="0">
+      <table class="workbench-records">
         <thead><tr><th scope="col">ID</th><th scope="col">Workflow</th><th scope="col">创建时间</th><th scope="col" title="从开始执行到结束，包含人工确认等待时间">耗时</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
         <tbody>
         {% for item in executions %}

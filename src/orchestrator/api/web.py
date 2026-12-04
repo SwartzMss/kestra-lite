@@ -203,20 +203,30 @@ def skills_for_workspace():
 
 
 @app.get("/skill-checks")
-def skill_checks_page(request: Request, review_id: str = ""):
+def skill_checks_page(request: Request, review_id: str = "", skill: str = "", q: str = "", view: str = ""):
     results = validate_skills()
     review = store.get_skill_review(review_id) if review_id else None
     if review:
         review.pop("skill_path", None)
-    review_history = {
-        item["name"]: store.list_skill_reviews(item["name"], limit=3)
-        for item in results
-    }
+    query = q.strip()
+    visible_skills = [item for item in results if query.casefold() in item["name"].casefold()]
+    if review:
+        selected_name = review["skill_name"]
+        selected = next((item for item in results if item["name"] == selected_name), None)
+    else:
+        selected = next((item for item in visible_skills if item["name"] == skill), None)
+        selected = selected or next(iter(visible_skills), None)
+        selected_name = selected["name"] if selected else ""
+    review_history = store.list_skill_reviews(selected_name, limit=3) if selected_name else []
     return templates.TemplateResponse(
         request=request,
         name="skills.html",
         context={
-            "skills": results,
+            "skills": visible_skills,
+            "selected": selected,
+            "selected_name": selected_name,
+            "query": query,
+            "view": "review" if review or view == "review" else "checks",
             "total": len(results),
             "passed": sum(item["status"] == "passed" for item in results),
             "warnings": sum(item["status"] == "warning" for item in results),

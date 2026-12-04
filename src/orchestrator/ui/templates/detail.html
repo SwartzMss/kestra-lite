@@ -33,23 +33,20 @@
         {% endif %}
       </li>
 {% endmacro %}
-<nav class="section-tabs execution-tabs" aria-label="Execution 详情">
-  {% for key, label in tabs.items() %}
-  <a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}{% if key == 'overview' and tab != 'overview' %} <span id="overview-approval-hint"{% if execution.status != 'awaiting_input' %} hidden{% endif %}><span class="state awaiting_input">待确认</span></span>{% endif %}</a>
-  {% endfor %}
-</nav>
 <div class="content detail" id="execution-live" data-execution-id="{{ execution.id }}" data-status="{{ execution.status }}" data-initial-event-id="{{ initial_event_id }}" data-has-more-events="{{ 'true' if initial_has_more_events else 'false' }}">
-  {% if tab == 'overview' %}
-  <section class="surface execution-header" aria-labelledby="execution-title">
-    <div class="execution-main">
-      <span id="execution-status" class="state {{ 'not_reported' if reporting_incomplete else execution.status }}">{{ '阶段未验证' if reporting_incomplete else statuses[execution.status] }}</span>
-      <div>
-        <h1 id="execution-title">{{ execution.skill_name }} <span class="run-id mono">#{{ execution.id }}</span></h1>
-        <div class="metadata"><span>TRAE CLI</span><span>{{ execution.created_at|beijing_time }}</span></div>
-      </div>
+  <header class="page-heading workbench-heading execution-heading">
+    <div>
+      <h1 id="execution-title">{{ execution.skill_name }} <span class="run-id mono">#{{ execution.id }}</span></h1>
+      <div class="metadata"><span>TRAE CLI</span><span>{{ execution.created_at|beijing_time }}</span></div>
     </div>
-  </section>
-
+    <span id="execution-status" class="state {{ 'not_reported' if reporting_incomplete else execution.status }}">{{ '阶段未验证' if reporting_incomplete else statuses[execution.status] }}</span>
+  </header>
+  <nav class="section-tabs execution-tabs" aria-label="Execution 详情">
+    {% for key, label in tabs.items() %}
+    <a href="?tab={{ key }}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}{% if key == 'overview' and tab != 'overview' %} <span id="overview-approval-hint"{% if execution.status != 'awaiting_input' %} hidden{% endif %}><span class="state awaiting_input">待确认</span></span>{% endif %}</a>
+    {% endfor %}
+  </nav>
+  {% if tab == 'overview' %}
   {% if execution.status == 'awaiting_input' and pending_input %}
   <section class="surface panel approval-panel">
     <div class="section-heading"><h2>{{ "等待 Skill 回复" if pending_input.kind == "skill_interaction" else "等待人工确认" }}</h2><span class="state awaiting_input">暂停中</span></div>

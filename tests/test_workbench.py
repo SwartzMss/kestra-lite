@@ -821,6 +821,21 @@ metadata:
         self.assertFalse((destination / ".git").exists())
         self.assertFalse((destination / ".env").exists())
 
+    def test_ai_skill_review_context_embeds_referenced_text_only_within_budget(self):
+        workspace = self.data_dir / "review-context"
+        (workspace / "references").mkdir(parents=True)
+        entry = "Read references/guide.md and image.png."
+        (workspace / "SKILL.md").write_text(entry, encoding="utf-8")
+        (workspace / "references" / "guide.md").write_text("too long", encoding="utf-8")
+        (workspace / "image.png").write_bytes(b"\x89PNG\x00")
+        (workspace / "unreferenced.md").write_text("not supplied", encoding="utf-8")
+        with patch.object(skill_review, "MAX_REVIEW_SOURCE_CHARS", len(entry) + 3):
+            context = json.loads(skill_review._review_context(workspace))
+        self.assertEqual(context["sources"], {"SKILL.md": entry, "references/guide.md": "too"})
+        self.assertEqual(context["truncated"], ["references/guide.md"])
+        self.assertIn("image.png", context["files"])
+        self.assertIn("unreferenced.md", context["files"])
+
     def test_ai_skill_review_store_persists_job_state_and_result(self):
         review_id = "review-test-1"
         store.create_skill_review(review_id, "demo-skill", str(self.data_dir / "demo-skill" / "SKILL.md"))
@@ -849,6 +864,23 @@ metadata:
         self.assertEqual(response.template.name, "skills.html")
         self.assertEqual(response.context["total"], len(web_module.validate_skills()))
         self.assertEqual(web_module.skill_checks_api()["skills"], web_module.validate_skills())
+
+    def test_skill_inspector_selects_search_matches_and_keeps_old_review_links(self):
+        request = Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []})
+        skills = [
+            {"name": name, "status": "passed", "inputs": [], "outputs": [], "findings": []}
+            for name in ("search-demo", "document-demo")
+        ]
+        store.create_skill_review("historical-review", "removed-skill", "SKILL.md")
+        with patch.object(web_module, "validate_skills", return_value=skills):
+            filtered = web_module.skill_checks_page(request, q="DOCUMENT")
+            self.assertEqual(filtered.context["skills"], [skills[1]])
+            self.assertEqual(filtered.context["selected_name"], "document-demo")
+            self.assertEqual(filtered.context["total"], 2)
+            historical = web_module.skill_checks_page(request, review_id="historical-review")
+            self.assertIsNone(historical.context["selected"])
+            self.assertEqual(historical.context["selected_name"], "removed-skill")
+            self.assertEqual(historical.context["view"], "review")
 
     def test_workflow_rejects_windows_path_aliases_in_skill_contracts(self):
         invalid_definitions = [
@@ -2692,7 +2724,7 @@ metadata:
         self.assertIn("draft.md", overview)
         self.assertIn("data.csv", overview)
 
-    def test_execution_tabs_keep_header_and_approval_only_in_overview(self):
+    def test_execution_tabs_share_header_and_keep_approval_in_overview(self):
         from starlette.requests import Request
 
         workflow_id = store.create_workflow("tab-approval", [
@@ -2718,15 +2750,15 @@ metadata:
                     self.assertNotIn("tab-approval", breadcrumb)
                     self.assertNotIn("crumb-topic", breadcrumb)
                     self.assertEqual(breadcrumb.count('class="crumb-divider"'), 2)
+                    self.assertIn('id="execution-title"', html)
+                    self.assertIn('id="execution-status"', html)
                     if tab == "overview":
-                        self.assertIn('id="execution-title"', html)
                         self.assertNotIn('id="overview-approval-hint"', html)
                         if waiting:
                             self.assertIn('id="confirmation-form"', html)
                         else:
                             self.assertNotIn('id="confirmation-form"', html)
                     else:
-                        self.assertNotIn('id="execution-title"', html)
                         self.assertNotIn('id="confirmation-form"', html)
                         self.assertNotIn('class="surface panel approval-panel"', html)
                         self.assertIn('id="overview-approval-hint"' + (">" if waiting else " hidden>"), html)

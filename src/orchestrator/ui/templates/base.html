@@ -3,8 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>{% block title %}Kestra Lite{% endblock %}</title>
+  <link rel="icon" href="/static/kestra-monogram.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/style.css?v=flow-node-kind-1">
+  <link rel="stylesheet" href="/static/workbench.css?v=desktop-3">
+  {% block head %}{% endblock %}
 </head>
 <body>
 {% macro icon(name) -%}
@@ -30,7 +34,7 @@
 {%- endmacro %}
 <header class="topbar">
   {# Monogram from https://kestra.io/docs/brand-assets #}
-  <a href="/" class="brand" aria-label="Kestra Lite 首页" title="Kestra Lite"><img class="brand-glyph" src="/static/kestra-monogram.svg" width="28" height="28" alt=""></a>
+  <a href="/" class="brand" aria-label="Kestra Lite 首页" title="Kestra Lite"><img class="brand-glyph" src="/static/kestra-monogram.svg" width="28" height="28" alt=""><span>Kestra Lite</span></a>
   <nav class="crumbs" aria-label="当前位置">
     <span class="crumb-divider" aria-hidden="true">/</span>
     {% if execution is defined %}
@@ -38,6 +42,8 @@
     <span class="crumb-divider" aria-hidden="true">/</span><strong aria-current="page">#{{ execution.id }}</strong>
     {% elif request.url.path == '/workflows' or request.url.path.startswith('/workflows/') %}
     <strong aria-current="page">{{ icon('workflow') }} Workflows</strong>
+    {% elif request.url.path == '/skill-checks' %}
+    <strong aria-current="page">{{ icon('check') }} Skill 检查</strong>
     {% else %}
     <strong aria-current="page">{{ icon('play') }} 执行记录</strong>
     {% endif %}
