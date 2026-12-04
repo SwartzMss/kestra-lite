@@ -2,6 +2,9 @@
 
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import unquote, urlsplit
+
+from markdown_it import MarkdownIt
 
 import yaml
 
@@ -219,6 +222,68 @@ def list_skill_definitions(*, home=None):
     return result
 
 
+
+SKILL_MARKDOWN = MarkdownIt("commonmark", {"html": False})
+
+
+def _skill_resource_references(markdown, skill_dir):
+    """Return findings for local Markdown links that escape or miss the Skill directory."""
+    root = skill_dir.resolve()
+    findings = []
+    seen = set()
+    for block in SKILL_MARKDOWN.parse(markdown):
+        if block.type != "inline" or not block.children:
+            continue
+        for token in block.children:
+            target = None
+            if token.type == "link_open":
+                target = token.attrGet("href")
+            elif token.type == "image":
+                target = token.attrGet("src")
+            if not target:
+                continue
+            parsed = urlsplit(target.strip())
+            if parsed.scheme or parsed.netloc or not parsed.path:
+                continue
+            raw_path = unquote(parsed.path)
+            label = target.strip()
+            if label in seen:
+                continue
+            seen.add(label)
+            windows_path = PureWindowsPath(raw_path)
+            if (
+                raw_path.startswith("/")
+                or ".." in PurePosixPath(raw_path).parts
+                or windows_path.drive
+                or "\\\\" in raw_path
+                or "\x00" in raw_path
+            ):
+                findings.append({
+                    "code": "resource_path_unsafe", "severity": "error",
+                    "message": f"本地资源引用使用了绝对路径或不安全路径：{label}",
+                })
+                continue
+            candidate = root / Path(raw_path)
+            try:
+                resolved = candidate.resolve(strict=True)
+            except (OSError, RuntimeError):
+                findings.append({
+                    "code": "resource_missing", "severity": "error",
+                    "message": f"引用的本地资源不存在：{label}",
+                })
+                continue
+            if not resolved.is_relative_to(root):
+                findings.append({
+                    "code": "resource_path_unsafe", "severity": "error",
+                    "message": f"本地资源引用超出 Skill 目录：{label}",
+                })
+            elif not resolved.is_file():
+                findings.append({
+                    "code": "resource_not_file", "severity": "error",
+                    "message": f"引用的本地资源不是文件：{label}",
+                })
+    return findings
+
 def validate_skills(*, home=None):
     """Return deterministic, read-only Skill standard and Kestra Lite I/O checks."""
     results = []
@@ -266,6 +331,7 @@ def validate_skills(*, home=None):
                     "code": "description_valid", "severity": "success",
                     "message": "description 存在且长度符合规范。",
                 })
+            findings.extend(_skill_resource_references(markdown, skill_path.parent))
             contract = parse_skill_contract(markdown, skill_name)
             findings.append({
                 "code": "io_contract_valid", "severity": "success",
