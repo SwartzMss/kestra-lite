@@ -157,7 +157,7 @@ metadata:
 - 一个前置输出候选会自动绑定；多个候选时在 Workflow 编辑器中选择来源；必需输入没有候选时不能保存 Workflow。可选输入可以不绑定。
 - 匹配范围为 DAG 中所有传递前置节点。Approval 只透传其直接上游 Skill 的具名输出；直接审批同一输出生产 Task 的多个并行 Approval 会形成多个候选，必需输入需显式选择，运行时解析为所选审批实际批准的 Task Run 产物。
 - 声明的输出文件必须由当前 Task Run 生成并成功归档，否则该 Skill Task 失败。旧的 `output_files` 仍可用于额外归档匹配文件，但不构成必需输出契约。
-- 下游启动前，平台按已绑定的 Artifact ID 和内容摘要，将文件复制到 Workspace 的 `.kestra/inputs/task-run-<id>/`；清单位于旁边的 `.kestra/inputs/task-run-<id>.manifest.json`。Agent 通过 `KESTRA_INPUTS` 和 `KESTRA_INPUT_MANIFEST` 读取；输入副本不应修改。
+- 下游启动前，平台按已绑定的 Artifact ID 和内容摘要，将文件复制到 Workspace 的 `.kestra/inputs/task-run-<id>/`；清单位于旁边的 `.kestra/inputs/task-run-<id>.manifest.json`。Agent 通过 `KESTRA_INPUTS` 和 `KESTRA_INPUT_MANIFEST` 读取；输入副本和平台生成的清单均为只读，平台会在每轮结束时校验完整性。
 - 执行记录保存实际输入的来源 Task Run、Artifact ID 和摘要。Approval、退回重跑以及成功 Task 复用都按具体产物版本交接，不按文件名寻找“最新文件”。
 - 未声明 I/O 的旧 Skill 保持原有文本输出和 Artifact 引用传递方式，不要求修改。
 
