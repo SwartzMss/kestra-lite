@@ -228,7 +228,7 @@ class AcpAdapterTests(unittest.TestCase):
                          "task_run_id": 2, "skill_name": "test", "prompt": "test",
                          "interactive": True, "sandbox_mode": "workspace-write",
                          "inputs_path": str(Path(workspace) / ".kestra" / "inputs" / "task-run-2"),
-                         "input_manifest_path": str(Path(workspace) / ".kestra" / "inputs" / "task-run-2" / "manifest.json")}
+                         "input_manifest_path": str(Path(workspace) / ".kestra" / "inputs" / "task-run-2.manifest.json")}
             turn.return_value = ('收集完成。\nA) 确认\n```json\n{"status":"awaiting_input","message":"confirm"}\n```', "session-123")
             first = TraeAcpAdapter().run(execution, lambda line: None)
             self.assertEqual((first.status, first.protocol), ("awaiting_input", "acp"))
