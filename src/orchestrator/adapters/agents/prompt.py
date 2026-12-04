@@ -43,8 +43,9 @@ def _initial_context(execution):
     resolved_inputs = execution.get("resolved_inputs", [])
     input_lines = [
         f"- {item['name']}：{item.get('path') or item.get('target_path', '')}\n"
-        f"  来源：Task {item['from_task']} / Task Run #{item['source_task_run_id']} / Artifact #{item['artifact_id']}\n"
-        f"  SHA-256：{item['digest']}"
+        f"  来源：Task {item.get('source_task_id') or item['from_task']} / Task Run #{item['source_task_run_id']} / Artifact #{item['artifact_id']}"
+        + (f"（经节点 {item['from_task']} 确认）" if item.get('source_task_id') and item['from_task'] != item['source_task_id'] else "")
+        + f"\n  SHA-256：{item['digest']}"
         for item in resolved_inputs
     ]
     input_context = "\n".join(input_lines) or "当前 Task 没有已绑定的具名文件输入。"
