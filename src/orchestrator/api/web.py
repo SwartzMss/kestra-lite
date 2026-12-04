@@ -438,7 +438,7 @@ def receive_agent_event(
             destination_dir = store.DATA / "artifacts" / str(execution_id)
             try:
                 with output_files.archive_file(root, source, destination_dir, display_name) as record:
-                    artifact_id = store.add_artifacts(execution_id, event.task_run_id, [record])[0]
+                    artifact_id = store.add_artifacts(execution_id, event.task_run_id, [record], explicit=True)[0]
             except output_files.FileTooLarge as error:
                 raise HTTPException(413, str(error)) from error
             return {"accepted": True, "artifact_id": artifact_id}
