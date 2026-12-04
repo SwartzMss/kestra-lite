@@ -605,6 +605,45 @@ metadata:
             {"input": "findings", "from_task": "collect", "output": "findings"},
         ])
 
+    def test_materialized_inputs_preserve_compound_suffixes_and_reject_name_collisions(self):
+        workspace = self.data_dir / "compound-input-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("compound input", [
+            {"id": "collect", "skill": "skill-a"},
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        execution = store.claim()
+        task = store.claim_next_task(execution_id)
+        source = workspace / "archive.tar.gz"
+        source.write_bytes(b"compressed payload")
+        archive_dir = store.DATA / "artifacts" / str(execution_id)
+        with output_files.archive_file(workspace, source, archive_dir, "archive.tar.gz") as record:
+            artifact_id = store.add_artifacts(execution_id, task["id"], [record])[0]
+            target = (
+                workspace / ".kestra" / "inputs" / f"task-run-{task['id']}" / "bundle.tar.gz"
+            )
+            resolved = {
+                "name": "bundle",
+                "from_task": "collect",
+                "source_task_id": "collect",
+                "source_task_run_id": task["id"],
+                "artifact_id": artifact_id,
+                "artifact_name": "archive.tar.gz",
+                "artifact_path": str(record[1]),
+                "media_type": record[2],
+                "size": record[3],
+                "digest": record[-1].hex(),
+                "target_path": str(target),
+            }
+        inputs_path, _ = _materialize_inputs(execution, task["id"], [resolved])
+        self.assertEqual((Path(inputs_path) / "bundle.tar.gz").read_bytes(), b"compressed payload")
+
+        with self.assertRaisesRegex(RuntimeError, "相同文件名"):
+            _materialize_inputs(execution, task["id"] + 1, [
+                {"name": "findings", "artifact_name": "findings.json"},
+                {"name": "findings.json", "artifact_name": "plain"},
+            ])
+
     def test_approval_gate_passes_the_approved_named_artifact_to_downstream(self):
         workspace = self.data_dir / "approval-workspace"
         workspace.mkdir()
