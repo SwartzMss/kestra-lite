@@ -371,8 +371,10 @@ def _normalize_task_contract(items, task_id, kind):
         if not isinstance(name, str) or not TASK_ID_PATTERN.fullmatch(name.strip()):
             raise ValueError(f"Task '{task_id}' 的 Skill {kind} 名称格式无效。")
         name = name.strip()
-        if kind == "inputs" and (name.endswith(".") or is_windows_reserved_component(name)):
-            raise ValueError(f"Task '{task_id}' 的 input '{name}' 不能映射为 Windows 保留文件名。")
+        if name.endswith(".") or is_windows_reserved_component(name):
+            raise ValueError(
+                f"Task '{task_id}' 的 Skill {kind} 名称不能以点结尾或使用 Windows 保留设备名。"
+            )
         name_key = name.casefold() if kind == "inputs" else name
         if name_key in names:
             raise ValueError(f"Task '{task_id}' 的 Skill {kind} 存在重复名称：{name}")
