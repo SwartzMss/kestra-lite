@@ -143,6 +143,9 @@ metadata:
             """inputs:
       - name: seed
       - name: seed""",
+            """inputs:
+      - name: seed
+      - name: Seed""",
         )
         for contract in invalid_contracts:
             with self.subTest(contract=contract), tempfile.TemporaryDirectory() as directory:
