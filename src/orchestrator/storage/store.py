@@ -638,16 +638,18 @@ def validate_workflow_tasks(tasks):
                         f"Task '{task['id']}' 的输入 '{input_name}' 绑定来源无效，必须来自前置依赖中声明的输出。"
                     )
                 resolved.extend(selected)
-            elif len(candidates) == 1 and candidates[0]["output"] == input_name:
-                resolved.append(candidates[0])
-            elif candidates and input_definition["required"]:
-                raise ValueError(
-                    f"Task '{task['id']}' 的必需输入 '{input_name}' 尚未选择上游文件来源。"
-                )
-            elif not candidates and input_definition["required"]:
-                raise ValueError(
-                    f"Task '{task['id']}' 的必需输入 '{input_name}' 没有匹配的前置输出。"
-                )
+            else:
+                exact_matches = [item for item in candidates if item["output"] == input_name]
+                if len(exact_matches) == 1:
+                    resolved.append(exact_matches[0])
+                elif candidates and input_definition["required"]:
+                    raise ValueError(
+                        f"Task '{task['id']}' 的必需输入 '{input_name}' 存在多个候选或非同名文件，请至少选择一个来源。"
+                    )
+                elif not candidates and input_definition["required"]:
+                    raise ValueError(
+                        f"Task '{task['id']}' 的必需输入 '{input_name}' 没有匹配的前置输出。"
+                    )
         if resolved:
             task["input_bindings"] = resolved
         else:
