@@ -664,11 +664,11 @@ metadata:
         )
         legacy_dir = self.data_dir / ".trae" / "skills" / "legacy-skill"
         legacy_dir.mkdir(parents=True, exist_ok=True)
-        (legacy_dir / "SKILL.md").write_text("# Legacy Skill\\n", encoding="utf-8")
+        (legacy_dir / "SKILL.md").write_text("# Legacy Skill\n", encoding="utf-8")
         broken_dir = self.data_dir / ".trae" / "skills" / "broken-skill"
         broken_dir.mkdir(parents=True, exist_ok=True)
         (broken_dir / "SKILL.md").write_text(
-            "---\\nname: [broken\\ndescription: invalid\\n---\\n",
+            "---\nname: [broken\ndescription: invalid\n---\n",
             encoding="utf-8",
         )
 
