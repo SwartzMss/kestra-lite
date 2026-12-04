@@ -203,9 +203,14 @@ def _ensure_declared_output_artifacts(execution_id, workspace, task_run_id, outp
     for output in outputs:
         relative = output["path"]
         path = workspace / relative
-        with output_files.open_source(workspace, path) as source:
-            info = os.fstat(source.fileno())
-            size, digest = output_files.fingerprint(source, path)
+        try:
+            with output_files.open_source(workspace, path) as source:
+                info = os.fstat(source.fileno())
+                size, digest = output_files.fingerprint(source, path)
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                f"Skill 声明的输出 '{output['name']}' 未生成：{relative}"
+            ) from error
         source_key = os.path.normcase(str(path.relative_to(workspace))).replace(os.sep, "/")
         if any(version["digest"] == digest for version in by_path.get(source_key, [])):
             continue
