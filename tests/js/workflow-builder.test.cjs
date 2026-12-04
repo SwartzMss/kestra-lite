@@ -8,6 +8,20 @@ function example(){
   const b=newTask(tasks,"skill","task-3"); Object.assign(b,{skill:"write",prompt:"write"});tasks.push(b);
   return tasks;
 }
+test("topology allocates enough width and height to show full Skill names",()=>{
+  const tasks=[];
+  const producer=newTask(tasks,"skill","task-1");
+  Object.assign(producer,{skill:"kestra-io-producer"});
+  const consumer=newTask(tasks,"skill","task-2");
+  Object.assign(consumer,{skill:"kestra-io-consumer",depends_on:["task-1"]});
+  tasks.push(producer,consumer);
+  const graph=graphLayout(tasks);
+  assert.ok(graph.nodeWidth > 176);
+  assert.ok(graph.nodeHeights.get("task-1") >= graph.nodeHeight);
+  assert.deepEqual(graph.nameLines.get("task-1"),["kestra-io-producer"]);
+  assert.deepEqual(graph.nameLines.get("task-2"),["kestra-io-consumer"]);
+  assert.ok(graph.positions.get("task-2").y > graph.positions.get("task-1").y);
+});
 test("declared Skill output paths appear in output files without losing named I/O contracts",()=>{
   const task=newTask([],"skill","producer");
   Object.assign(task,{skill:"kestra-io-producer",output_files:["*.xlsx"]});
