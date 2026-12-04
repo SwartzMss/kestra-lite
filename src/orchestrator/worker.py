@@ -307,6 +307,14 @@ def execute(execution):
         turn_seconds = None
         try:
             skill = resolve_skill(definition["skill"])
+            if "skill_inputs" in definition or "skill_outputs" in definition:
+                if (
+                    skill["inputs"] != definition.get("skill_inputs", [])
+                    or skill["outputs"] != definition.get("skill_outputs", [])
+                ):
+                    raise RuntimeError(
+                        "Skill 的 I/O 声明在 Workflow 保存后发生变化，请重新保存 Workflow 再执行。"
+                    )
             task_execution["skill_path"] = skill["path"]
             inputs_path, input_manifest_path = _materialize_inputs(
                 task_execution, task_run_id, task_execution["resolved_inputs"]
