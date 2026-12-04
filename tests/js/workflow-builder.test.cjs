@@ -1,6 +1,6 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
-const {newTask,moveTask,dependents,topology,validate,serialize,graphLayout,dependencyLabel}=require("../../src/orchestrator/ui/static/workflow-builder.js");
+const {newTask,moveTask,dependents,ancestors,inputCandidates,reconcileBindings,topology,validate,serialize,graphLayout,dependencyLabel}=require("../../src/orchestrator/ui/static/workflow-builder.js");
 function example(){
   const tasks=[];
   const a=newTask(tasks,"skill","task-1"); Object.assign(a,{skill:"collect",prompt:"collect"});tasks.push(a);
@@ -65,9 +65,8 @@ test("blank names use Skill name; duplicate names have stable dependency labels"
 
 test("named inputs auto-bind one matching upstream output",()=>{
   const tasks=[];
-  const a=newTask(tasks,"skill","collect"); Object.assign(a,{skill:"collect"});
-  const b=newTask(tasks,"skill","report"); Object.assign(b,{skill:"report"});
-  tasks.push(a,b);
+  const a=newTask(tasks,"skill","collect"); Object.assign(a,{skill:"collect"}); tasks.push(a);
+  const b=newTask(tasks,"skill","report"); Object.assign(b,{skill:"report",depends_on:["collect"]}); tasks.push(b);
   const definitions=new Map([
     ["collect",{outputs:[{name:"findings"}]}],
     ["report",{inputs:[{name:"findings",required:true}]}],
