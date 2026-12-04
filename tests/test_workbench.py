@@ -15,6 +15,14 @@ from unittest.mock import patch
 
 from orchestrator import output_files
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
+from orchestrator.adapters.agents.interaction import SkillTurn
+
+
+def completed_turn(message, session_id="test-session"):
+    """Return the structured result required by the multi-turn Skill Task contract."""
+    return SkillTurn("completed", message, session_id, protocol="acp")
+
+
 from orchestrator.adapters.agents.prompt import _build_prompt
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.api import web as web_module
@@ -120,7 +128,7 @@ class WorkbenchStoreTests(unittest.TestCase):
 
         class FakeAdapter:
             def run(self, execution, on_output):
-                return execution["prompt"]
+                return completed_turn(execution["prompt"])
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
@@ -362,7 +370,7 @@ class WorkbenchStoreTests(unittest.TestCase):
                     "skill": task_execution["skill_name"],
                     "dependencies": task_execution["dependency_outputs"],
                 })
-                return f"output:{task_execution['skill_name']}"
+                return completed_turn(f"output:{task_execution['skill_name']}")
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(retried_execution)
@@ -1030,14 +1038,14 @@ metadata:
                     (workspace / "research" / "manifest.json").write_text(
                         '{"kind":"source metadata"}', encoding="utf-8"
                     )
-                    return "collected"
+                    return completed_turn("collected")
                 inputs = Path(execution["inputs_path"])
                 self.received = {
                     "content": (inputs / "findings.json").read_text(encoding="utf-8"),
                     "manifest_input": (inputs / "manifest.json").read_text(encoding="utf-8"),
                     "manifest": json.loads(Path(execution["input_manifest_path"]).read_text(encoding="utf-8")),
                 }
-                return "report generated"
+                return completed_turn("report generated")
 
         adapter = FakeAdapter()
         with patch("orchestrator.worker.get_agent_adapter", return_value=adapter):
@@ -1129,7 +1137,7 @@ metadata:
                     source,
                     ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 1_000_000_000),
                 )
-                return "collected"
+                return completed_turn("collected")
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
@@ -1164,7 +1172,7 @@ metadata:
 
         class FakeAdapter:
             def run(self, execution, on_output):
-                return "done without the declared file"
+                return completed_turn("done without the declared file")
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
@@ -1242,7 +1250,7 @@ metadata:
 
         class EmptyOutputAdapter:
             def run(self, task_execution, on_output):
-                return "  \n"
+                return completed_turn("  \n")
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=EmptyOutputAdapter()):
             execute(execution)
@@ -1267,7 +1275,7 @@ metadata:
                 on_output(f"running {task_execution['skill_name']}")
                 if task_execution["skill_name"] == "skill-b":
                     self.assert_dependency = task_execution["dependency_outputs"][0]["text"]
-                return f"output:{task_execution['skill_name']}"
+                return completed_turn(f"output:{task_execution['skill_name']}")
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(execution)
@@ -1311,7 +1319,7 @@ metadata:
                     old = path.stat()
                     path.write_bytes(b"new")
                     os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
-                return "done"
+                return completed_turn("done")
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=Adapter()):
             execute(store.claim())
@@ -1763,7 +1771,7 @@ metadata:
 
         class SuccessfulAdapter:
             def run(self, task_execution, on_output):
-                return "done"
+                return completed_turn("done")
 
         with (
             patch("orchestrator.worker.store.claim_next_task", side_effect=transient_claim),
@@ -1898,7 +1906,7 @@ metadata:
                 subprocess.run([sys.executable, str(installed.with_name("collect.py"))],
                                cwd=context["workspace"], check=True)
             self.assertEqual((new_workspace / "report.txt").read_text(), "fixture")
-            return "ok"
+            return completed_turn("ok")
 
         with patch("orchestrator.worker.get_agent_adapter") as adapter:
             adapter.return_value.run.side_effect = run_script
@@ -1996,7 +2004,7 @@ metadata:
             def run(self, task_execution, on_output):
                 calls.append(task_execution["skill_name"])
                 store.request_cancel_execution(execution_id)
-                return "This output must not be committed."
+                return completed_turn("This output must not be committed.")
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=CancellingAdapter()):
             execute(execution)
@@ -2156,7 +2164,7 @@ metadata:
         class FakeAdapter:
             def run(self, execution, on_output):
                 calls.append(execution)
-                return "result-" + execution["skill_name"]
+                return completed_turn("result-" + execution["skill_name"])
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
             self.assertEqual(store.get_execution(execution_id)["status"], "awaiting_input")
@@ -2214,8 +2222,8 @@ metadata:
             def run(self, execution, on_output):
                 self.assert_scratch(execution)
                 calls.append(execution)
-                if not execution["interactive"]:
-                    return "downstream result"
+                if execution["skill_name"] == "skill-b":
+                    return completed_turn("downstream result")
                 previous = execution["interaction"]
                 turn = previous.get("turn", 0) + 1
                 if turn == 1:
@@ -2409,7 +2417,7 @@ metadata:
                 workspace = Path(execution["workspace"])
                 (workspace / "draft.md").write_text("# Draft", encoding="utf-8")
                 (workspace / "data.csv").write_text("a,b", encoding="utf-8")
-                return "draft"
+                return completed_turn("draft")
 
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
@@ -2484,7 +2492,7 @@ metadata:
         class FakeAdapter:
             def run(self, execution, on_output):
                 calls.append(execution)
-                return "result"
+                return completed_turn("result")
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
             gate = json.loads(store.get_execution(execution_id)["pending_input_json"])
@@ -2582,7 +2590,7 @@ metadata:
         class FakeAdapter:
             def run(self, execution, on_output):
                 calls.append(execution)
-                return "x" * 5000
+                return completed_turn("x" * 5000)
         with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
             execute(store.claim())
         self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
