@@ -18,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from orchestrator import output_files
 from orchestrator.config import workspace_root
-from orchestrator.skills import SkillNotFound, list_skill_names, resolve_skill
+from orchestrator.skills import SkillNotFound, list_skill_definitions, list_skill_names, resolve_skill
 from orchestrator.api.execution_view import beijing_time, completed_duration, execution_overview, flow_view, phase_reporting_incomplete
 from orchestrator.storage import store
 
@@ -199,7 +199,7 @@ def index(request: Request, q: str = "", status: str = ""):
 
 @app.get("/skills")
 def skills_for_workspace():
-    return {"skills": list_skill_names()}
+    return {"skills": list_skill_names(), "definitions": list_skill_definitions()}
 
 
 @app.get("/workflows")
