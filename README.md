@@ -152,6 +152,7 @@ metadata:
 ```
 
 - `inputs[].name` 与上游 `outputs[].name` 按名称匹配；`required` 默认 `true`。
+- 输入名称按大小写不敏感规则唯一；输入/输出名称不能使用 Windows 保留设备名或以点结尾，输出路径不能重名、大小写别名或形成文件/目录父子冲突。
 - `outputs[].path` 是 Workspace 内的精确相对文件路径，不支持通配符、绝对路径或 `.kestra/` 保留目录。
 - 一个前置输出候选会自动绑定；多个候选时在 Workflow 编辑器中选择来源；必需输入没有候选时不能保存 Workflow。可选输入可以不绑定。
 - 匹配范围为 DAG 中所有传递前置节点。Approval 只透传其直接上游 Skill 的具名输出；直接审批同一输出生产 Task 的多个并行 Approval 会形成多个候选，必需输入需显式选择，运行时解析为所选审批实际批准的 Task Run 产物。
