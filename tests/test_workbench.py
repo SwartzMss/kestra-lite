@@ -16,19 +16,17 @@ from unittest.mock import patch
 from orchestrator import output_files
 from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.interaction import SkillTurn
-
-
-def completed_turn(message, session_id="test-session"):
-    """Return the structured result required by the multi-turn Skill Task contract."""
-    return SkillTurn("completed", message, session_id, protocol="acp")
-
-
 from orchestrator.adapters.agents.prompt import _build_prompt
 from orchestrator.api.web import UI_DIR, app
 from orchestrator.api import web as web_module
 from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
 from orchestrator.storage import store
 from orchestrator.worker import _materialize_inputs, _verify_materialized_inputs, execute, main as worker_main
+
+
+def completed_turn(message, session_id="test-session"):
+    """Return the structured result required by the multi-turn Skill Task contract."""
+    return SkillTurn("completed", message, session_id, protocol="acp")
 
 
 class WorkbenchStoreTests(unittest.TestCase):
