@@ -2,7 +2,7 @@
 {% block title %}Skill 检查 · Kestra Lite{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3">{% endblock %}
 {% block actions %}
-<a class="button ghost" href="/skill-checks{% if selected %}?{{ {'skill': selected.name, 'q': query}|urlencode }}{% endif %}">{{ icon('refresh') }} 重新检查</a>
+<a class="button ghost" href="/skill-checks{% if selected %}?{{ {'skill': selected.name, 'q': query}|urlencode }}{% endif %}">{{ icon('refresh') }} 重新执行静态检查</a>
 {% endblock %}
 {% block content %}
 {% set status_labels = {"passed": "通过", "warning": "有警告", "failed": "失败"} %}

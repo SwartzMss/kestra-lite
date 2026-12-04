@@ -901,6 +901,7 @@ metadata:
         response = web_module.skill_checks_page(Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []}))
         self.assertEqual(response.template.name, "skills.html")
         self.assertEqual(response.context["total"], len(web_module.validate_skills()))
+        self.assertIn("重新执行静态检查", response.body.decode("utf-8"))
         self.assertEqual(web_module.skill_checks_api()["skills"], web_module.validate_skills())
 
     def test_skill_inspector_selects_search_matches_and_keeps_old_review_links(self):
