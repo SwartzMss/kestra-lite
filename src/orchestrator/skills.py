@@ -28,7 +28,7 @@ def _parse_frontmatter(markdown, skill_name):
     markdown = markdown.removeprefix("\ufeff")
     match = FRONTMATTER_RE.match(markdown)
     if not match:
-        if re.match(r"\\A---[ \\t]*\\r?\\n", markdown):
+        if re.match(r"\A---[ \t]*\r?\n", markdown):
             raise ValueError(
                 f"Skill '{skill_name}' 的 SKILL.md Frontmatter 缺少结束分隔符。"
             )
