@@ -10,6 +10,8 @@ def _directory_context(execution):
         "所有声明的输出文件、业务中间文档及交付物必须基于 Workspace 的绝对路径写入。"
         "即使进入源码目录执行命令，也不得改变输出根目录。Artifact 路径相对于 Workspace。"
         "归档文件不得修改。环境变量 KESTRA_WORKSPACE 指向该目录。"
+        "若环境变量 KESTRA_INPUTS 已设置，其中是平台为当前 Task 准备的只读输入副本；"
+        "KESTRA_INPUT_MANIFEST 指向输入清单。只能读取这些输入，不得修改或删除。"
     )
     if scratch:
         context += (
@@ -38,6 +40,14 @@ def _initial_context(execution):
         )
         remaining_chars -= len(text)
     dependency_context = "\n\n".join(dependency_sections) or "当前 Task 没有显式上游依赖。"
+    resolved_inputs = execution.get("resolved_inputs", [])
+    input_lines = [
+        f"- {item['name']}：{item['path']}\n"
+        f"  来源：Task {item['from_task']} / Task Run #{item['source_task_run_id']} / Artifact #{item['artifact_id']}\n"
+        f"  SHA-256：{item['digest']}"
+        for item in resolved_inputs
+    ]
+    input_context = "\n".join(input_lines) or "当前 Task 没有已绑定的具名文件输入。"
     skill_path = str(execution.get("skill_path", "")).strip()
     skill_source = (
         f"平台已解析到本次执行使用的 Skill 文件：{skill_path}\n"
@@ -60,6 +70,9 @@ Skill：{execution['skill_name']}
 
 上游 Task 输出：
 {dependency_context}
+当前 Task 的具名输入：
+{input_context}
+请优先读取上面列出的输入文件；不要根据文件名猜测其他上游产物，也不要修改输入副本。
 人工退回修改上下文：
 {revision_context or '无'}
 {revision_files}
