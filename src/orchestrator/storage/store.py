@@ -104,6 +104,9 @@ CREATE TABLE IF NOT EXISTS artifact_sources (
     artifact_id INTEGER NOT NULL UNIQUE REFERENCES artifacts(id) ON DELETE CASCADE,
     PRIMARY KEY (task_run_id, source_path, digest)
 );
+CREATE TABLE IF NOT EXISTS explicit_artifacts (
+    artifact_id INTEGER PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS idx_executions_status_created
     ON executions(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_runs_execution
@@ -542,9 +545,9 @@ def validate_workflow_tasks(tasks):
             or not 1 <= timeout_seconds <= 86400
         ):
             raise ValueError(f"Task '{task_id}' 的 timeout_seconds 必须是 1 到 86400 的整数。")
-        interactive = raw.get("interactive", False)
-        if not isinstance(interactive, bool):
-            raise ValueError(f"Task '{task_id}' 的 interactive 必须是布尔值。")
+        # All Skill Tasks use the resumable multi-turn ACP lifecycle.
+        # Ignore the legacy opt-in flag so old clients and saved definitions migrate safely.
+        interactive = True
         output_files = validate_patterns(raw.get("output_files", []))
         skill_inputs = _normalize_task_contract(raw.get("skill_inputs", []), task_id, "inputs")
         skill_outputs = _normalize_task_contract(raw.get("skill_outputs", []), task_id, "outputs")
@@ -575,7 +578,7 @@ def validate_workflow_tasks(tasks):
             "agent": agent,
             "prompt": prompt,
             **({"output_files": output_files} if output_files else {}),
-            **({"interactive": True} if interactive else {}),
+            "interactive": True,
             **({"skill_inputs": skill_inputs} if skill_inputs else {}),
             **({"skill_outputs": skill_outputs} if skill_outputs else {}),
             **({"input_bindings": input_bindings} if input_bindings else {}),
@@ -1531,7 +1534,7 @@ def add_artifact(execution_id, task_run_id, name, path, media_type, size):
     return add_artifacts(execution_id, task_run_id, [(name, path, media_type, size)])[0]
 
 
-def add_artifacts(execution_id, task_run_id, records):
+def add_artifacts(execution_id, task_run_id, records, *, explicit=False):
     with connection(write=True) as db:
         row = db.execute(
             "SELECT status FROM executions WHERE id = ?", (execution_id,)
@@ -1551,7 +1554,25 @@ def add_artifacts(execution_id, task_run_id, records):
             or task["task_type"] not in {"workflow", "workflow_task"}
         ):
             raise Conflict("Artifacts must belong to a running Workflow or Workflow Task.")
-        return [_insert_artifact(db, execution_id, task_run_id, *record) for record in records]
+        artifact_ids = [_insert_artifact(db, execution_id, task_run_id, *record) for record in records]
+        if explicit and artifact_ids:
+            db.executemany(
+                "INSERT OR IGNORE INTO explicit_artifacts (artifact_id) VALUES (?)",
+                [(artifact_id,) for artifact_id in artifact_ids],
+            )
+        return artifact_ids
+
+
+def task_explicit_artifact_ids(task_run_id):
+    with connection() as db:
+        return [
+            row["artifact_id"] for row in db.execute(
+                """SELECT e.artifact_id FROM explicit_artifacts e
+                   JOIN artifacts a ON a.id = e.artifact_id
+                   WHERE a.task_run_id = ? ORDER BY e.artifact_id""",
+                (task_run_id,),
+            )
+        ]
 
 
 def _insert_artifact(db, execution_id, task_run_id, name, path, media_type, size, source_path=None, digest=None):

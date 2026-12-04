@@ -560,6 +560,13 @@ def execute(execution):
             if task_execution["interactive"]:
                 versions = _retry_sqlite_busy(lambda: store.task_file_versions(task_run_id), "read archived file versions")
                 active = output_files.active_artifact_ids(workspace, versions)
+                # Explicit Agent artifact events are preserved even if the source file
+                # changes later in the same turn; ordinary snapshots remain digest-filtered.
+                explicit_ids = _retry_sqlite_busy(
+                    lambda: store.task_explicit_artifact_ids(task_run_id),
+                    "read explicitly reported Task artifacts",
+                )
+                active = sorted(set(active).union(explicit_ids))
             if waiting:
                 turn_artifact = _write_artifact(execution_id, task_run_id, f"{task['name']} - 第 {turn} 轮.md",
                                                 output, f"task-run-{task_run_id}-turn-{turn}.md")

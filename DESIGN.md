@@ -12,11 +12,11 @@ Kestra Lite 是面向 Agent / Skill 的轻量 Workflow Orchestrator，而不是 
 
 ## Skill 内部多轮交互
 
-选填 `interactive: true` 的 Skill Task 可执行多轮 ACP Prompt，默认仍为单轮。Agent 每轮输出结构化 status/message；只有 completed 才释放下游，awaiting_input 归档本轮正文和匹配文件后持久化会话 ID、轮次及随机请求标识，根 Task 和当前 Skill Task 进入 waiting，Execution 进入 awaiting_input，关闭 Agent 进程并释放 Worker。回复只将原 Task 和根节点重新排队，续用同一个 Task Run、Attempt、工作区和 ACP 会话 ID；每轮请求标识防止旧表单重复提交。会话恢复能力以目标 TRAE ACP 为准，不支持则失败，不回退到新会话。该模式与独立 Approval Task 并存；独立审批仍位于两个 Task 之间。
+所有 Skill Task 统一执行多轮 ACP Prompt，不再提供单轮/多轮模式选择；旧定义中的 `interactive` 字段仅为兼容读取，后端统一规范为 `true`。Agent 每轮输出结构化 status/message；只有 completed 才释放下游，awaiting_input 归档本轮正文和匹配文件后持久化会话 ID、轮次及随机请求标识，根 Task 和当前 Skill Task 进入 waiting，Execution 进入 awaiting_input，关闭 Agent 进程并释放 Worker。回复只将原 Task 和根节点重新排队，续用同一个 Task Run、Attempt、工作区和 ACP 会话 ID；每轮请求标识防止旧表单重复提交。会话恢复能力以目标 TRAE ACP 为准，不支持则失败，不回退到新会话。该模式与独立 Approval Task 并存；独立审批仍位于两个 Task 之间。
 
 ## 独立 Task 模型
 
-未启用 interactive 的 `type: skill`（默认）Task 是一次独立 ACP 会话，不解析 SKILL.md 的阶段用于调度，不要求 Agent 上报 phase 事件，不强制 Markdown 产物。Skill 保持自身的业务职责。独立 `type: approval` Task 不启动 Agent；当前必须直接依赖一个 skill Task。上游成功后由 Worker 事务性地进入 awaiting_input；通过后将上游结果和意见作为该节点输出传递给下游。退回创建新的 Workflow Attempt，重跑上游及受影响的下游节点、保留历史产物并复用其他已成功任务。
+`type: skill` Task 使用可恢复的多轮 ACP Session；但不解析 SKILL.md 的阶段用于调度，不要求 Agent 上报 phase 事件，不强制 Markdown 产物。Skill 保持自身的业务职责。独立 `type: approval` Task 不启动 Agent；当前必须直接依赖一个 skill Task。上游成功后由 Worker 事务性地进入 awaiting_input；通过后将上游结果和意见作为该节点输出传递给下游。退回创建新的 Workflow Attempt，重跑上游及受影响的下游节点、保留历史产物并复用其他已成功任务。
 
 ```json
 [
