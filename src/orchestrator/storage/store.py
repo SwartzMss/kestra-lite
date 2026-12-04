@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from orchestrator.config import data_root
-from orchestrator.output_files import validate_patterns
+from orchestrator.output_files import is_windows_reserved_component, validate_patterns
 
 
 DATA = data_root()
@@ -371,6 +371,8 @@ def _normalize_task_contract(items, task_id, kind):
         if not isinstance(name, str) or not TASK_ID_PATTERN.fullmatch(name.strip()):
             raise ValueError(f"Task '{task_id}' 的 Skill {kind} 名称格式无效。")
         name = name.strip()
+        if kind == "inputs" and (name.endswith(".") or is_windows_reserved_component(name)):
+            raise ValueError(f"Task '{task_id}' 的 input '{name}' 不能映射为 Windows 保留文件名。")
         if name in names:
             raise ValueError(f"Task '{task_id}' 的 Skill {kind} 存在重复名称：{name}")
         names.add(name)
@@ -389,6 +391,12 @@ def _normalize_task_contract(items, task_id, kind):
                     or ":" in path or "\x00" in path
                     or any(part in {"", ".", ".."} for part in parts)
                     or any(char in path for char in "*?[]")
+                    or any(
+                        part.endswith((" ", "."))
+                        or any(ord(char) < 32 or char in '<>"|' for char in part)
+                        or is_windows_reserved_component(part)
+                        for part in parts
+                    )
                     or parts[0].casefold() == ".kestra"):
                 raise ValueError(f"Task '{task_id}' 的 output '{name}' 必须使用安全的 Workspace 相对文件路径。")
             result.append({"name": name, "path": PurePosixPath(*parts).as_posix()})
