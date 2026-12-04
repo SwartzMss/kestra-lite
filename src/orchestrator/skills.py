@@ -217,3 +217,91 @@ def list_skill_definitions(*, home=None):
                 "inputs": [], "outputs": [], "error": str(error),
             })
     return result
+
+
+def validate_skills(*, home=None):
+    """Return deterministic, read-only Skill standard and Kestra Lite I/O checks."""
+    results = []
+    for skill_name in list_skill_names(home=home):
+        findings = []
+        skill_path = next(
+            (root / skill_name / "SKILL.md" for root in _skill_roots(home)
+             if (root / skill_name / "SKILL.md").is_file()),
+            None,
+        )
+        if skill_path is None:
+            continue
+        try:
+            markdown = skill_path.read_text(encoding="utf-8-sig")
+            frontmatter = _parse_frontmatter(markdown, skill_name)
+            declared_name = frontmatter.get("name")
+            description = frontmatter.get("description")
+            if not isinstance(declared_name, str) or not declared_name.strip():
+                findings.append({
+                    "code": "missing_name", "severity": "error",
+                    "message": "SKILL.md Frontmatter 缺少 name。",
+                })
+            elif declared_name.strip() != skill_name:
+                findings.append({
+                    "code": "name_mismatch", "severity": "error",
+                    "message": f"Frontmatter name「{declared_name.strip()}」与目录名「{skill_name}」不一致。",
+                })
+            else:
+                findings.append({
+                    "code": "name_valid", "severity": "success",
+                    "message": "Skill name 与目录名一致。",
+                })
+            if not isinstance(description, str) or not description.strip():
+                findings.append({
+                    "code": "missing_description", "severity": "error",
+                    "message": "SKILL.md Frontmatter 缺少非空 description。",
+                })
+            elif len(description.strip()) > 1024:
+                findings.append({
+                    "code": "description_too_long", "severity": "error",
+                    "message": f"description 长度为 {len(description.strip())}，超过 1024 字符。",
+                })
+            else:
+                findings.append({
+                    "code": "description_valid", "severity": "success",
+                    "message": "description 存在且长度符合规范。",
+                })
+            contract = parse_skill_contract(markdown, skill_name)
+            findings.append({
+                "code": "io_contract_valid", "severity": "success",
+                "message": "Kestra Lite I/O Contract 格式合法。",
+            })
+            if not contract["inputs"] and not contract["outputs"]:
+                findings.append({
+                    "code": "io_not_declared", "severity": "info",
+                    "message": "未声明 Inputs / Outputs；普通 Skill 可以不定义文件 I/O。",
+                })
+            else:
+                findings.append({
+                    "code": "io_summary", "severity": "info",
+                    "message": f"Inputs：{len(contract['inputs'])} 个；Outputs：{len(contract['outputs'])} 个。",
+                })
+        except (OSError, UnicodeError) as error:
+            findings.append({
+                "code": "skill_read_error", "severity": "error",
+                "message": f"无法读取 SKILL.md：{error}",
+            })
+            contract = {"inputs": [], "outputs": []}
+        except ValueError as error:
+            findings.append({
+                "code": "skill_format_invalid", "severity": "error",
+                "message": str(error),
+            })
+            contract = {"inputs": [], "outputs": []}
+        errors = sum(item["severity"] == "error" for item in findings)
+        warnings = sum(item["severity"] == "warning" for item in findings)
+        results.append({
+            "name": skill_name,
+            "status": "failed" if errors else "warning" if warnings else "passed",
+            "error_count": errors,
+            "warning_count": warnings,
+            "inputs": contract["inputs"],
+            "outputs": contract["outputs"],
+            "findings": findings,
+        })
+    return results

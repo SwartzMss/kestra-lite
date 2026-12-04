@@ -429,3 +429,31 @@ summary { cursor: pointer; }
 .builder-controls:disabled { opacity: .8; }
 
 #builder-validation, #builder-error { scroll-margin-top: 5rem; }
+
+
+/* Skill validation workspace */
+.skill-check-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; padding: 1rem 1.2rem; margin-block: 1rem; }
+.skill-check-summary > div { display: grid; gap: .2rem; }
+.skill-check-summary strong { font-size: 1.55rem; font-variant-numeric: tabular-nums; }
+.skill-check-summary span { color: var(--muted); font-size: .84rem; }
+.text-success { color: var(--success); }
+.text-warning { color: var(--waiting); }
+.text-danger { color: var(--failed); }
+.skill-check-list { padding: 1rem 1.2rem; }
+.skill-check-item { padding: 1rem 0; border-top: 1px solid var(--line); display: grid; gap: .7rem; min-width: 0; }
+.skill-check-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.skill-check-header h3 { margin: 0; overflow-wrap: anywhere; }
+.skill-check-header p { margin: .2rem 0 0; font-size: .84rem; }
+.skill-check-findings { display: grid; gap: .35rem; }
+.skill-check-finding { display: flex; gap: .55rem; align-items: baseline; font-size: .88rem; overflow-wrap: anywhere; }
+.skill-check-finding.success { color: var(--success); }
+.skill-check-finding.error { color: var(--failed); }
+.skill-check-finding.warning { color: var(--waiting); }
+.skill-check-finding.info { color: var(--muted); }
+.skill-check-contract { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; font-size: .84rem; }
+.skill-check-contract strong { min-width: 5rem; }
+.skill-check-contract span { padding: .2rem .5rem; border: 1px solid var(--line); border-radius: .35rem; overflow-wrap: anywhere; }
+@media (max-width: 43rem) {
+  .skill-check-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .skill-check-list { padding-inline: .8rem; }
+}

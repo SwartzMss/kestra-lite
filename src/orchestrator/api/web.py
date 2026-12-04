@@ -18,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from orchestrator import output_files
 from orchestrator.config import workspace_root
-from orchestrator.skills import SkillNotFound, list_skill_definitions, list_skill_names, resolve_skill
+from orchestrator.skills import SkillNotFound, list_skill_definitions, list_skill_names, resolve_skill, validate_skills
 from orchestrator.api.execution_view import beijing_time, completed_duration, execution_overview, flow_view, phase_reporting_incomplete
 from orchestrator.storage import store
 
@@ -200,6 +200,27 @@ def index(request: Request, q: str = "", status: str = ""):
 @app.get("/skills")
 def skills_for_workspace():
     return {"skills": list_skill_names(), "definitions": list_skill_definitions()}
+
+
+@app.get("/skill-checks")
+def skill_checks_page(request: Request):
+    results = validate_skills()
+    return templates.TemplateResponse(
+        request=request,
+        name="skills.html",
+        context={
+            "skills": results,
+            "total": len(results),
+            "passed": sum(item["status"] == "passed" for item in results),
+            "warnings": sum(item["status"] == "warning" for item in results),
+            "failed": sum(item["status"] == "failed" for item in results),
+        },
+    )
+
+
+@app.get("/api/skills/checks")
+def skill_checks_api():
+    return {"skills": validate_skills()}
 
 
 @app.get("/workflows")
