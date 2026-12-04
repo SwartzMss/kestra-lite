@@ -87,7 +87,6 @@ def _task_io(raw, *, is_output=False):
         visible = {
             "skill": value.get("skill"),
             "prompt": value.get("prompt") or "未填写",
-            "执行模式": "多轮交互（实验）" if value.get("interactive") else None,
             "输出文件": "\n".join(value.get("output_files", [])),
             "skill_inputs": value.get("skill_inputs"),
             "skill_outputs": value.get("skill_outputs"),
