@@ -173,19 +173,41 @@
   function graphLayout(tasks) {
     const model = topology(tasks);
     if (model.error || !tasks.length) return model;
-    const W = 176, H = 76, DX = 26, DY = 58, PAD = 18;
+    const W = 240, BASE_H = 76, DX = 26, DY = 58, PAD = 18;
+    const wrapName = value => {
+      const chars = Array.from(value || "");
+      const lines = [];
+      while (chars.length) lines.push(chars.splice(0, 25).join(""));
+      return lines.length ? lines : [""];
+    };
+    const nameLines = new Map(tasks.map(task => [task.id, wrapName(taskName(task))]));
+    const nodeHeights = new Map(tasks.map(task => [
+      task.id, BASE_H + Math.max(0, nameLines.get(task.id).length - 1) * 18,
+    ]));
+    const rowHeights = model.layers.map(layer =>
+      Math.max(...layer.map(task => nodeHeights.get(task.id))));
+    const rowTops = [];
+    let cursorY = PAD;
+    rowHeights.forEach((height, index) => {
+      rowTops[index] = cursorY;
+      cursorY += height + (index < rowHeights.length - 1 ? DY : 0);
+    });
     const layerById = new Map();
     model.layers.forEach((layer, row) => layer.forEach(task => layerById.set(task.id, row)));
     const edges = tasks.flatMap(task => task.depends_on.map(id => ({
       from: id, to: task.id, long: layerById.get(task.id) - layerById.get(id) > 1,
     })));
     const sideWidth = edges.filter(edge => edge.long).length * 8;
-    const innerWidth = Math.max(250, ...model.layers.map(layer => layer.length * (W+DX) - DX + PAD*2));
+    const innerWidth = Math.max(280, ...model.layers.map(layer => layer.length * (W+DX) - DX + PAD*2));
     const width = innerWidth + sideWidth;
-    const height = model.layers.length * (H+DY) - DY + PAD*2;
+    const height = cursorY + PAD;
     const positions = new Map();
     model.layers.forEach((layer, row) => layer.forEach((task, col) =>
-      positions.set(task.id, {x:sideWidth+(innerWidth-(layer.length*(W+DX)-DX))/2+col*(W+DX), y:PAD+row*(H+DY)})));
+      positions.set(task.id, {
+        x:sideWidth+(innerWidth-(layer.length*(W+DX)-DX))/2+col*(W+DX),
+        y:rowTops[row] + (rowHeights[row]-nodeHeights.get(task.id))/2,
+        h:nodeHeights.get(task.id),
+      })));
     const outgoing = new Map(), incoming = new Map();
     for (const edge of edges) {
       if (!outgoing.has(edge.from)) outgoing.set(edge.from, []);
@@ -201,7 +223,7 @@
       const from=positions.get(edge.from), to=positions.get(edge.to);
       const out=outgoing.get(edge.from), inc=incoming.get(edge.to);
       const x1=from.x+port(out,edge), x2=to.x+port(inc,edge);
-      const y1=from.y+H, y2=to.y;
+      const y1=from.y+from.h, y2=to.y;
       if (edge.long) {
         const x=8+8*(lane++);
         const exitY=y1+8+20*(out.indexOf(edge)+1)/(out.length+1);
@@ -212,7 +234,7 @@
         edge.path="M"+x1+" "+y1+" C"+x1+" "+mid+" "+x2+" "+mid+" "+x2+" "+y2;
       }
     }
-    return {layers:model.layers, width, height, positions, edges, nodeWidth:W, nodeHeight:H};
+    return {layers:model.layers, width, height, positions, edges, nodeWidth:W, nodeHeight:BASE_H, nodeHeights, nameLines};
   }
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {newTask, moveTask, dependents, ancestors, inputCandidates, reconcileBindings, topology, validate, serialize, graphLayout, dependencyLabel, declaredOutputPaths, displayedOutputFiles, extraOutputFiles};
@@ -438,7 +460,7 @@
       graph.append(element("p", model.error || "添加任务后显示依赖关系", model.error ? "error-text" : "muted"));
       return;
     }
-    const {width,height,positions,edges,nodeWidth:W,nodeHeight:H}=model;
+    const {width,height,positions,edges,nodeWidth:W,nodeHeight:H,nodeHeights,nameLines}=model;
     const svg = svgNode("svg", {width, height, viewBox: "0 0 "+width+" "+height, role:"img", "aria-label":"Task 依赖拓扑"});
     const defs = svgNode("defs", {});
     const marker = svgNode("marker", {id:"builder-arrow",markerWidth:8,markerHeight:8,refX:7,refY:4,orient:"auto"});
@@ -451,10 +473,14 @@
       const title=taskName(task);
       const kind = task.type === "approval" ? "Approval" : task.skill || "Skill Task";
       const subtitle = title === task.id ? kind : task.id;
+      const nodeHeight = nodeHeights.get(task.id) || H;
+      const lines = nameLines.get(task.id) || [title];
       g.append(svgNode("title", {}, title + " · " + kind + " (" + task.id + ")"));
-      g.append(svgNode("rect",{x,y,width:W,height:H,rx:6,class:"graph-node "+task.type}));
-      g.append(svgNode("text",{x:x+W/2,y:y+30,"text-anchor":"middle",class:"graph-name"},short(title,12)));
-      g.append(svgNode("text",{x:x+W/2,y:y+50,"text-anchor":"middle",class:"graph-kind "+task.type},short(subtitle,22)));
+      g.append(svgNode("rect",{x,y,width:W,height:nodeHeight,rx:6,class:"graph-node "+task.type}));
+      const nameText = svgNode("text",{x:x+W/2,y:y+25,"text-anchor":"middle",class:"graph-name"});
+      lines.forEach((line,index) => nameText.append(svgNode("tspan",{x:x+W/2,dy:index===0?0:18},line)));
+      g.append(nameText);
+      g.append(svgNode("text",{x:x+W/2,y:y+nodeHeight-12,"text-anchor":"middle",class:"graph-kind "+task.type},subtitle));
       svg.append(g);
     });
     graph.append(svg);
