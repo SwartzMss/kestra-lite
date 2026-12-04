@@ -40,15 +40,6 @@ def _initial_context(execution):
         )
         remaining_chars -= len(text)
     dependency_context = "\n\n".join(dependency_sections) or "当前 Task 没有显式上游依赖。"
-    resolved_inputs = execution.get("resolved_inputs", [])
-    input_lines = [
-        f"- {item['name']}：{item.get('path') or item.get('target_path', '')}\n"
-        f"  来源：Task {item.get('source_task_id') or item['from_task']} / Task Run #{item['source_task_run_id']} / Artifact #{item['artifact_id']}"
-        + (f"（经节点 {item['from_task']} 确认）" if item.get('source_task_id') and item['from_task'] != item['source_task_id'] else "")
-        + f"\n  SHA-256：{item['digest']}"
-        for item in resolved_inputs
-    ]
-    input_context = "\n".join(input_lines) or "当前 Task 没有已绑定的具名文件输入。"
     skill_path = str(execution.get("skill_path", "")).strip()
     skill_source = (
         f"平台已解析到本次执行使用的 Skill 文件：{skill_path}\n"
@@ -71,9 +62,6 @@ Skill：{execution['skill_name']}
 
 上游 Task 输出：
 {dependency_context}
-当前 Task 的具名输入：
-{input_context}
-请优先读取上面列出的输入文件；不要根据文件名猜测其他上游产物，也不要修改输入副本。
 人工退回修改上下文：
 {revision_context or '无'}
 {revision_files}
@@ -125,13 +113,17 @@ def _io_contract_context(execution):
         return ""
     sections = ["\n\n### 当前 Task 的具名 I/O 契约（每轮适用）"]
     if inputs:
-        sections.append("必须读取的具名输入：")
+        sections.append("必须读取的具名输入（优先读取这些文件，不要猜测其他上游文件）：")
         sections.extend(
-            f"- {item['name']}：{item.get('target_path') or item.get('path', '')} "
-            f"（来源 Task {item.get('source_task_id') or item.get('from_task')}，"
-            f"Artifact #{item['artifact_id']}）"
+            f"- {item['name']}：{item.get('target_path') or item.get('path', '')}\n"
+            f"  来源：Task {item.get('source_task_id') or item.get('from_task')} / "
+            f"Task Run #{item['source_task_run_id']} / Artifact #{item['artifact_id']}"
+            + (f"（经节点 {item['from_task']} 确认）"
+               if item.get("source_task_id") and item["from_task"] != item["source_task_id"] else "")
+            + f"\n  SHA-256：{item['digest']}"
             for item in inputs
         )
+        sections.append("输入副本仅供读取，不得修改或删除。")
     if outputs:
         sections.append("必须生成并交付的具名输出（Workspace 相对路径）：")
         sections.extend(f"- {item['name']}：{item['path']}" for item in outputs)
