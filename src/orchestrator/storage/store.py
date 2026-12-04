@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS task_runs (
     status TEXT NOT NULL,
     input_json TEXT NOT NULL DEFAULT '{}',
     output_json TEXT NOT NULL DEFAULT '{}',
+    resolved_inputs_json TEXT NOT NULL DEFAULT '[]',
     error TEXT NOT NULL DEFAULT '',
     started_at TEXT,
     ended_at TEXT,
@@ -182,6 +183,10 @@ def _migrate_task_run_reuse_metadata():
         if "reused_from_task_run_id" not in columns:
             db.execute(
                 "ALTER TABLE task_runs ADD COLUMN reused_from_task_run_id INTEGER"
+            )
+        if "resolved_inputs_json" not in columns:
+            db.execute(
+                "ALTER TABLE task_runs ADD COLUMN resolved_inputs_json TEXT NOT NULL DEFAULT '[]'"
             )
 
 
@@ -852,7 +857,7 @@ def _task_artifacts(db, execution_id, task):
         ):
             if active is None or row["id"] in active:
                 result[row["id"]] = dict(row)
-        source_id = task["reused_from_task_run_id"] or output.get("approved_task_run_id")
+        source_id = output.get("approved_task_run_id") or task["reused_from_task_run_id"]
         if not source_id:
             break
         task = db.execute("SELECT * FROM task_runs WHERE execution_id = ? AND id = ?",
@@ -860,10 +865,37 @@ def _task_artifacts(db, execution_id, task):
     return list(result.values())
 
 
+def _resolve_named_output(db, execution_id, task, output_name):
+    """Resolve a named output through approval and successful-run reuse links."""
+    visited = set()
+    while task and task["id"] not in visited:
+        visited.add(task["id"])
+        output = json.loads(task["output_json"] or "{}")
+        named_outputs = output.get("named_outputs") or {}
+        declaration = named_outputs.get(output_name)
+        if isinstance(declaration, dict):
+            artifact_id = declaration.get("artifact_id")
+            artifact = db.execute(
+                "SELECT id, name, path, media_type, size FROM artifacts WHERE id = ? AND execution_id = ?",
+                (artifact_id, execution_id),
+            ).fetchone() if isinstance(artifact_id, int) else None
+            if artifact is not None:
+                producer_run_id = declaration.get("task_run_id") or task["id"]
+                return dict(artifact), declaration, producer_run_id
+        source_id = output.get("approved_task_run_id") or task["reused_from_task_run_id"]
+        if not source_id:
+            break
+        task = db.execute(
+            "SELECT * FROM task_runs WHERE id = ? AND execution_id = ?",
+            (source_id, execution_id),
+        ).fetchone()
+    return None
+
+
 def claim_next_task(execution_id):
     with connection(write=True) as db:
         execution = db.execute(
-            "SELECT status FROM executions WHERE id = ?", (execution_id,)
+            "SELECT status, workspace FROM executions WHERE id = ?", (execution_id,)
         ).fetchone()
         if execution is None or execution["status"] != "running":
             return None
@@ -916,11 +948,57 @@ def claim_next_task(execution_id):
         ).fetchone()
         if ready is None:
             return None
-        db.execute(
-            """UPDATE task_runs SET status = 'running', started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))
+
+        definition = json.loads(ready["input_json"])
+        resolved_inputs = []
+        for binding in definition.get("input_bindings", []):
+            source = by_external_id.get("workflow:" + binding["from_task"])
+            resolved = _resolve_named_output(db, execution_id, source, binding["output"]) if source else None
+            if resolved is None:
+                source_name = source["name"] if source else binding["from_task"]
+                error = (
+                    f"Task '{definition['id']}' 缺少输入 '{binding['input']}'："
+                    f"前置节点 '{source_name}' 没有可用的已归档输出 '{binding['output']}'。"
+                )
+                db.execute(
+                    """UPDATE task_runs SET status = 'failed', error = ?,
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                       WHERE id = ? AND status = 'queued'""",
+                    (error, ready["id"]),
+                )
+                _event(db, execution_id, "task.failed", {
+                    "task_id": definition["id"], "error": error,
+                }, ready["id"])
+                return None
+            artifact, declaration, producer_run_id = resolved
+            suffix = Path(artifact["name"]).suffix or Path(declaration.get("path", "")).suffix
+            target_path = (
+                Path(execution["workspace"]) / ".kestra" / "inputs"
+                / f"task-run-{ready['id']}" / f"{binding['input']}{suffix}"
+            )
+            resolved_inputs.append({
+                "name": binding["input"],
+                "from_task": binding["from_task"],
+                "output": binding["output"],
+                "source_task_run_id": producer_run_id,
+                "artifact_id": artifact["id"],
+                "artifact_name": artifact["name"],
+                "artifact_path": artifact["path"],
+                "media_type": artifact["media_type"],
+                "size": artifact["size"],
+                "digest": declaration.get("digest", ""),
+                "target_path": str(target_path),
+            })
+
+        claimed_update = db.execute(
+            """UPDATE task_runs SET status = 'running',
+               started_at = COALESCE(started_at, STRFTIME('%Y-%m-%d %H:%M:%f', 'now')),
+               resolved_inputs_json = ?
                WHERE id = ? AND status = 'queued'""",
-            (ready["id"],),
+            (json.dumps(resolved_inputs, ensure_ascii=False), ready["id"]),
         )
+        if not claimed_update.rowcount:
+            return None
         _event(db, execution_id, "task.started", {
             "task_id": ready["external_id"].removeprefix("workflow:"),
             "name": ready["name"],
@@ -929,7 +1007,7 @@ def claim_next_task(execution_id):
             "SELECT * FROM task_runs WHERE id = ?", (ready["id"],)
         ).fetchone()
         result = dict(claimed)
-        definition = json.loads(ready["input_json"])
+        definition["resolved_inputs"] = resolved_inputs
         dependency_outputs = []
         for dependency_id in definition["depends_on"]:
             dependency = by_external_id["workflow:" + dependency_id]
@@ -947,8 +1025,8 @@ def claim_next_task(execution_id):
         if definition.get("interactive"):
             definition["interaction"] = resume_state.get("interaction", {})
         result["definition"] = definition
+        result["resolved_inputs"] = resolved_inputs
         return result
-
 
 def task_file_versions(task_run_id):
     """All archived source versions; resolve the active digest against the actual workspace."""
