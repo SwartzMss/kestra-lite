@@ -175,7 +175,9 @@ def list_skill_definitions(*, home=None):
     result = []
     for name in list_skill_names(home=home):
         try:
-            result.append(resolve_skill(name, home=home))
+            definition = resolve_skill(name, home=home)
+            definition.pop("path", None)
+            result.append(definition)
         except ValueError as error:
             result.append({
                 "name": name, "path": "", "description": "",
