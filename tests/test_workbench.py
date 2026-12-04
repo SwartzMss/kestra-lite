@@ -776,11 +776,17 @@ metadata:
         workflow_id = store.create_workflow("worker named handoff", [
             {
                 "id": "collect", "skill": "skill-a",
-                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+                "skill_outputs": [
+                    {"name": "findings", "path": "research/findings.json"},
+                    {"name": "manifest", "path": "research/manifest.json"},
+                ],
             },
             {
                 "id": "report", "skill": "skill-document",
-                "skill_inputs": [{"name": "findings", "required": True}],
+                "skill_inputs": [
+                    {"name": "findings", "required": True},
+                    {"name": "manifest", "required": True},
+                ],
                 "depends_on": ["collect"],
             },
         ])
