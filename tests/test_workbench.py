@@ -683,6 +683,29 @@ metadata:
             )
         self.assertEqual(protected_manifest.read_text(encoding="utf-8"), "user manifest")
 
+    def test_parallel_approval_gates_require_an_explicit_input_source(self):
+        tasks = [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "review-a", "type": "approval", "depends_on": ["collect"]},
+            {"id": "review-b", "type": "approval", "depends_on": ["collect"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["review-a", "review-b"],
+            },
+        ]
+        with self.assertRaisesRegex(ValueError, "多个前置输出"):
+            store.validate_workflow_tasks(tasks)
+        tasks[-1]["input_bindings"] = [
+            {"input": "findings", "from_task": "review-b", "output": "findings"},
+        ]
+        normalized = store.validate_workflow_tasks(tasks)
+        report = next(task for task in normalized if task["id"] == "report")
+        self.assertEqual(report["input_bindings"], tasks[-1]["input_bindings"])
+
     def test_approval_gate_passes_the_approved_named_artifact_to_downstream(self):
         workspace = self.data_dir / "approval-workspace"
         workspace.mkdir()
