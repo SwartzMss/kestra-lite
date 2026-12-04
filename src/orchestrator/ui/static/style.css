@@ -468,3 +468,7 @@ summary { cursor: pointer; }
 .skill-review-error { color: var(--failed); overflow-wrap: anywhere; }
 .skill-review-io { border-top: 1px solid var(--line); padding-top: .8rem; margin-top: .8rem; }
 .skill-review-io p { margin: .35rem 0; }
+
+.skill-review-history { display: flex; flex-wrap: wrap; gap: .45rem .8rem; align-items: center; margin-top: .55rem; font-size: .82rem; }
+.skill-review-history a { color: var(--muted); text-decoration: none; }
+.skill-review-history a:hover { color: var(--text); text-decoration: underline; }
