@@ -501,7 +501,25 @@
     get("builder-add-approval").disabled = tasks.length >= MAX_TASKS || !tasks.some(t=>t.type==="skill");
     renderTopology();
   }
-  function refresh() {renderCards(); updateDeletes(); updateViews();}
+  function refresh() {
+    const active = document.activeElement;
+    const focusId = active && cards.contains(active) ? active.id : "";
+    const selection = focusId && typeof active.selectionStart === "number"
+      ? {start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection}
+      : null;
+    renderCards();
+    updateDeletes();
+    updateViews();
+    if (focusId) {
+      const replacement = document.getElementById(focusId);
+      if (replacement) {
+        replacement.focus({preventScroll: true});
+        if (selection && typeof replacement.setSelectionRange === "function") {
+          try { replacement.setSelectionRange(selection.start, selection.end, selection.direction); } catch {}
+        }
+      }
+    }
+  }
   function add(type) {
     if (tasks.length >= MAX_TASKS || (type === "approval" && !tasks.some(t=>t.type==="skill"))) return;
     let id;
