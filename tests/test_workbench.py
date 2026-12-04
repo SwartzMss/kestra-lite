@@ -585,6 +585,26 @@ metadata:
                 [{"input": "findings", "from_task": "collect", "output": "findings"}],
             )
 
+    def test_approval_only_proxies_outputs_from_its_direct_skill_dependency(self):
+        tasks = [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+            {"id": "transform", "skill": "skill-b", "depends_on": ["collect"]},
+            {"id": "review", "type": "approval", "depends_on": ["transform"]},
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "findings", "required": True}],
+                "depends_on": ["review"],
+            },
+        ]
+        normalized = store.validate_workflow_tasks(tasks)
+        report = next(task for task in normalized if task["id"] == "report")
+        self.assertEqual(report["input_bindings"], [
+            {"input": "findings", "from_task": "collect", "output": "findings"},
+        ])
+
     def test_approval_gate_passes_the_approved_named_artifact_to_downstream(self):
         workspace = self.data_dir / "approval-workspace"
         workspace.mkdir()
