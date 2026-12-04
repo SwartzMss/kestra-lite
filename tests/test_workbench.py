@@ -603,6 +603,13 @@ metadata:
         self.assertEqual(resolved[0]["artifact_id"], artifact_id)
         self.assertEqual(resolved[0]["source_task_id"], "collect")
         self.assertEqual(resolved[0]["source_task_run_id"], collect["id"])
+        flow = flow_view(resumed, store.get_task_runs(execution_id))
+        report_row = next(row for row in flow["rows"] if row["id"] == report["id"])
+        actual_inputs = next(
+            field for field in report_row["input_view"]["fields"]
+            if field["label"] == "实际输入来源"
+        )
+        self.assertIn(f"Artifact #{artifact_id}", actual_inputs["text"])
         inputs_path, manifest_path = _materialize_inputs(resumed, report["id"], resolved)
         self.assertEqual(
             (Path(inputs_path) / "findings.json").read_text(encoding="utf-8"),
@@ -658,6 +665,33 @@ metadata:
             retried_report["definition"]["resolved_inputs"][0]["source_task_run_id"],
             collect["id"],
         )
+
+
+    def test_declared_output_missing_after_skill_completion_fails_task(self):
+        workspace = self.data_dir / "missing-output-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("missing named output", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "findings", "path": "research/findings.json"}],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+
+        class FakeAdapter:
+            def run(self, execution, on_output):
+                return "done without the declared file"
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+
+        self.assertEqual(store.get_execution(execution_id)["status"], "failed")
+        task = next(
+            row for row in store.get_task_runs(execution_id)
+            if row["external_id"] == "workflow:collect"
+        )
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("声明的输出 'findings' 未生成", task["error"])
 
     def test_independent_tasks_run_before_join_task(self):
         workflow_id = store.create_workflow("并行依赖示例", [
