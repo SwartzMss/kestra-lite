@@ -698,6 +698,15 @@ metadata:
             )
         self.assertEqual(protected_manifest.read_text(encoding="utf-8"), "user manifest")
 
+    def test_skill_input_names_reject_windows_device_aliases_and_trailing_dots(self):
+        for name in ("NUL", "CON.txt", "COM1", "seed."):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                store.validate_workflow_tasks([{
+                    "id": "consume",
+                    "skill": "skill-a",
+                    "skill_inputs": [{"name": name, "required": True}],
+                }])
+
     def test_backend_parallel_approval_candidates_follow_workflow_order(self):
         tasks = store.validate_workflow_tasks([
             {
