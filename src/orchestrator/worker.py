@@ -74,6 +74,16 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
     """Copy immutable archived inputs into a Task Run-scoped Workspace directory."""
     if not resolved_inputs:
         return None, None
+    target_names = {}
+    for item in resolved_inputs:
+        suffix = "".join(Path(item.get("artifact_name", "")).suffixes)
+        target_name = f"{item['name']}{suffix}"
+        key = target_name.casefold()
+        if key in target_names:
+            raise RuntimeError(
+                f"Task 输入 '{item['name']}' 与 '{target_names[key]}' 会生成相同文件名：{target_name}"
+            )
+        target_names[key] = item["name"]
     workspace = Path(execution["workspace"]).resolve(strict=True)
     reserved_root = workspace / ".kestra"
     inputs_root = reserved_root / "inputs"
@@ -105,7 +115,7 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
         if (not source.is_absolute() or not source.is_file()
                 or not source_resolved.is_relative_to(artifact_root_resolved)):
             raise RuntimeError(f"输入 '{name}' 的归档文件不存在或路径不安全。")
-        suffix = Path(item.get("artifact_name", "")).suffix
+        suffix = "".join(Path(item.get("artifact_name", "")).suffixes)
         target = input_dir / f"{name}{suffix}"
         if Path(item["target_path"]) != target:
             raise RuntimeError(f"输入 '{name}' 的目标路径与平台分配路径不一致。")
