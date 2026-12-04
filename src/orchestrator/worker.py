@@ -137,6 +137,26 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
     return str(input_dir), str(manifest_path)
 
 
+def _verify_materialized_inputs(inputs_path, resolved_inputs):
+    """Fail the Task if an Agent modifies or removes a platform-provided input copy."""
+    if not resolved_inputs:
+        return
+    input_root = Path(inputs_path).resolve(strict=True)
+    for item in resolved_inputs:
+        target = Path(item["target_path"])
+        if (target.resolve(strict=True) != target or not target.is_file()
+                or not target.is_relative_to(input_root)):
+            raise RuntimeError(f"输入 '{item['name']}' 被删除或替换为不安全路径。")
+        digest = hashlib.sha256()
+        size = 0
+        with target.open("rb") as source:
+            while chunk := source.read(256 * 1024):
+                size += len(chunk)
+                digest.update(chunk)
+        if digest.hexdigest() != item.get("digest") or size != item.get("size"):
+            raise RuntimeError(f"输入 '{item['name']}' 在执行期间被修改；请将输入视为只读。")
+
+
 def _named_output_metadata(workspace, task_run_id, outputs):
     """Resolve each declared output to the exact Artifact archived for this Task Run."""
     if not outputs:
@@ -317,6 +337,8 @@ def execute(execution):
             try:
                 output = adapter.run(task_execution, record_output)
                 turn_seconds = time.monotonic() - turn_started if turn_started is not None else None
+                if task_execution["resolved_inputs"]:
+                    _verify_materialized_inputs(task_execution["inputs_path"], task_execution["resolved_inputs"])
             except AgentExecutionCancelled:
                 raise
             except Exception:
