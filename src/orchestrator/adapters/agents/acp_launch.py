@@ -5,14 +5,14 @@ import os
 def resolve_permission_mode(sandbox, permission_mode=None):
     if sandbox not in {"read-only", "workspace-write"}:
         raise ValueError("不支持的工作区权限。")
-    if sandbox == "read-only" and permission_mode is None:
-        # Keep the safe default for ordinary read-only executions. A caller may
-        # explicitly opt into an approval mode while retaining the read-only sandbox.
-        return "default"
     mode = permission_mode if permission_mode is not None else os.environ.get(
         "KESTRA_ACP_PERMISSION_MODE", "bypass_permissions")
     if mode not in {"default", "auto", "bypass_permissions"}:
         raise ValueError("KESTRA_ACP_PERMISSION_MODE 仅支持 default / auto / bypass_permissions。")
+    if sandbox == "read-only":
+        # Read-only callers may explicitly auto-approve ACP tool requests, but
+        # must never inherit bypass_permissions from configuration.
+        return "auto" if permission_mode == "auto" else "default"
     return mode
 
 
