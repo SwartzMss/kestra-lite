@@ -500,6 +500,65 @@ class WorkbenchStoreTests(unittest.TestCase):
         normalized = store.validate_workflow_tasks([producer_a, producer_b, consumer])
         self.assertEqual(normalized[2]["input_bindings"][0]["from_task"], "source-b")
 
+
+    def test_same_consumer_skill_contract_is_reused_across_workflows(self):
+        skills_root = self.data_dir / ".trae" / "skills"
+        contracts = {
+            "skill-a": """---
+name: skill-a
+metadata:
+  kestra_lite:
+    outputs:
+      - name: findings
+        path: research/findings.json
+---
+# Producer A
+""",
+            "skill-b": """---
+name: skill-b
+metadata:
+  kestra_lite:
+    outputs:
+      - name: findings
+        path: research/other-findings.json
+---
+# Producer B
+""",
+            "skill-document": """---
+name: skill-document
+metadata:
+  kestra_lite:
+    inputs:
+      - name: findings
+        required: true
+---
+# Consumer
+""",
+        }
+        for name, markdown in contracts.items():
+            skill_dir = skills_root / name
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            (skill_dir / "SKILL.md").write_text(markdown, encoding="utf-8")
+
+        definitions = web_module.skills_for_workspace()
+        consumer = next(item for item in definitions["definitions"] if item["name"] == "skill-document")
+        self.assertEqual(consumer["inputs"], [{"name": "findings", "required": True}])
+
+        for workflow_name, producer in (("report-a", "skill-a"), ("report-b", "skill-b")):
+            tasks = [
+                {"id": "collect", "skill": producer},
+                {"id": "report", "skill": "skill-document", "depends_on": ["collect"]},
+            ]
+            response = web_module._save_workflow(workflow_name, json.dumps(tasks))
+            self.assertEqual(response.status_code, 303)
+            workflow = next(item for item in store.list_workflows() if item["name"] == workflow_name)
+            definition = json.loads(workflow["definition_json"])
+            report = next(task for task in definition["tasks"] if task["id"] == "report")
+            self.assertEqual(
+                report["input_bindings"],
+                [{"input": "findings", "from_task": "collect", "output": "findings"}],
+            )
+
     def test_approval_gate_passes_the_approved_named_artifact_to_downstream(self):
         workspace = self.data_dir / "approval-workspace"
         workspace.mkdir()
