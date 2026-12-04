@@ -130,6 +130,9 @@ test("parallel Approval gates remain distinct input candidates",()=>{
     {input:"findings",from_task:"review-a",output:"findings"},
     {input:"findings",from_task:"review-b",output:"findings"},
   ]);
+  assert.match(validate(tasks,"test",["collect","report"],true,definitions),/多个候选/);
+  report.input_bindings=[{input:"findings",from_task:"review-b",output:"findings"}];
+  assert.equal(validate(tasks,"test",["collect","report"],true,definitions),"");
 });
 
 test("multiple matching outputs require an explicit source for required inputs",()=>{
