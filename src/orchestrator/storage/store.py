@@ -936,14 +936,22 @@ def claim_next_task(execution_id):
             if any(dependency is None for dependency in dependencies):
                 raise Conflict(f"Task '{definition['id']}' has a missing dependency.")
             if any(dependency["status"] in {"failed", "cancelled"} for dependency in dependencies):
+                input_errors = []
+                for binding in definition.get("input_bindings", []):
+                    source = by_external_id.get("workflow:" + binding["from_task"])
+                    if source and source["status"] in {"failed", "cancelled"}:
+                        input_errors.append(
+                            f"缺少输入 '{binding['input']}'：前置节点 '{source['name']}' "
+                            f"未能提供输出 '{binding['output']}'。"
+                        )
+                error = "；".join(input_errors) or "A dependency did not complete successfully."
                 db.execute(
-                    """UPDATE task_runs SET status = 'cancelled',
-                       error = 'A dependency did not complete successfully.',
+                    """UPDATE task_runs SET status = 'cancelled', error = ?,
                        ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
-                    (row["id"],),
+                    (error, row["id"]),
                 )
                 _event(db, execution_id, "task.cancelled", {
-                    "task_id": definition["id"], "reason": "dependency_failed",
+                    "task_id": definition["id"], "reason": "dependency_failed", "error": error,
                 }, row["id"])
             elif all(dependency["status"] == "succeeded" for dependency in dependencies):
                 db.execute(
