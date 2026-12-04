@@ -314,7 +314,10 @@
           for (const inputDefinition of inputs) {
             const candidates = inputCandidates(tasks, task, inputDefinition.name, skillDefinitions);
             const selected = (task.input_bindings || []).filter(item => item.input === inputDefinition.name);
-            if (candidates.length > 1 || (candidates.length === 1 && candidates[0].output !== inputDefinition.name)) {
+            // Always render the multi-select, even for one unique name match.
+            // reconcileBindings preselects that match, but users must still see and
+            // control the actual input-file selection.
+            if (candidates.length > 0) {
               const choices = element("div", undefined, "builder-input-choices");
               for (const candidate of candidates) {
                 const sourceTask = tasks.find(item => item.id === candidate.from_task);
