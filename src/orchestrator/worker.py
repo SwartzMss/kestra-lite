@@ -127,7 +127,8 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
         manifest.append({
             "name": name,
             "path": str(target),
-            "source_task_id": item["from_task"],
+            "source_task_id": item.get("source_task_id") or item["from_task"],
+            "binding_task_id": item["from_task"],
             "source_task_run_id": item["source_task_run_id"],
             "artifact_id": item["artifact_id"],
             "artifact_name": item["artifact_name"],
