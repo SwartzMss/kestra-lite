@@ -206,6 +206,12 @@ def skills_for_workspace():
 def skill_checks_page(request: Request, review_id: str = ""):
     results = validate_skills()
     review = store.get_skill_review(review_id) if review_id else None
+    if review:
+        review.pop("skill_path", None)
+    review_history = {
+        item["name"]: store.list_skill_reviews(item["name"], limit=3)
+        for item in results
+    }
     return templates.TemplateResponse(
         request=request,
         name="skills.html",
@@ -216,6 +222,7 @@ def skill_checks_page(request: Request, review_id: str = ""):
             "warnings": sum(item["status"] == "warning" for item in results),
             "failed": sum(item["status"] == "failed" for item in results),
             "review": review,
+            "review_history": review_history,
             "csrf": CSRF,
         },
     )
@@ -239,6 +246,7 @@ def get_skill_ai_review(review_id: str):
     review = store.get_skill_review(review_id)
     if review is None:
         raise HTTPException(404, "找不到 AI Review 记录。")
+    review.pop("skill_path", None)
     return review
 
 
