@@ -1397,8 +1397,8 @@ metadata:
         self.assertIn("/work/.kestra/inputs/task-run-12/findings.json", prompt)
         self.assertIn("Task collect", prompt)
         self.assertIn("Artifact #19", prompt)
-        self.assertIn("请优先读取", prompt)
-        self.assertIn("不要修改输入副本", prompt)
+        self.assertIn("优先读取这些文件", prompt)
+        self.assertIn("输入副本仅供读取", prompt)
         self.assertIn("必须生成并交付的具名输出", prompt)
         self.assertIn("output/report.md", prompt)
 
