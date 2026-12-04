@@ -654,6 +654,47 @@ metadata:
                 [{"input": "findings", "from_task": "collect", "output": "findings"}],
             )
 
+    def test_skill_validation_reports_metadata_and_io_contract_results(self):
+        self.write_skill_contract(
+            "valid-skill",
+            inputs=[{"name": "source", "required": False}],
+            outputs=[{"name": "report", "path": "reports/report.md"}],
+        )
+        legacy_dir = self.data_dir / ".trae" / "skills" / "legacy-skill"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "SKILL.md").write_text("# Legacy Skill\\n", encoding="utf-8")
+        broken_dir = self.data_dir / ".trae" / "skills" / "broken-skill"
+        broken_dir.mkdir(parents=True, exist_ok=True)
+        (broken_dir / "SKILL.md").write_text(
+            "---\\nname: [broken\\ndescription: invalid\\n---\\n",
+            encoding="utf-8",
+        )
+
+        results = {item["name"]: item for item in web_module.validate_skills()}
+        self.assertEqual(results["valid-skill"]["status"], "passed")
+        self.assertEqual(results["valid-skill"]["inputs"], [
+            {"name": "source", "required": False},
+        ])
+        self.assertEqual(results["valid-skill"]["outputs"], [
+            {"name": "report", "path": "reports/report.md"},
+        ])
+        self.assertEqual(results["legacy-skill"]["status"], "failed")
+        self.assertTrue(any(
+            item["code"] == "io_not_declared"
+            for item in results["legacy-skill"]["findings"]
+        ))
+        self.assertEqual(results["broken-skill"]["status"], "failed")
+        self.assertTrue(any(
+            item["code"] == "skill_format_invalid"
+            for item in results["broken-skill"]["findings"]
+        ))
+
+    def test_skill_validation_page_and_api_routes_are_registered(self):
+        response = web_module.skill_checks_page(type("Request", (), {})())
+        self.assertEqual(response.template.name, "skills.html")
+        self.assertEqual(response.context["total"], len(web_module.validate_skills()))
+        self.assertEqual(web_module.skill_checks_api()["skills"], web_module.validate_skills())
+
     def test_workflow_rejects_windows_path_aliases_in_skill_contracts(self):
         invalid_definitions = [
             [{
@@ -2735,7 +2776,7 @@ metadata:
         self.assertTrue((UI_DIR / "templates" / "workflows.html").is_file())
         paths = {route.path for route in app.routes}
         expected = {
-            "/", "/workflows", "/executions/{execution_id}",
+            "/", "/workflows", "/skills", "/api/skills/checks", "/executions/{execution_id}",
             "/workflows/{workflow_id}/executions",
             "/api/executions/{execution_id}/events",
             "/api/executions/{execution_id}/snapshot",
