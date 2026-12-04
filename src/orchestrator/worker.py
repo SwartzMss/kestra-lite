@@ -89,15 +89,21 @@ def _materialize_inputs(execution, task_run_id, resolved_inputs):
     if input_dir.resolve(strict=True) != input_dir or not input_dir.is_relative_to(workspace):
         raise RuntimeError("Task 输入目录解析到 Workspace 之外。")
 
-    artifact_root = (store.DATA / "artifacts" / str(execution["id"])).resolve(strict=True)
+    artifact_root = store.DATA / "artifacts" / str(execution["id"])
+    artifact_root_resolved = artifact_root.resolve(strict=True)
     manifest = []
     for item in resolved_inputs:
         name = item["name"]
         if not store.TASK_ID_PATTERN.fullmatch(name):
             raise RuntimeError("Task 输入名称格式无效。")
         source = Path(item["artifact_path"])
-        if (not source.is_absolute() or source.resolve(strict=True) != source
-                or not source.is_file() or not source.is_relative_to(artifact_root)):
+        try:
+            source.relative_to(artifact_root)
+            source_resolved = source.resolve(strict=True)
+        except (OSError, ValueError, RuntimeError):
+            raise RuntimeError(f"输入 '{name}' 的归档文件不存在或路径不安全。")
+        if (not source.is_absolute() or not source.is_file()
+                or not source_resolved.is_relative_to(artifact_root_resolved)):
             raise RuntimeError(f"输入 '{name}' 的归档文件不存在或路径不安全。")
         suffix = Path(item.get("artifact_name", "")).suffix
         target = input_dir / f"{name}{suffix}"
