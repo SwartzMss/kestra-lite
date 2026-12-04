@@ -706,6 +706,15 @@ metadata:
                     "skill": "skill-a",
                     "skill_inputs": [{"name": name, "required": False}],
                 }])
+        with self.assertRaisesRegex(ValueError, "重复名称"):
+            store.validate_workflow_tasks([{
+                "id": "consume",
+                "skill": "skill-a",
+                "skill_inputs": [
+                    {"name": "findings", "required": False},
+                    {"name": "Findings", "required": False},
+                ],
+            }])
 
     def test_backend_parallel_approval_candidates_follow_workflow_order(self):
         tasks = store.validate_workflow_tasks([
