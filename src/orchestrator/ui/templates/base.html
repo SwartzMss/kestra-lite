@@ -49,7 +49,7 @@
     <nav aria-label="工作区">
       <div class="nav-caption">工作区</div>
       <a href="/workflows" {% if request.url.path == '/workflows' %}aria-current="page"{% elif request.url.path.startswith('/workflows/') %}class="nav-active"{% endif %}>{{ icon('workflow') }} Workflows</a>
-      <a href="/skills" {% if request.url.path == '/skills' %}aria-current="page"{% endif %}>{{ icon('check') }} Skill 检查</a>
+      <a href="/skill-checks" {% if request.url.path == '/skill-checks' %}aria-current="page"{% endif %}>{{ icon('check') }} Skill 检查</a>
       <a href="/" {% if request.url.path == '/' %}aria-current="page"{% elif execution is defined %}class="nav-active"{% endif %}>{{ icon('play') }} 执行记录</a>
     </nav>
   </aside>
