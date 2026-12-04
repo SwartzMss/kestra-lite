@@ -107,6 +107,18 @@ CREATE TABLE IF NOT EXISTS artifact_sources (
 CREATE TABLE IF NOT EXISTS explicit_artifacts (
     artifact_id INTEGER PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS skill_reviews (
+    id TEXT PRIMARY KEY,
+    skill_name TEXT NOT NULL,
+    skill_path TEXT NOT NULL,
+    status TEXT NOT NULL,
+    result_json TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TEXT,
+    ended_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skill_reviews_created ON skill_reviews(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_executions_status_created
     ON executions(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_runs_execution
@@ -2429,3 +2441,83 @@ def snapshot(execution_id, after=0):
         "has_more_events": has_more_events,
         "artifacts": [dict(row) for row in get_artifacts(execution_id)],
     }
+
+
+def create_skill_review(review_id, skill_name, skill_path):
+    with connection(write=True) as db:
+        db.execute(
+            """INSERT INTO skill_reviews (id, skill_name, skill_path, status)
+               VALUES (?, ?, ?, 'queued')""",
+            (review_id, skill_name, skill_path),
+        )
+
+
+def start_skill_review(review_id):
+    with connection(write=True) as db:
+        return db.execute(
+            """UPDATE skill_reviews SET status = 'running',
+               started_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+               WHERE id = ? AND status = 'queued'""",
+            (review_id,),
+        ).rowcount == 1
+
+
+def finish_skill_review(review_id, result):
+    with connection(write=True) as db:
+        db.execute(
+            """UPDATE skill_reviews SET status = 'succeeded', result_json = ?,
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now'), error = ''
+               WHERE id = ? AND status = 'running'""",
+            (json.dumps(result, ensure_ascii=False), review_id),
+        )
+
+
+def fail_skill_review(review_id, error):
+    with connection(write=True) as db:
+        db.execute(
+            """UPDATE skill_reviews SET status = 'failed', error = ?,
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+               WHERE id = ? AND status IN ('queued', 'running')""",
+            (str(error)[:4000], review_id),
+        )
+
+
+def get_skill_review(review_id):
+    with connection() as db:
+        row = db.execute("SELECT * FROM skill_reviews WHERE id = ?", (review_id,)).fetchone()
+    if row is None:
+        return None
+    result = dict(row)
+    try:
+        result["result"] = json.loads(result.pop("result_json") or "{}")
+    except (TypeError, ValueError):
+        result["result"] = {}
+    return result
+
+
+def list_skill_reviews(skill_name, limit=5):
+    with connection() as db:
+        rows = db.execute(
+            """SELECT id, skill_name, status, error, created_at, started_at, ended_at, result_json
+               FROM skill_reviews WHERE skill_name = ? ORDER BY created_at DESC LIMIT ?""",
+            (skill_name, max(1, min(int(limit), 20))),
+        ).fetchall()
+    results = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["result"] = json.loads(item.pop("result_json") or "{}")
+        except (TypeError, ValueError):
+            item["result"] = {}
+        results.append(item)
+    return results
+
+
+def recover_interrupted_skill_reviews():
+    with connection(write=True) as db:
+        db.execute(
+            """UPDATE skill_reviews SET status = 'failed',
+               error = 'Kestra Lite restarted before the AI Review completed.',
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+               WHERE status IN ('queued', 'running')"""
+        )
