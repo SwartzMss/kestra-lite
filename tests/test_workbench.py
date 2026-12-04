@@ -2580,7 +2580,7 @@ metadata:
         ])
         self.assertEqual(tasks[0]["type"], "skill")
 
-    def test_single_skill_ignores_internal_phase_declarations(self):
+    def test_skill_ignores_internal_phase_declarations(self):
         skill = self.data_dir / ".trae" / "skills" / "code-review" / "SKILL.md"
         skill.write_text("# Example\n\n## 阶段一：分析\n等待用户确认\n", encoding="utf-8")
         execution_id = self.create_single_task_execution("code-review", "Run", str(self.data_dir))
