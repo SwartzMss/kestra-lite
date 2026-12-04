@@ -115,6 +115,23 @@ test("Approval only proxies outputs from its direct Skill dependency",()=>{
   ]);
 });
 
+test("parallel Approval gates remain distinct input candidates",()=>{
+  const tasks=[];
+  const collect=newTask(tasks,"skill","collect"); Object.assign(collect,{skill:"collect"});
+  const reviewA=newTask(tasks,"approval","review-a"); reviewA.depends_on=["collect"];
+  const reviewB=newTask(tasks,"approval","review-b"); reviewB.depends_on=["collect"];
+  const report=newTask(tasks,"skill","report"); Object.assign(report,{skill:"report",depends_on:["review-a","review-b"]});
+  tasks.push(collect,reviewA,reviewB,report);
+  const definitions=new Map([
+    ["collect",{outputs:[{name:"findings"}]}],
+    ["report",{inputs:[{name:"findings",required:true}]}],
+  ]);
+  assert.deepEqual(inputCandidates(tasks,report,"findings",definitions),[
+    {input:"findings",from_task:"review-a",output:"findings"},
+    {input:"findings",from_task:"review-b",output:"findings"},
+  ]);
+});
+
 test("multiple matching outputs require an explicit source for required inputs",()=>{
   const tasks=[];
   const a=newTask(tasks,"skill","a"); Object.assign(a,{skill:"a"});
