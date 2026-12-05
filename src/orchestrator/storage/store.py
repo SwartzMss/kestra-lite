@@ -1920,7 +1920,7 @@ def finish_cancel_execution(execution_id, root_task_run_id):
             """UPDATE task_runs SET status = 'cancelled',
                error = 'Execution was cancelled by user.',
                ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
-               AND task_type = 'agent_step' AND status = 'running'""",
+               AND task_type IN ('agent_step', 'skill_call') AND status = 'running'""",
             (execution_id,),
         )
         db.execute(
@@ -2186,7 +2186,7 @@ def recover_worker():
                     """UPDATE task_runs SET status = 'failed',
                        error = 'Worker stopped during this Agent step.',
                        ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
-                       AND task_type = 'agent_step' AND status = 'running'""",
+                       AND task_type IN ('agent_step', 'skill_call') AND status = 'running'""",
                     (execution["id"],),
                 )
                 db.execute(
