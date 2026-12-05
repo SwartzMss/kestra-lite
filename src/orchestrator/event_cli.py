@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 from orchestrator.skills import resolve_skill
 
 
-SKILL_CALL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\\Z")
+SKILL_CALL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 MAX_SKILL_TEXT = 2 * 1024 * 1024
 
 
@@ -121,14 +121,14 @@ def _resolve_allowed_skill(name):
 
 def _read_skill_resource(name, relative_path):
     entry, skill_file, _ = _resolve_allowed_skill(name)
-    normalized = relative_path.replace("\\\\", "/")
+    normalized = relative_path.replace("\\", "/")
     relative = PurePosixPath(normalized)
     if (
         not normalized
         or relative.is_absolute()
         or any(part in {"", ".", ".."} for part in relative.parts)
         or ":" in normalized
-        or "\\x00" in normalized
+        or "\x00" in normalized
     ):
         raise ValueError("Skill resource path must be a safe relative path.")
     root = skill_file.parent.resolve(strict=True)
@@ -199,8 +199,8 @@ def main():
         print(f"Resource: {path}")
         print("---")
         sys.stdout.write(content)
-        if not content.endswith("\\n"):
-            sys.stdout.write("\\n")
+        if not content.endswith("\n"):
+            sys.stdout.write("\n")
         return 0
 
     if args.command == "step-start":
@@ -242,8 +242,8 @@ def main():
         print(f"SKILL.md SHA-256: {entry['sha256']}")
         print("--- SKILL.md ---")
         sys.stdout.write(markdown)
-        if not markdown.endswith("\\n"):
-            sys.stdout.write("\\n")
+        if not markdown.endswith("\n"):
+            sys.stdout.write("\n")
         return 0
     elif args.command == "skill-complete":
         if not SKILL_CALL_ID.fullmatch(args.id):
