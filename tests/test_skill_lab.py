@@ -204,11 +204,11 @@ class SkillLabTests(unittest.TestCase):
         )
         entries = {
             "llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki"),
-            "llm-wiki/references/architecture.md": "# Architecture\\n",
+            "llm-wiki/references/architecture.md": "# Architecture\n",
         }
         for name in names[1:]:
             entries[f"skills/{name}/SKILL.md"] = SKILL.replace("demo-skill", name)
-            entries[f"skills/{name}/references/guide.md"] = f"# {name}\\n"
+            entries[f"skills/{name}/references/guide.md"] = f"# {name}\n"
         archive = make_zip(entries)
 
         session = skill_lab.import_skill_zip("engineer-llm-wiki-skill.zip", archive)
@@ -289,6 +289,22 @@ class SkillLabTests(unittest.TestCase):
             self.root / "skill-lab" / session["session_id"] / "working" / "suite"
         ))
 
+    def test_suite_static_check_allows_sibling_skill_links_but_blocks_package_escape(self):
+        root_skill = (
+            SKILL.replace("demo-skill", "llm-wiki")
+            + "\n[Query Skill](../skills/wiki-query/SKILL.md)\n"
+            + "[Outside](../../outside.md)\n"
+        )
+        archive = make_zip({
+            "llm-wiki/SKILL.md": root_skill,
+            "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+        })
+        session = skill_lab.import_skill_zip("suite.zip", archive)
+        detail = skill_lab.get_session_detail(session["session_id"])
+        codes = [item["code"] for item in detail["validation"]["findings"]]
+        self.assertEqual(codes.count("resource_path_unsafe"), 1)
+        self.assertNotIn("resource_missing", codes)
+
     def test_suite_root_skill_keeps_its_declared_name_and_excludes_child_skill_edits(self):
         archive = make_zip({
             "SKILL.md": SKILL.replace("demo-skill", "suite-root"),
@@ -319,8 +335,8 @@ class SkillLabTests(unittest.TestCase):
 
     def test_suite_review_snapshot_uses_nested_entrypoint_and_sibling_skill_context(self):
         entries = {
-            "llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki") + "\\nSee ../skills/wiki-query/SKILL.md and references/guide.md.\\n",
-            "llm-wiki/references/guide.md": "# Guide\\n",
+            "llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki") + "\nSee ../skills/wiki-query/SKILL.md and references/guide.md.\n",
+            "llm-wiki/references/guide.md": "# Guide\n",
             "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
         }
         session = skill_lab.import_skill_zip("suite.zip", make_zip(entries))

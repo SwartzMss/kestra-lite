@@ -88,7 +88,7 @@
       <a class="lab-suite-skill {{ 'is-active' if item.selected else '' }}" href="/skill-lab/{{ session.session_id }}?skill={{ item.path|urlencode }}" {% if item.selected %}aria-current="page"{% endif %}>
         <span class="lab-suite-skill-main">
           <strong>{{ item.name }}</strong>
-          <small>{{ "套件根目录" if item.path == "." else item.path }}</small>
+          <small>{{ "套件根目录" if item.path == "." else item.path }}{% if item.entrypoint %} · 入口 Skill{% endif %}</small>
         </span>
         <span class="state {{ 'failed' if item.status == 'failed' else 'waiting' if item.status == 'warning' else 'succeeded' }}">
           <span class="state-dot"></span>{{ {'passed':'通过','warning':'有警告','failed':'失败'}.get(item.status, item.status) }}
@@ -96,7 +96,7 @@
       </a>
       {% endfor %}
     </div>
-    <p class="muted lab-suite-note">AI Review 和 Optimizer 只针对当前选中的 Skill；共享文件和其他 Skill 会保留在套件中，Optimizer 不会修改其他 Skill。</p>
+    <p class="muted lab-suite-note">AI Review 和 Optimizer 只针对当前选中的 Skill；Optimizer 不会修改套件中的其他 Skill 目录。</p>
   </section>
   {% endif %}
 
@@ -231,6 +231,8 @@
     <p class="muted">AI Review 已更新，这份优化方案对应旧审查记录。请根据最新审查重新生成优化方案。</p>
     {% elif review and review.status in ["queued", "running"] %}
     <p class="muted">AI Review 正在读取工作副本，完成后才能应用优化。</p>
+    {% elif has_running_jobs %}
+    <p class="muted">套件中的其他 Skill 正在执行任务，完成后才能应用当前方案。</p>
     {% else %}
     <form method="post" action="/skill-lab/{{ session.session_id }}/apply" class="lab-apply-form">
       <input type="hidden" name="token" value="{{ csrf }}">

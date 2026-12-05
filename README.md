@@ -112,7 +112,7 @@ Skill 调用会显示在执行轨迹中。当前 PoC 使用平台 CLI helper 和
 1. 上传单个 Skill ZIP，或包含多个 `SKILL.md` 的 Skill 套件 ZIP。支持根目录、单个目录包装，以及包含多个 Skill 子目录的套件结构。
 2. 平台保留套件内的相对目录结构，创建只读 `original` 和独立 `working` 副本，并逐个执行静态检查。
 3. 在套件详情中选择一个 Skill，单独执行只读 I/O 契约 AI Review；审查上下文包含套件内其他 Skill 的入口文档和该 Skill 引用的资源。
-4. 根据当前选中 Skill 的 Review 生成 Optimizer 修改提案；提案只能修改该 Skill 目录内的文件，其他 Skill 和共享目录保持不变。
+4. 根据当前选中 Skill 的 Review 生成 Optimizer 修改提案；提案限定在当前 Skill 的目录范围内，不能修改套件中的其他 Skill。
 5. 用户确认后，将提案应用到 `working` 副本并重新执行静态检查。
 6. 导出新的 ZIP。导入包和用户已安装的 Skill 均不会被覆盖。
 

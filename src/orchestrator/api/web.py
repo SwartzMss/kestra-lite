@@ -4,10 +4,10 @@ import re
 import secrets
 import shutil
 import tempfile
-from urllib.parse import quote
 from contextlib import asynccontextmanager
 from io import StringIO
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -402,7 +402,7 @@ def export_skill_lab_package(session_id: str):
 
 
 @app.get("/api/skill-lab/{session_id}")
-def get_skill_lab_status(session_id: str, request: Request):
+def get_skill_lab_status(request: Request, session_id: str):
     skill_path = request.query_params.get("skill")
     try:
         return skill_lab.get_session_status(session_id, skill_path=skill_path)
