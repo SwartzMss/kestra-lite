@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Skill Lab · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-lab.css?v=1">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=1">{% endblock %}
 {% block actions %}
 {% if session %}
 <a class="button ghost" href="/skill-lab">{{ icon('folder') }} 全部会话</a>
@@ -45,7 +45,7 @@
       {% if review and review.status == "succeeded" and review_is_current and not (optimizer and optimizer.status in ["queued", "running"]) %}
       <form method="post" action="/skill-lab/{{ session.session_id }}/optimize">
         <input type="hidden" name="token" value="{{ csrf }}">
-        <button type="submit" class="secondary">{{ icon('refresh') }} 生成优化方案</button>
+        <button type="submit" class="ghost">{{ icon('refresh') }} 生成优化方案</button>
       </form>
       {% endif %}
     </div>
