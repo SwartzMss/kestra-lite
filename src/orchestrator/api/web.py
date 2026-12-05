@@ -324,6 +324,7 @@ def skill_lab_session_page(request: Request, session_id: str):
         request=request, name="skill_lab.html", context=detail,
     )
 
+@app.post("/skill-lab/{session_id}/delete")
 def delete_skill_lab_session(session_id: str, token: str = Form(max_length=128)):
     protect(token)
     try:
@@ -353,6 +354,7 @@ def start_skill_lab_review(
         status_code=303,
     )
 
+@app.post("/skill-lab/{session_id}/optimize")
 def start_skill_lab_optimization(
     session_id: str,
     token: str = Form(max_length=128),
@@ -370,6 +372,7 @@ def start_skill_lab_optimization(
         status_code=303,
     )
 
+@app.post("/skill-lab/{session_id}/apply")
 def apply_skill_lab_optimization(
     session_id: str,
     token: str = Form(max_length=128),
@@ -387,6 +390,7 @@ def apply_skill_lab_optimization(
         status_code=303,
     )
 
+@app.get("/skill-lab/{session_id}/export")
 def export_skill_lab_package(session_id: str):
     try:
         path, filename = skill_lab.export_skill_zip(session_id)
@@ -405,6 +409,7 @@ def get_skill_lab_status(session_id: str, request: Request):
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(404, str(error)) from error
 
+@app.get("/workflows")
 def workflows(request: Request, create: bool = False):
     return templates.TemplateResponse(
         request=request,
