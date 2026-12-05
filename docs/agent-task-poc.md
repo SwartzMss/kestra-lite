@@ -54,7 +54,7 @@ Agent Task 的 `skills` 字段是 **平台 Skill Registry 的调用白名单**�
 
 - Worker 只为 Workflow 声明的 Skill 创建快照。
 - CLI helper 只会列出和加载本次任务的快照。
-- 后端将 `skill_started` 的 Skill 名称、SKILL.md 摘要和目录摘要，与数据库中持久化的快照逐项核对；Agent 不能仅通过上报一个任意 SHA-256 就伪造成功调用轨迹。
+- 后端将 `skill_started` 的 Skill 名称、SKILL.md 摘要和目录摘要，与数据库中持久化的快照逐项核对，只接受与授权快照一致的声明。该校验不构成执行证明：它不能证明 Agent 确实执行了对应 Skill，也不能阻止 Agent 绕过 helper。
 
 **这不是操作系统级隔离，也不是 ACP 工具权限边界。** 它约束的是通过 Kestra Lite Registry helper 发起的 Skill 调用，不能阻止 Agent 在现有 ACP 沙箱权限允许的范围内直接读取其他文件、运行其他可访问工具，或绕过 helper。若未来需要强制隔离，必须依赖独立 OS 用户/文件系统沙箱，或 TRAE 提供可验证的独立 Skill 搜索目录配置，不能靠 Prompt 实现。
 

@@ -1,4 +1,4 @@
-"""Create and verify immutable, per-Workflow-task Skill snapshots."""
+"""Create and verify fixed-version, per-Workflow-task Skill snapshots."""
 
 import hashlib
 import os
