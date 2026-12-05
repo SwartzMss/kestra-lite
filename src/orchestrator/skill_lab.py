@@ -257,6 +257,9 @@ def import_skill_zip(filename, data):
         }
         _save_session(metadata)
         return metadata
+    except (UnicodeError, OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
+        shutil.rmtree(session_dir, ignore_errors=True)
+        raise ValueError("ZIP 包损坏或无法安全导入，请检查文件内容后重试。") from error
     except Exception:
         shutil.rmtree(session_dir, ignore_errors=True)
         raise
