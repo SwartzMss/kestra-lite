@@ -469,7 +469,7 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
         if producer_id not in ancestors:
             continue
         producer = by_id[producer_id]
-        if producer["type"] not in {"skill", "agent"}:
+        if producer["type"] != "skill":
             continue
         for output in producer.get("skill_outputs", []):
             approvals = [
