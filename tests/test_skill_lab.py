@@ -534,6 +534,7 @@ class SkillLabTests(unittest.TestCase):
         listing = web.skill_lab_page(request)
         self.assertIn("Skill Lab", listing.body.decode("utf-8"))
         self.assertIn("导入 Skill 安装包", listing.body.decode("utf-8"))
+        self.assertIn("存储统计", listing.body.decode("utf-8"))
         self.assertIn("当前占用", listing.body.decode("utf-8"))
         self.assertIn("累计已回收", listing.body.decode("utf-8"))
         self.assertIn("清理记录", listing.body.decode("utf-8"))
