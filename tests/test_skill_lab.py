@@ -140,6 +140,27 @@ class SkillLabTests(unittest.TestCase):
         self.assertEqual(dashboard["cleanup_records"][0]["session_id"], session_id)
         self.assertEqual(dashboard["cleanup_records"][0]["status_label"], "已完成")
 
+    def test_startup_completes_pending_cleanup_record_after_session_rename(self):
+        session = self.import_demo()
+        session_id = session["session_id"]
+        directory = self.root / "skill-lab" / session_id
+        tombstone = directory.parent / f".deleting-{session_id}"
+        storage = skill_lab.get_session_detail(session_id)["storage"]
+        store.begin_skill_lab_cleanup(
+            session_id, session["skill_name"], session["source_filename"],
+            session["created_at"], storage["session_bytes"], storage["review_bytes"],
+        )
+        directory.rename(tombstone)
+
+        store.recover_interrupted_skill_reviews()
+        skill_lab.recover_interrupted_jobs()
+
+        record = store.get_skill_lab_cleanup_record(session_id)
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(record["session_bytes"], storage["session_bytes"])
+        self.assertEqual(record["review_bytes"], storage["review_bytes"])
+        self.assertFalse(tombstone.exists())
+
     def test_startup_cancels_cleanup_intent_when_session_was_not_renamed(self):
         session = self.import_demo()
         session_id = session["session_id"]
