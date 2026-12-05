@@ -401,6 +401,8 @@ def get_dashboard(limit=30):
     records = store.list_skill_lab_cleanup_records(limit=10)
     for record in records:
         record["reclaimed_label"] = _format_bytes(record["reclaimed_bytes"])
+        if record["status"] == "pending":
+            record["reclaimed_label"] = "预计回收 " + record["reclaimed_label"]
         record["status_label"] = "清理中" if record["status"] == "pending" else "已完成"
         record["displayed_at"] = record["completed_at"] or record["requested_at"]
     active_bytes = sum(item["storage_bytes"] for item in sessions)
