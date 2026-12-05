@@ -743,6 +743,21 @@ class SkillLabTests(unittest.TestCase):
         self.assertIn("原始副本", rendered)
         self.assertIn("AI Review 临时文件", rendered)
 
+        suite = skill_lab.import_skill_zip("suite.zip", make_zip({
+            "llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki"),
+            "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+        }))
+        suite_request = Request({
+            "type": "http", "method": "GET",
+            "path": f"/skill-lab/{suite['session_id']}", "headers": [],
+        })
+        suite_detail = web.skill_lab_session_page(suite_request, suite["session_id"])
+        suite_rendered = suite_detail.body.decode("utf-8")
+        self.assertIn("套件中的 Skills", suite_rendered)
+        self.assertIn("llm-wiki", suite_rendered)
+        self.assertIn("wiki-query", suite_rendered)
+        self.assertIn("入口 Skill", suite_rendered)
+
     def test_skill_lab_routes_are_registered(self):
         paths = {route.path for route in web.app.routes}
         self.assertIn("/skill-lab", paths)
