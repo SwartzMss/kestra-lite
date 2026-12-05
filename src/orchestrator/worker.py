@@ -437,7 +437,6 @@ def execute(execution):
         task_execution.update({
             "skill_name": definition.get("skill") or "Agent Task",
             "task_type": definition["type"],
-            "agent_skills": definition.get("skills", []),
             "agent": definition["agent"],
             "prompt": definition.get("prompt") or "请按所选 Skill 的说明执行任务。",
             "task_name": task["name"],
