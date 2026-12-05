@@ -89,7 +89,7 @@ def run_test():
                 page.locator("#workflow-name").fill(workflow_name)
                 expect(page.locator("#builder-validation")).to_be_hidden()
                 page.locator("#builder-save").click()
-                expect(page.locator("#builder-validation")).to_contain_text("请至少添加一个 Skill 任务。")
+                expect(page.locator("#builder-validation")).to_contain_text("请至少添加一个任务。")
                 page.locator("#builder-add-skill").click()
                 page.locator("#task-1-name").fill("收集资料")
                 page.locator("#task-1-skill").select_option("collect-docs")
