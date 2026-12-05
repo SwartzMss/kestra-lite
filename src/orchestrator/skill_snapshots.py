@@ -10,7 +10,7 @@ from pathlib import Path
 from orchestrator.output_files import open_source
 
 
-SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\\Z")
+SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 MAX_SKILL_FILES = 1024
 MAX_SKILL_FILE_BYTES = 10 * 1024 * 1024
 MAX_SKILL_TOTAL_BYTES = 50 * 1024 * 1024
@@ -101,9 +101,9 @@ def _tree_stats(root, destination=None):
         if target is not None:
             os.chmod(target, mode)
         digest.update(relative.as_posix().encode("utf-8"))
-        digest.update(b"\\0")
+        digest.update(b"\0")
         digest.update(str(mode & 0o111).encode("ascii"))
-        digest.update(b"\\0")
+        digest.update(b"\0")
         digest.update(file_digest.digest())
 
     return {
@@ -152,7 +152,7 @@ def create_skill_snapshot(workspace, task_id, skills):
     snapshots = _ensure_directory(reserved / "skill-snapshots")
     snapshot_root = snapshots / task_id
     marker = snapshot_root / ".kestra-skill-snapshot-owner"
-    marker_content = f"kestra-lite-skill-snapshot-v1\\n{task_id}\\n"
+    marker_content = f"kestra-lite-skill-snapshot-v1\n{task_id}\n"
     if snapshot_root.exists() or snapshot_root.is_symlink():
         if (
             snapshot_root.is_symlink()
@@ -256,7 +256,7 @@ def verify_skill_snapshot(workspace, task_id, snapshot, expected_names):
     ):
         raise ValueError("Agent Task Skill snapshot is missing or has an invalid location.")
     marker = expected_root / ".kestra-skill-snapshot-owner"
-    marker_content = f"kestra-lite-skill-snapshot-v1\\n{task_id}\\n"
+    marker_content = f"kestra-lite-skill-snapshot-v1\n{task_id}\n"
     if marker.is_symlink() or not marker.is_file() or marker.read_text(encoding="utf-8") != marker_content:
         raise ValueError("Agent Task Skill snapshot ownership marker is invalid.")
 
