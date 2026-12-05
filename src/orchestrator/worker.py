@@ -435,7 +435,9 @@ def execute(execution):
             return
         task_execution = dict(execution)
         task_execution.update({
-            "skill_name": definition["skill"],
+            "skill_name": definition.get("skill") or "Agent Task",
+            "task_type": definition["type"],
+            "agent_skills": definition.get("skills", []),
             "agent": definition["agent"],
             "prompt": definition.get("prompt") or "请按所选 Skill 的说明执行任务。",
             "task_name": task["name"],
@@ -462,19 +464,33 @@ def execute(execution):
 
         turn_seconds = None
         try:
-            skill = resolve_skill(definition["skill"])
-            if (
-                skill["inputs"] or skill["outputs"]
-                or "skill_inputs" in definition or "skill_outputs" in definition
-            ):
+            if definition["type"] == "skill":
+                skill = resolve_skill(definition["skill"])
                 if (
-                    skill["inputs"] != definition.get("skill_inputs", [])
-                    or skill["outputs"] != definition.get("skill_outputs", [])
+                    skill["inputs"] or skill["outputs"]
+                    or "skill_inputs" in definition or "skill_outputs" in definition
                 ):
-                    raise RuntimeError(
-                        "Skill 的 I/O 声明在 Workflow 保存后发生变化，请重新保存 Workflow 再执行。"
-                    )
-            task_execution["skill_path"] = skill["path"]
+                    if (
+                        skill["inputs"] != definition.get("skill_inputs", [])
+                        or skill["outputs"] != definition.get("skill_outputs", [])
+                    ):
+                        raise RuntimeError(
+                            "Skill 的 I/O 声明在 Workflow 保存后发生变化，请重新保存 Workflow 再执行。"
+                        )
+                task_execution["skill_path"] = skill["path"]
+            else:
+                allowed_skills = []
+                for skill_name in definition["skills"]:
+                    skill = resolve_skill(skill_name)
+                    skill_path = Path(skill["path"]).resolve(strict=True)
+                    digest = hashlib.sha256(skill_path.read_bytes()).hexdigest()
+                    allowed_skills.append({
+                        "name": skill_name,
+                        "description": skill["description"],
+                        "path": str(skill_path),
+                        "sha256": digest,
+                    })
+                task_execution["allowed_skills"] = allowed_skills
             inputs_path, input_manifest_path = _materialize_inputs(
                 task_execution, task_run_id, task_execution["resolved_inputs"]
             )
