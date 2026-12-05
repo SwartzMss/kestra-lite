@@ -29,6 +29,15 @@ from orchestrator.skills import resolve_skill
 from orchestrator.skill_snapshots import create_skill_snapshot
 
 
+def _path_is_within(path, parent):
+    path = os.path.normcase(os.path.abspath(path))
+    parent = os.path.normcase(os.path.abspath(parent))
+    try:
+        return os.path.commonpath((path, parent)) == parent
+    except ValueError:
+        return False
+
+
 def completed_turn(message, session_id="test-session"):
     """Return the structured result required by the multi-turn Skill Task contract."""
     return SkillTurn("completed", message, session_id, protocol="acp")
@@ -227,10 +236,11 @@ class WorkbenchStoreTests(unittest.TestCase):
             "skill-a", "skill-b", "skill-c",
         ])
         snapshot_root = Path(seen["skill_snapshot"]["root"])
-        self.assertTrue(snapshot_root.is_relative_to(Path(seen["workspace"]) / ".kestra" / "skill-snapshots"))
+        snapshot_base = Path(seen["workspace"]) / ".kestra" / "skill-snapshots"
+        self.assertEqual(os.path.normcase(str(snapshot_root.parent)), os.path.normcase(str(snapshot_base)))
         self.assertTrue(all(
             Path(item["path"]).is_file()
-            and Path(item["path"]).is_relative_to(snapshot_root)
+            and _path_is_within(item["path"], snapshot_root)
             and (Path(item["directory"]) / "SKILL.md").is_file()
             for item in seen["allowed_skills"]
         ))
