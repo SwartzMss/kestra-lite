@@ -286,6 +286,7 @@ def import_skill_zip(filename, data):
                 else:
                     skill_name = _safe_package_name(None, filename, markdown)
             package_type = "suite"
+            archive_root_prefix = package_root.name if package_root != extract_dir else ""
             skill_entries = []
             seen_skill_names = set()
             for path in entries:
@@ -345,6 +346,7 @@ def import_skill_zip(filename, data):
             "session_id": session_id,
             "skill_name": skill_name,
             "package_type": package_type,
+            "archive_root_prefix": archive_root_prefix if package_type == "suite" else skill_name,
             "skills": skill_entries,
             "entry_skill_path": entry_skill_path,
             "skill_states": {},
@@ -1383,7 +1385,12 @@ def export_skill_zip(session_id):
             if not path.is_file():
                 continue
             relative = path.relative_to(working).as_posix()
-            archive.write(path, f"{metadata['skill_name']}/{relative}")
+            if metadata.get("package_type") == "suite":
+                prefix = metadata.get("archive_root_prefix", "")
+                archive_path = f"{prefix}/{relative}" if prefix else relative
+            else:
+                archive_path = f"{metadata['skill_name']}/{relative}"
+            archive.write(path, archive_path)
     os.replace(temporary, target)
     return target, f"{metadata['skill_name']}.zip"
 

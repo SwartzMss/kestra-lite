@@ -236,10 +236,10 @@ class SkillLabTests(unittest.TestCase):
         archive_path, filename = skill_lab.export_skill_zip(session["session_id"])
         self.assertEqual(filename, "engineer-llm-wiki-skill.zip")
         with zipfile.ZipFile(archive_path) as exported:
-            self.assertIn("engineer-llm-wiki-skill/llm-wiki/SKILL.md", exported.namelist())
-            self.assertIn("engineer-llm-wiki-skill/skills/wiki-query/SKILL.md", exported.namelist())
+            self.assertIn("llm-wiki/SKILL.md", exported.namelist())
+            self.assertIn("skills/wiki-query/SKILL.md", exported.namelist())
             self.assertEqual(
-                exported.read("engineer-llm-wiki-skill/skills/wiki-query/SKILL.md").decode("utf-8"),
+                exported.read("skills/wiki-query/SKILL.md").decode("utf-8"),
                 SKILL.replace("demo-skill", "wiki-query"),
             )
 
@@ -275,6 +275,10 @@ class SkillLabTests(unittest.TestCase):
         working = self.root / "skill-lab" / session["session_id"] / "working" / "package"
         self.assertTrue((working / "llm-wiki" / "SKILL.md").is_file())
         self.assertTrue((working / "skills" / "wiki-query" / "SKILL.md").is_file())
+        archive_path, _filename = skill_lab.export_skill_zip(session["session_id"])
+        with zipfile.ZipFile(archive_path) as exported:
+            self.assertIn("package/llm-wiki/SKILL.md", exported.namelist())
+            self.assertIn("package/skills/wiki-query/SKILL.md", exported.namelist())
 
     def test_suite_review_uses_selected_skill_and_full_package_context(self):
         names = ("llm-wiki", "wiki-ingest", "wiki-query")
