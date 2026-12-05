@@ -48,7 +48,8 @@
           <div class="lab-suite-contract">
             <span>Inputs：{{ item.validation.inputs|length }}</span>
             <span>Outputs：{{ item.validation.outputs|length }}</span>
-            <span>静态问题：{{ item.validation.findings|length }}</span>
+            <span>错误：{{ item.validation.error_count }}</span>
+            <span>警告：{{ item.validation.warning_count }}</span>
           </div>
           {% if item.validation.findings %}
           <ul class="lab-findings">
