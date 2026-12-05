@@ -332,6 +332,7 @@ class SkillLabTests(unittest.TestCase):
             review_id, review_key,
             str(session_dir / "working" / "demo-skill" / "SKILL.md"),
         )
+        self.assertTrue(store.start_skill_review(review_id))
         store.finish_skill_review(review_id, {
             "summary": "completed", "rating": "good", "findings": [],
         })
