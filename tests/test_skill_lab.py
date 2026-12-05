@@ -178,6 +178,27 @@ class SkillLabTests(unittest.TestCase):
         self.assertTrue(refreshed["optimization"]["applied"])
         self.assertEqual(refreshed["working_digest"], skill_lab._tree_digest(working))
 
+    def test_apply_rejects_a_proposal_when_a_new_review_replaces_its_basis(self):
+        session = self.import_demo()
+        metadata = skill_lab._load_session(session["session_id"])
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        metadata["review_id"] = "new-review"
+        metadata["optimization"] = {
+            "status": "succeeded",
+            "review_id": "previous-review",
+            "base_digest": skill_lab._tree_digest(working),
+            "applied": False,
+            "proposal": {
+                "summary": "old basis",
+                "changes": [{"path": "SKILL.md", "reason": "change", "content": SKILL + "\\nChanged.\\n"}],
+                "checks_not_performed": [],
+            },
+        }
+        skill_lab._save_session(metadata)
+
+        with self.assertRaisesRegex(ValueError, "AI Review 已更新"):
+            skill_lab.apply_optimization(session["session_id"])
+
     def test_apply_rejects_a_stale_optimization_proposal(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
