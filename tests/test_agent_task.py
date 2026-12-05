@@ -1,0 +1,159 @@
+"""Focused coverage for Agent Task Skill discovery and invocation events."""
+
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from orchestrator.adapters.agents.prompt import _build_prompt
+from orchestrator.event_cli import _resolve_allowed_skill
+from orchestrator.storage import store
+from orchestrator.api.execution_view import flow_view
+
+
+class AgentTaskSkillTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
+        self.skill_dir = self.home / ".trae" / "skills" / "skill-a"
+        self.skill_dir.mkdir(parents=True)
+        self.skill_file = self.skill_dir / "SKILL.md"
+        self.skill_file.write_text(
+            "---\nname: skill-a\ndescription: Analyze a module\n---\n# Skill A\n",
+            encoding="utf-8",
+        )
+        self.patches = [
+            patch.object(Path, "home", return_value=self.home),
+            patch.object(store, "DATA", self.root / "data"),
+            patch.object(store, "DB", self.root / "data" / "workbench.sqlite3"),
+        ]
+        for item in self.patches:
+            item.start()
+        store.initialize()
+
+        workflow_id = store.create_workflow("Agent PoC", [{
+            "id": "agent",
+            "type": "agent",
+            "name": "自主分析",
+            "agent": "trae",
+            "skills": ["skill-a"],
+            "prompt": "分析模块并生成结果。",
+            "output_files": ["reports/*.md"],
+        }])
+        self.execution_id = store.create_workflow_execution(
+            workflow_id, str(self.workspace), sandbox_mode="workspace-write"
+        )
+        self.execution = store.claim()
+        self.assertEqual(self.execution["id"], self.execution_id)
+        self.task = store.claim_next_task(self.execution_id)
+        self.assertIsNotNone(self.task)
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.temp.cleanup()
+
+    def test_agent_prompt_exposes_only_allowlisted_skill_registry(self):
+        execution = {
+            "task_type": "agent",
+            "task_name": "自主分析",
+            "skill_name": "Agent Task",
+            "prompt": "分析模块。",
+            "allowed_skills": [{
+                "name": "skill-a",
+                "description": "Analyze a module",
+                "path": str(self.skill_file),
+                "sha256": hashlib.sha256(self.skill_file.read_bytes()).hexdigest(),
+            }],
+            "workspace": str(self.workspace),
+            "interactive": True,
+        }
+        prompt = _build_prompt(execution, "python event_cli.py")
+        self.assertIn("自主决定是否调用", prompt)
+        self.assertIn("skill-a：Analyze a module", prompt)
+        self.assertIn("skill-start", prompt)
+        self.assertIn("不要扫描或调用其他用户目录中的 Skill", prompt)
+
+    def test_skill_registry_checks_allowlist_and_skill_snapshot(self):
+        digest = hashlib.sha256(self.skill_file.read_bytes()).hexdigest()
+        manifest = [{
+            "name": "skill-a",
+            "description": "Analyze a module",
+            "path": str(self.skill_file),
+            "sha256": digest,
+        }]
+        with patch.dict("os.environ", {"KESTRA_ALLOWED_SKILLS": json.dumps(manifest)}):
+            entry, path, markdown = _resolve_allowed_skill("skill-a")
+            self.assertEqual(entry["sha256"], digest)
+            self.assertEqual(path, self.skill_file.resolve())
+            self.assertIn("# Skill A", markdown)
+            with self.assertRaisesRegex(ValueError, "not allowed"):
+                _resolve_allowed_skill("skill-b")
+
+            self.skill_file.write_text("# changed\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "changed after"):
+                _resolve_allowed_skill("skill-a")
+
+    def test_skill_invocation_events_are_scoped_and_visible_in_execution_tree(self):
+        skill_call_id = store.record_agent_event(self.execution_id, {
+            "event": "skill_started",
+            "task_run_id": self.task["id"],
+            "step_id": "call-1",
+            "name": "skill-a",
+            "input": {
+                "description": "Analyze a module",
+                "sha256": hashlib.sha256(self.skill_file.read_bytes()).hexdigest(),
+            },
+        })
+        store.record_agent_event(self.execution_id, {
+            "event": "skill_completed",
+            "task_run_id": self.task["id"],
+            "step_id": "call-1",
+            "output": {"text": "分析完成"},
+        })
+        rows = store.get_task_runs(self.execution_id)
+        call = next(row for row in rows if row["id"] == skill_call_id)
+        self.assertEqual(call["task_type"], "skill_call")
+        self.assertEqual(call["status"], "succeeded")
+        self.assertEqual(call["parent_id"], self.task["id"])
+
+        view = flow_view(store.get_execution(self.execution_id), rows)
+        visible = next(row for row in view["rows"] if row["id"] == skill_call_id)
+        self.assertEqual(visible["name"], "Skill · skill-a")
+        self.assertEqual(visible["status"], "succeeded")
+
+    def test_agent_task_cannot_report_a_skill_outside_its_allowlist(self):
+        with self.assertRaisesRegex(ValueError, "not in this Agent Task"):
+            store.record_agent_event(self.execution_id, {
+                "event": "skill_started",
+                "task_run_id": self.task["id"],
+                "step_id": "call-forbidden",
+                "name": "skill-b",
+            })
+
+    def test_skill_task_cannot_emit_dynamic_skill_invocation_events(self):
+        workflow_id = store.create_workflow("Fixed Skill", [{
+            "id": "run", "type": "skill", "skill": "skill-a", "prompt": "run"
+        }])
+        execution_id = store.create_workflow_execution(
+            workflow_id, str(self.workspace), sandbox_mode="workspace-write"
+        )
+        store.claim()
+        task = store.claim_next_task(execution_id)
+        with self.assertRaisesRegex(store.Conflict, "only accepted from an Agent Task"):
+            store.record_agent_event(execution_id, {
+                "event": "skill_started",
+                "task_run_id": task["id"],
+                "step_id": "dynamic-call",
+                "name": "skill-a",
+            })
+
+
+if __name__ == "__main__":
+    unittest.main()
