@@ -280,10 +280,15 @@ def skill_checks_api():
 
 @app.get("/skill-lab")
 def skill_lab_page(request: Request):
+    dashboard = skill_lab.get_dashboard()
     return templates.TemplateResponse(
         request=request,
         name="skill_lab.html",
-        context={"sessions": skill_lab.list_sessions(), "session": None, "csrf": CSRF},
+        context={
+            **dashboard,
+            "session": None,
+            "csrf": CSRF,
+        },
     )
 
 
