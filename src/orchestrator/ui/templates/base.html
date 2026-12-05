@@ -44,6 +44,8 @@
     <strong aria-current="page">{{ icon('workflow') }} Workflows</strong>
     {% elif request.url.path == '/skill-checks' %}
     <strong aria-current="page">{{ icon('check') }} Skill 检查</strong>
+    {% elif request.url.path == '/skill-lab' or request.url.path.startswith('/skill-lab/') %}
+    <strong aria-current="page">{{ icon('file') }} Skill Lab</strong>
     {% else %}
     <strong aria-current="page">{{ icon('play') }} 执行记录</strong>
     {% endif %}
@@ -57,6 +59,7 @@
       <a href="/workflows" {% if request.url.path == '/workflows' %}aria-current="page"{% elif request.url.path.startswith('/workflows/') %}class="nav-active"{% endif %}>{{ icon('workflow') }} Workflows</a>
       <a href="/" {% if request.url.path == '/' %}aria-current="page"{% elif execution is defined %}class="nav-active"{% endif %}>{{ icon('play') }} 执行记录</a>
       <a href="/skill-checks" {% if request.url.path == '/skill-checks' %}aria-current="page"{% endif %}>{{ icon('check') }} Skill 检查</a>
+      <a href="/skill-lab" {% if request.url.path == '/skill-lab' or request.url.path.startswith('/skill-lab/') %}aria-current="page"{% endif %}>{{ icon('file') }} Skill Lab</a>
     </nav>
   </aside>
   <main>{% block content %}{% endblock %}</main>
