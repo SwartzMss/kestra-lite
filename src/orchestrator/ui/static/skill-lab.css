@@ -110,6 +110,7 @@
 .lab-delete-panel button { min-block-size: 2.4rem; }
 .lab-delete-unavailable { font-size: .82rem; }
 
+.lab-storage-dashboard { display: grid; gap: .65rem; }
 .lab-storage-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; }
 .lab-storage-stat { display: grid; align-content: center; gap: .25rem; min-inline-size: 0; padding: .9rem 1rem; box-shadow: var(--surface-shadow); }
 .lab-storage-stat span { color: var(--muted); font-size: .82rem; }
