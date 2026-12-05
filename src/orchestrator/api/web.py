@@ -149,6 +149,7 @@ class AgentEvent(BaseModel):
 @asynccontextmanager
 async def lifespan(app):
     store.initialize()
+    skill_lab.recover_interrupted_jobs()
     yield
 
 
