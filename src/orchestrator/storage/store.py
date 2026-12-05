@@ -2583,6 +2583,16 @@ def begin_skill_lab_cleanup(
                 max(0, int(session_bytes)), max(0, int(review_bytes)),
             ),
         )
+        db.execute(
+            """UPDATE skill_lab_cleanup_records
+               SET skill_name = ?, source_filename = ?, session_created_at = ?,
+                   session_bytes = ?, review_bytes = ?
+               WHERE session_id = ? AND status = 'pending'""",
+            (
+                skill_name, source_filename or "", session_created_at or "",
+                max(0, int(session_bytes)), max(0, int(review_bytes)), session_id,
+            ),
+        )
         row = db.execute(
             "SELECT * FROM skill_lab_cleanup_records WHERE session_id = ?",
             (session_id,),
