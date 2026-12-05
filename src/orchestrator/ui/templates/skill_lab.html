@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Skill Lab · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=suite-package-1">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=suite-review-optimizer-1">{% endblock %}
 {% block actions %}
 {% if session %}
 <a class="button ghost" href="/skill-lab">{{ icon('folder') }} 全部会话</a>
@@ -13,6 +13,7 @@
 <div class="content skill-lab">
   {% if session %}
   {% set optimizer = session.optimization %}
+  {% set session_busy = suite_busy if session.package_type == "suite" else ((optimizer and optimizer.status in ["queued", "running"]) or (review and review.status in ["queued", "running"])) %}
   <header class="workbench-heading lab-heading">
     <div>
       <p class="eyebrow">SKILL WORKBENCH</p>
@@ -36,10 +37,10 @@
     {% if session.package_type == "suite" %}
     <div class="lab-suite-overview">
       <h3>Skill 套件 · {{ suite_entries|length }} 个 Skill</h3>
-      <p class="muted">整个 ZIP 作为一个会话保存，原始目录结构和 Skill 之间的相对路径均保持不变。</p>
+      <p class="muted">每个 Skill 都有独立的 AI Review、优化提案和应用状态；修改只作用于当前 Skill，其他 Skill 与共享目录保持不变。</p>
       <div class="lab-suite-list">
         {% for item in suite_entries %}
-        <article class="lab-suite-item">
+        <article class="lab-suite-item" id="lab-suite-skill-{{ item.id }}">
           <div class="lab-suite-item-heading">
             <div><strong>{{ item.name }}</strong><small class="muted">{{ item.entrypoint }}</small></div>
             <span class="state {{ 'failed' if item.validation.status == 'failed' else 'succeeded' if item.validation.status == 'passed' else 'waiting' }}"><span class="state-dot"></span>{{ {'passed':'通过','warning':'有警告','failed':'失败'}.get(item.validation.status, item.validation.status) }}</span>
@@ -47,17 +48,94 @@
           <div class="lab-suite-contract">
             <span>Inputs：{{ item.validation.inputs|length }}</span>
             <span>Outputs：{{ item.validation.outputs|length }}</span>
-            <span>问题：{{ item.validation.findings|length }}</span>
+            <span>静态问题：{{ item.validation.findings|length }}</span>
           </div>
           {% if item.validation.findings %}
-          <ul class="lab-findings">{% for finding in item.validation.findings %}<li><span class="lab-finding-icon {{ finding.severity }}">{{ icon('error' if finding.severity == 'error' else 'clock' if finding.severity == 'warning' else 'file') }}</span><span>{{ finding.message }}</span><small class="{{ finding.severity }}">{{ finding.severity }}</small></li>{% endfor %}</ul>
+          <ul class="lab-findings">
+            {% for finding in item.validation.findings %}
+            <li><span class="lab-finding-icon {{ finding.severity }}">{{ icon('error' if finding.severity == 'error' else 'clock' if finding.severity == 'warning' else 'file') }}</span><span>{{ finding.message }}</span><small class="{{ finding.severity }}">{{ {'success':'通过','warning':'警告','error':'失败','info':'提示'}.get(finding.severity, finding.severity) }}</small></li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+
+          <div class="lab-suite-actions">
+            {% if item.optimizer and item.optimizer.status in ["queued", "running"] %}
+            <span class="state waiting"><span class="state-dot"></span>正在生成该 Skill 的优化方案</span>
+            {% elif item.review and item.review.status in ["queued", "running"] %}
+            <span class="state waiting"><span class="state-dot"></span>AI Review 进行中</span>
+            {% else %}
+            <form method="post" action="/skill-lab/{{ session.session_id }}/skills/{{ item.id }}/review">
+              <input type="hidden" name="token" value="{{ csrf }}">
+              <button type="submit" class="primary">{{ icon('play') }} {% if item.review %}重新审查此 Skill{% else %}AI Review 此 Skill{% endif %}</button>
+            </form>
+            {% endif %}
+            {% if item.review and item.review.status == "succeeded" and item.review_is_current and not (item.optimizer and item.optimizer.status in ["queued", "running"]) %}
+            <form method="post" action="/skill-lab/{{ session.session_id }}/skills/{{ item.id }}/optimize">
+              <input type="hidden" name="token" value="{{ csrf }}">
+              <button type="submit" class="ghost">{{ icon('refresh') }} 生成此 Skill 的优化方案</button>
+            </form>
+            {% endif %}
+          </div>
+
+          {% if item.review %}
+          {% set review_panel_id = "skill-ai-review-" ~ item.id %}
+          {% include "skill_review_report.html" %}
+          {% else %}
+          <div class="lab-empty lab-suite-review-empty"><strong>尚未审查</strong><p>完成静态检查后，可单独对该 Skill 进行只读 AI Review。</p></div>
+          {% endif %}
+          {% if item.review and not item.review_is_current %}
+          <div class="lab-stale-notice" role="status"><span>{{ icon('clock') }}</span><span>该 Skill 的工作副本已变化，当前 Review 已过期。请重新审查后再生成优化方案。</span></div>
+          {% endif %}
+
+          {% if item.optimizer %}
+          <section class="lab-suite-optimizer">
+            <div class="lab-panel-heading">
+              <div><h3>优化方案</h3><p class="muted">只针对 {{ item.name }}；不会修改套件中的其他 Skill。</p></div>
+              {% if item.optimizer.status == "succeeded" %}
+              <span class="state succeeded"><span class="state-dot"></span>方案已生成</span>
+              {% elif item.optimizer.status == "failed" %}
+              <span class="state failed"><span class="state-dot"></span>生成失败</span>
+              {% else %}
+              <span class="state waiting"><span class="state-dot"></span>处理中</span>
+              {% endif %}
+            </div>
+            {% if item.optimizer.status in ["queued", "running"] %}
+            <div class="lab-progress" role="status"><span class="skill-review-spinner" aria-hidden="true"></span><div><strong>正在分析并生成优化方案</strong><p class="muted">只读分析当前 Skill 的独立快照，不会执行目标 Skill 或修改文件。</p></div></div>
+            {% elif item.optimizer.status == "failed" %}
+            <div class="lab-failure"><strong>优化方案生成失败</strong><p>{{ item.optimizer.error }}</p></div>
+            {% elif item.optimizer.status == "succeeded" %}
+            {% set proposal = item.optimizer.proposal %}
+            <div class="lab-optimizer-summary"><p>{{ proposal.summary }}</p><span>{{ proposal.changes|length }} 个文件变更建议</span></div>
+            {% if proposal.changes %}
+            <div class="lab-diff-list">
+              {% for change in item.optimizer_diffs %}
+              <details class="lab-diff" {% if loop.first %}open{% endif %}><summary><code>{{ change.path }}</code><span>{{ change.reason }}</span></summary><pre><code>{{ change.diff }}</code></pre></details>
+              {% endfor %}
+            </div>
+            {% if item.optimizer.applied %}
+            <div class="lab-applied"><span class="state succeeded"><span class="state-dot"></span>已应用到该 Skill</span><span class="muted">其他 Skill 和原始套件均保持不变。</span></div>
+            {% elif not item.review or item.optimizer.review_id != item.review.id or not item.review_is_current %}
+            <p class="muted">该方案对应的 AI Review 已更新或过期，请重新审查并生成新的优化方案。</p>
+            {% else %}
+            <form method="post" action="/skill-lab/{{ session.session_id }}/skills/{{ item.id }}/apply" class="lab-apply-form">
+              <input type="hidden" name="token" value="{{ csrf }}">
+              <p class="muted">确认后仅将以上变更应用到 {{ item.name }} 的工作副本，并重新执行静态检查。</p>
+              <button type="submit" class="primary">{{ icon('check') }} 确认应用此 Skill 的修改</button>
+            </form>
+            {% endif %}
+            {% else %}
+            <div class="lab-empty"><strong>当前无需修改</strong><p>Optimizer 没有发现需要修改的文本文件。可以直接导出完整套件。</p></div>
+            {% endif %}
+            {% if proposal.checks_not_performed %}
+            <details class="skill-review-not-checked"><summary>未执行的检查（{{ proposal.checks_not_performed|length }}）</summary><ul>{% for check in proposal.checks_not_performed %}<li>{{ check }}</li>{% endfor %}</ul></details>
+            {% endif %}
+            {% endif %}
+          </section>
           {% endif %}
         </article>
         {% endfor %}
       </div>
-      <p class="muted">当前版本支持套件导入、逐个静态检查和完整导出；逐项 AI Review 与 Optimizer 暂不支持。</p>
     </div>
-    {% endif %}
     <div class="lab-session-actions">
       {% if session.package_type == "suite" %}
       <span class="muted">套件静态检查已完成</span>
@@ -77,7 +155,7 @@
         <button type="submit" class="ghost">{{ icon('refresh') }} 生成优化方案</button>
       </form>
       {% endif %}
-      {% if not (optimizer and optimizer.status in ["queued", "running"]) and not (review and review.status in ["queued", "running"]) %}
+      {% if not session_busy %}
       <details class="lab-delete-control">
         <summary class="button danger">删除会话</summary>
         <div class="lab-delete-panel">
@@ -171,7 +249,7 @@
         </div>
       </div>
       {% if session.package_type == "suite" %}
-      <div class="lab-empty"><strong>逐项 AI Review 尚未开放</strong><p>多 Skill 会话保留完整套件结构；逐项 AI Review 与 Optimizer 将在下一阶段接入。</p></div>
+      <div class="lab-empty"><strong>逐项审查与优化</strong><p>请在上方各 Skill 卡片中独立发起 AI Review、查看优化提案并确认应用。</p></div>
       {% elif review %}
       {% include "skill_review_report.html" %}
       {% else %}
@@ -264,6 +342,33 @@
         const result = await response.json();
         const status = result.optimization?.status;
         if (status === "succeeded" || status === "failed") {
+          stopped = true;
+          window.location.reload();
+          return;
+        }
+      } catch (_) {}
+      if (!stopped) window.setTimeout(poll, 2500);
+    };
+    window.setTimeout(poll, 1500);
+  })();
+  </script>
+  {% endif %}
+  {% if session.package_type == "suite" and suite_busy %}
+  <script>
+  (() => {
+    const url = "/api/skill-lab/" + encodeURIComponent("{{ session.session_id }}");
+    let stopped = false;
+    const poll = async () => {
+      if (stopped) return;
+      try {
+        const response = await fetch(url, {headers: {"Accept": "application/json"}});
+        if (!response.ok) throw new Error("status unavailable");
+        const result = await response.json();
+        const busy = (result.suite_skills || []).some(item =>
+          ["queued", "running"].includes(item.review_status) ||
+          ["queued", "running"].includes(item.optimization?.status)
+        );
+        if (!busy) {
           stopped = true;
           window.location.reload();
           return;

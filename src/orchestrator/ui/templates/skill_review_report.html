@@ -1,4 +1,4 @@
-<section class="skill-ai-review" id="skill-ai-review"
+<section class="skill-ai-review" id="{{ review_panel_id|default('skill-ai-review') }}"
            data-review-id="{{ review.id }}" data-review-status="{{ review.status }}">
     <div class="skill-ai-review-top">
       <div>
@@ -109,7 +109,7 @@
 {% if review and review.status in ["queued", "running"] %}
 <script>
 (() => {
-  const panel = document.getElementById("skill-ai-review");
+  const panel = document.getElementById("{{ review_panel_id|default('skill-ai-review') }}");
   if (!panel) return;
   const reviewId = panel.dataset.reviewId;
   const statusUrl = "/api/skills/reviews/" + encodeURIComponent(reviewId);

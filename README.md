@@ -109,12 +109,12 @@ Skill 调用会显示在执行轨迹中。当前 PoC 使用平台 CLI helper 和
 
 通过侧边栏的 **Skill Lab** 可以导入外部 Skill ZIP 包，在独立会话中完成检查和适配：
 
-1. 上传包含且仅包含一个 `SKILL.md` 的 ZIP 包。支持 ZIP 根目录直接放置 `SKILL.md`，或在 Skill 子目录中放置。
-2. 平台创建只读 `original` 和独立 `working` 副本，并执行静态检查。
-3. 使用 TRAE ACP 对工作副本执行只读 I/O 契约 AI Review，仅检查文件 Inputs 的实际消费、Outputs 的实际生成及上下游文件交接；不评价 Skill 的通用质量。
-4. 根据 Review 结果生成 Optimizer 修改提案，页面展示文件级 Diff。
-5. 用户确认后，将提案应用到 `working` 副本并重新执行静态检查。
-6. 导出新的 ZIP。导入包和用户已安装的 Skill 均不会被覆盖。
+1. 支持单 Skill ZIP（一个 `SKILL.md`）和多 Skill Suite ZIP（多个 `SKILL.md`）。Suite 作为一个会话导入，保留完整目录结构、子 Skill 和共享资源。
+2. 平台创建只读 `original` 和独立 `working` 副本，并对 Suite 中的每个 Skill 分别执行静态检查。
+3. 使用 TRAE ACP 对单个 Skill 执行只读 I/O 契约 AI Review，仅检查文件 Inputs 的实际消费、Outputs 的实际生成及上下游文件交接；不评价 Skill 的通用质量。Suite 中每个 Skill 的 Review 状态和结果独立保存。
+4. 根据选中 Skill 的 Review 结果生成 Optimizer 修改提案，页面展示文件级 Diff。分析快照和修改路径均限定在当前 Skill 内；嵌套的其他 Skill 会从当前 Skill 的分析范围中排除。
+5. 用户确认后，仅将提案应用到选中 Skill 的 `working` 副本，并重新执行静态检查；其他 Skill、共享目录和原始导入包保持不变。
+6. 导出新的 ZIP。Suite 导出时保留整个套件的目录结构，单 Skill 导出行为保持不变。
 
 ZIP 导入限制：压缩包最大 20 MiB；最多 500 个条目；解压总量最大 10 MiB；单文件最大 1 MiB。拒绝绝对路径、路径穿越、符号链接、特殊文件、重复路径和异常压缩率。`.git`、`__MACOSX`、`.venv`、`venv`、`node_modules` 等依赖或系统目录不会导入。目标 Skill 的脚本不会在检查或优化过程中执行。
 

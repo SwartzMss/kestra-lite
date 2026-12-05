@@ -55,6 +55,27 @@ class SkillLabTests(unittest.TestCase):
             }),
         )
 
+    def import_suite(self):
+        return skill_lab.import_skill_zip(
+            "demo-suite.zip",
+            make_zip({
+                "SKILL.md": SKILL.replace("demo-skill", "root-skill"),
+                "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+                "skills/wiki-query/references/guide.md": "# Query guide\\n",
+                "shared/CONTRACT.md": "# Shared suite contract\\n",
+            }),
+        )
+
+    def import_nested_suite(self):
+        return skill_lab.import_skill_zip(
+            "nested-suite.zip",
+            make_zip({
+                "skills/parent/SKILL.md": SKILL.replace("demo-skill", "parent"),
+                "skills/parent/nested/SKILL.md": SKILL.replace("demo-skill", "nested"),
+                "skills/other/SKILL.md": SKILL.replace("demo-skill", "other"),
+            }),
+        )
+
     def test_import_creates_original_and_working_copies_and_runs_static_validation(self):
         session = self.import_demo()
         session_dir = self.root / "skill-lab" / session["session_id"]
@@ -415,6 +436,289 @@ class SkillLabTests(unittest.TestCase):
         working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
         self.assertEqual(metadata["review_digest"], skill_lab._tree_digest(working))
 
+    def test_suite_review_is_bound_to_one_skill_and_supports_root_entrypoints(self):
+        session = self.import_suite()
+        detail = skill_lab.get_session_detail(session["session_id"])
+        root_skill = next(item for item in detail["suite_entries"] if item["name"] == "root-skill")
+        selected_root = next(item for item in detail["suite_entries"] if item["name"] == "wiki-query")
+        with patch.object(
+            skill_lab.skill_review, "start_review", return_value="suite-review-id",
+        ) as start:
+            review_id = skill_lab.start_review(session["session_id"], root_skill["id"])
+        self.assertEqual(review_id, "suite-review-id")
+        args, kwargs = start.call_args
+        self.assertEqual(args[0], "root-skill")
+        self.assertEqual(Path(args[1]).parent.name, session["skill_name"])
+        self.assertEqual(kwargs["review_key"], f"skill-lab:{session['session_id']}")
+        self.assertTrue(kwargs["allow_directory_name_mismatch"])
+        self.assertEqual(kwargs["exclude_paths"], ["skills/wiki-query"])
+        metadata = skill_lab._load_session(session["session_id"])
+        state = metadata["suite_state"][root_skill["id"]]
+        root = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
+        self.assertEqual(
+            state["review_digest"],
+            skill_lab._tree_digest(
+                root, exclude_paths=skill_lab._suite_skill_exclusions(
+                    metadata, next(item for item in metadata["skills"] if item["name"] == "root-skill"),
+                ),
+            ),
+        )
+        self.assertNotIn(selected_root["id"], metadata["suite_state"])
+
+    def test_nested_suite_skill_boundaries_are_excluded_from_parent_review_and_optimizer(self):
+        session = self.import_nested_suite()
+        metadata = skill_lab._load_session(session["session_id"])
+        parent = next(item for item in metadata["skills"] if item["name"] == "parent")
+        nested = next(item for item in metadata["skills"] if item["name"] == "nested")
+        working = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
+        parent_root = working / "skills" / "parent"
+        excluded = skill_lab._suite_skill_exclusions(metadata, parent)
+        self.assertEqual(excluded, ["nested"])
+        snapshot = Path(tempfile.mkdtemp())
+        try:
+            skill_lab.skill_review._snapshot_skill(
+                parent_root, snapshot, exclude_paths=excluded,
+            )
+            self.assertTrue((snapshot / "SKILL.md").is_file())
+            self.assertFalse((snapshot / "nested" / "SKILL.md").exists())
+        finally:
+            import shutil
+            shutil.rmtree(snapshot, ignore_errors=True)
+        proposal = {
+            "changes": [{
+                "path": "nested/SKILL.md", "reason": "rewrite nested skill", "content": SKILL,
+            }],
+        }
+        with self.assertRaisesRegex(ValueError, "其他 Skill"):
+            skill_lab._validate_proposal_targets(
+                proposal, parent_root,
+                {"sources": {"SKILL.md": SKILL}, "truncated": []},
+                excluded_paths=excluded,
+            )
+
+    def test_suite_apply_rejects_tampered_proposal_into_nested_skill(self):
+        session = self.import_nested_suite()
+        detail = skill_lab.get_session_detail(session["session_id"])
+        parent = next(item for item in detail["suite_entries"] if item["name"] == "parent")
+        metadata = skill_lab._load_session(session["session_id"])
+        working = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
+        parent_root = working / "skills" / "parent"
+        nested_file = parent_root / "nested" / "SKILL.md"
+        nested_before = nested_file.read_text(encoding="utf-8")
+        review_id = "nested-suite-review"
+        excluded = skill_lab._suite_skill_exclusions(metadata, next(
+            item for item in metadata["skills"] if item["name"] == "parent"
+        ))
+        metadata["suite_state"] = {
+            parent["id"]: {
+                "review_id": review_id,
+                "review_digest": skill_lab._tree_digest(parent_root, exclude_paths=excluded),
+                "optimization": {
+                    "status": "succeeded", "review_id": review_id,
+                    "base_digest": skill_lab._tree_digest(parent_root, exclude_paths=excluded),
+                    "applied": False,
+                    "proposal": {
+                        "summary": "invalid cross-Skill change",
+                        "changes": [{
+                            "path": "nested/SKILL.md", "reason": "tampered", "content": "changed",
+                        }],
+                        "checks_not_performed": [],
+                    },
+                },
+            },
+        }
+        skill_lab._save_session(metadata)
+        with patch.object(store, "get_skill_review", return_value={
+            "skill_name": f"skill-lab:{session['session_id']}", "status": "succeeded",
+        }):
+            with self.assertRaisesRegex(ValueError, "其他 Skill"):
+                skill_lab.apply_optimization(session["session_id"], parent["id"])
+        self.assertEqual(nested_file.read_text(encoding="utf-8"), nested_before)
+
+    def test_suite_optimizer_is_queued_for_only_the_selected_skill(self):
+        session = self.import_suite()
+        detail = skill_lab.get_session_detail(session["session_id"])
+        selected = next(item for item in detail["suite_entries"] if item["name"] == "wiki-query")
+        root = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
+        selected_root = root / "skills" / "wiki-query"
+        review_id = "suite-review-for-optimizer"
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["suite_state"] = {
+            selected["id"]: {
+                "review_id": review_id,
+                "review_digest": skill_lab._tree_digest(selected_root),
+                "optimization": None,
+            },
+        }
+        skill_lab._save_session(metadata)
+        with (
+            patch.object(store, "get_skill_review", return_value={
+                "skill_name": f"skill-lab:{session['session_id']}", "status": "succeeded",
+            }),
+            patch.object(skill_lab._EXECUTOR, "submit") as submit,
+        ):
+            job_id = skill_lab.start_optimization(session["session_id"], selected["id"])
+        args = submit.call_args.args
+        self.assertIs(args[0], skill_lab._run_optimizer)
+        self.assertEqual(args[1], session["session_id"])
+        self.assertEqual(args[2], job_id)
+        self.assertEqual(args[3], skill_lab._tree_digest(selected_root))
+        self.assertEqual(args[4], selected["id"])
+        refreshed = skill_lab._load_session(session["session_id"])
+        self.assertEqual(
+            refreshed["suite_state"][selected["id"]]["optimization"]["status"], "queued",
+        )
+        self.assertEqual(
+            refreshed["suite_state"][selected["id"]]["optimization"]["review_id"], review_id,
+        )
+
+    def test_suite_optimizer_apply_changes_only_selected_skill(self):
+        session = self.import_suite()
+        detail = skill_lab.get_session_detail(session["session_id"])
+        selected = next(item for item in detail["suite_entries"] if item["name"] == "wiki-query")
+        session_root = self.root / "skill-lab" / session["session_id"]
+        working = session_root / "working" / session["skill_name"]
+        original = session_root / "original" / session["skill_name"]
+        selected_working = working / "skills" / "wiki-query"
+        selected_original = original / "skills" / "wiki-query"
+        sibling_before = (working / "SKILL.md").read_text(encoding="utf-8")
+        shared_before = (working / "shared" / "CONTRACT.md").read_text(encoding="utf-8")
+        updated = SKILL.replace("A small Skill", "A better Skill")
+        review_id = "suite-review-for-apply"
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["suite_state"] = {
+            selected["id"]: {
+                "review_id": review_id,
+                "review_digest": skill_lab._tree_digest(selected_working),
+                "optimization": {
+                    "status": "succeeded",
+                    "review_id": review_id,
+                    "base_digest": skill_lab._tree_digest(selected_working),
+                    "applied": False,
+                    "proposal": {
+                        "summary": "Clarify the selected Skill.",
+                        "changes": [{
+                            "path": "SKILL.md",
+                            "reason": "Make the description clearer.",
+                            "content": updated,
+                        }],
+                        "checks_not_performed": [],
+                    },
+                },
+            },
+        }
+        skill_lab._save_session(metadata)
+        with patch.object(store, "get_skill_review", return_value={
+            "skill_name": f"skill-lab:{session['session_id']}", "status": "succeeded",
+        }):
+            validation = skill_lab.apply_optimization(session["session_id"], selected["id"])
+        self.assertEqual(validation["status"], "passed")
+        self.assertEqual((selected_working / "SKILL.md").read_text(encoding="utf-8"), updated)
+        self.assertEqual((selected_original / "SKILL.md").read_text(encoding="utf-8"), SKILL)
+        self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), sibling_before)
+        self.assertEqual((working / "shared" / "CONTRACT.md").read_text(encoding="utf-8"), shared_before)
+        refreshed = skill_lab._load_session(session["session_id"])
+        self.assertTrue(refreshed["suite_state"][selected["id"]]["optimization"]["applied"])
+        self.assertEqual(refreshed["working_digest"], skill_lab._tree_digest(working))
+
+    def test_root_skill_optimizer_preserves_nested_skills_and_shared_files(self):
+        session = self.import_suite()
+        detail = skill_lab.get_session_detail(session["session_id"])
+        root_skill = next(item for item in detail["suite_entries"] if item["name"] == "root-skill")
+        session_root = self.root / "skill-lab" / session["session_id"]
+        working = session_root / "working" / session["skill_name"]
+        original = session_root / "original" / session["skill_name"]
+        nested_before = (working / "skills" / "wiki-query" / "SKILL.md").read_text(encoding="utf-8")
+        shared_before = (working / "shared" / "CONTRACT.md").read_text(encoding="utf-8")
+        updated = SKILL.replace("A small Skill", "An improved root Skill")
+        metadata = skill_lab._load_session(session["session_id"])
+        excluded = skill_lab._suite_skill_exclusions(
+            metadata, next(item for item in metadata["skills"] if item["name"] == "root-skill"),
+        )
+        review_id = "root-suite-review-for-apply"
+        metadata["suite_state"] = {
+            root_skill["id"]: {
+                "review_id": review_id,
+                "review_digest": skill_lab._tree_digest(working, exclude_paths=excluded),
+                "optimization": {
+                    "status": "succeeded",
+                    "review_id": review_id,
+                    "base_digest": skill_lab._tree_digest(working, exclude_paths=excluded),
+                    "applied": False,
+                    "proposal": {
+                        "summary": "Improve the root Skill.",
+                        "changes": [{
+                            "path": "SKILL.md", "reason": "Clarify the root Skill.",
+                            "content": updated,
+                        }],
+                        "checks_not_performed": [],
+                    },
+                },
+            },
+        }
+        skill_lab._save_session(metadata)
+        with patch.object(store, "get_skill_review", return_value={
+            "skill_name": f"skill-lab:{session['session_id']}", "status": "succeeded",
+        }):
+            skill_lab.apply_optimization(session["session_id"], root_skill["id"])
+        self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), updated)
+        self.assertEqual((original / "SKILL.md").read_text(encoding="utf-8"), SKILL.replace("demo-skill", "root-skill"))
+        self.assertEqual(
+            (working / "skills" / "wiki-query" / "SKILL.md").read_text(encoding="utf-8"),
+            nested_before,
+        )
+        self.assertEqual((working / "shared" / "CONTRACT.md").read_text(encoding="utf-8"), shared_before)
+
+    def test_suite_status_reports_review_and_optimizer_per_skill(self):
+        session = self.import_suite()
+        detail = skill_lab.get_session_detail(session["session_id"])
+        selected = next(item for item in detail["suite_entries"] if item["name"] == "wiki-query")
+        working = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
+        selected_root = working / "skills" / "wiki-query"
+        review_id = "suite-review-status"
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["suite_state"] = {
+            selected["id"]: {
+                "review_id": review_id,
+                "review_digest": skill_lab._tree_digest(selected_root),
+                "optimization": {"job_id": "suite-job", "status": "running", "applied": False},
+            },
+        }
+        skill_lab._save_session(metadata)
+        with patch.object(store, "get_skill_review", return_value={
+            "skill_name": f"skill-lab:{session['session_id']}", "status": "succeeded",
+        }):
+            status = skill_lab.get_session_status(session["session_id"])
+        item = next(value for value in status["suite_skills"] if value["id"] == selected["id"])
+        self.assertEqual(item["review_status"], "succeeded")
+        self.assertTrue(item["review_is_current"])
+        self.assertEqual(item["optimization"]["status"], "running")
+
+    def test_delete_session_rejects_running_suite_optimizer(self):
+        session = self.import_suite()
+        item = skill_lab.get_session_detail(session["session_id"])["suite_entries"][0]
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["suite_state"] = {
+            item["id"]: {"optimization": {"status": "running", "job_id": "active"}},
+        }
+        skill_lab._save_session(metadata)
+        with self.assertRaisesRegex(ValueError, "Optimizer 正在运行"):
+            skill_lab.delete_session(session["session_id"])
+
+    def test_startup_recovers_interrupted_suite_optimizer_jobs(self):
+        session = self.import_suite()
+        item = skill_lab.get_session_detail(session["session_id"])["suite_entries"][0]
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["suite_state"] = {
+            item["id"]: {"optimization": {"job_id": "interrupted-suite", "status": "running"}},
+        }
+        skill_lab._save_session(metadata)
+        self.assertEqual(skill_lab.recover_interrupted_jobs(), 1)
+        recovered = skill_lab._load_session(session["session_id"])
+        optimizer = recovered["suite_state"][item["id"]]["optimization"]
+        self.assertEqual(optimizer["status"], "failed")
+        self.assertIn("重启", optimizer["error"])
+
     def test_review_and_apply_do_not_race_with_optimizer_or_review(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
@@ -574,6 +878,21 @@ class SkillLabTests(unittest.TestCase):
         self.assertIn("原始副本", rendered)
         self.assertIn("AI Review 临时文件", rendered)
 
+    def test_suite_session_page_renders_independent_review_and_optimizer_controls(self):
+        session = self.import_suite()
+        detail_request = Request({
+            "type": "http", "method": "GET",
+            "path": f"/skill-lab/{session['session_id']}", "headers": [],
+        })
+        response = web.skill_lab_session_page(detail_request, session["session_id"])
+        rendered = response.body.decode("utf-8")
+        self.assertIn("逐项审查与优化", rendered)
+        self.assertIn("AI Review 此 Skill", rendered)
+        self.assertIn(f"/skill-lab/{session['session_id']}/skills/", rendered)
+        self.assertIn("/review", rendered)
+        self.assertIn("/optimize", rendered)
+        self.assertNotIn("逐项 AI Review 尚未开放", rendered)
+
     def test_skill_lab_routes_are_registered(self):
         paths = {route.path for route in web.app.routes}
         self.assertIn("/skill-lab", paths)
@@ -582,6 +901,9 @@ class SkillLabTests(unittest.TestCase):
         self.assertIn("/skill-lab/{session_id}/review", paths)
         self.assertIn("/skill-lab/{session_id}/optimize", paths)
         self.assertIn("/skill-lab/{session_id}/apply", paths)
+        self.assertIn("/skill-lab/{session_id}/skills/{skill_id}/review", paths)
+        self.assertIn("/skill-lab/{session_id}/skills/{skill_id}/optimize", paths)
+        self.assertIn("/skill-lab/{session_id}/skills/{skill_id}/apply", paths)
         self.assertIn("/skill-lab/{session_id}/export", paths)
         self.assertIn("/api/skill-lab/{session_id}", paths)
 
