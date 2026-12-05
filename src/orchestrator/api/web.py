@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from io import StringIO
 from pathlib import Path
 
-from fastapi import FastAPI, Form, Header, HTTPException, Request
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -16,7 +16,7 @@ from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from orchestrator import output_files, skill_review
+from orchestrator import output_files, skill_lab, skill_review
 from orchestrator.config import workspace_root
 from orchestrator.skills import SkillNotFound, list_skill_definitions, list_skill_names, resolve_skill, validate_skills
 from orchestrator.api.execution_view import beijing_time, completed_duration, execution_overview, flow_view, phase_reporting_incomplete
@@ -275,6 +275,101 @@ def get_skill_ai_review(review_id: str):
 @app.get("/api/skills/checks")
 def skill_checks_api():
     return {"skills": validate_skills()}
+
+
+@app.get("/skill-lab")
+def skill_lab_page(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="skill_lab.html",
+        context={"sessions": skill_lab.list_sessions(), "session": None, "csrf": CSRF},
+    )
+
+
+@app.post("/skill-lab/import")
+async def import_skill_lab(
+    token: str = Form(max_length=128),
+    package: UploadFile = File(...),
+):
+    protect(token)
+    try:
+        data = await package.read(skill_lab.MAX_ARCHIVE_BYTES + 1)
+        if len(data) > skill_lab.MAX_ARCHIVE_BYTES:
+            raise HTTPException(413, "ZIP 文件过大，最大支持 20 MiB。")
+        session = skill_lab.import_skill_zip(package.filename, data)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    finally:
+        await package.close()
+    return RedirectResponse(f"/skill-lab/{session['session_id']}", status_code=303)
+
+
+@app.get("/skill-lab/{session_id}")
+def skill_lab_session_page(request: Request, session_id: str):
+    try:
+        detail = skill_lab.get_session_detail(session_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    detail["csrf"] = CSRF
+    detail["sessions"] = []
+    return templates.TemplateResponse(
+        request=request, name="skill_lab.html", context=detail,
+    )
+
+
+@app.post("/skill-lab/{session_id}/review")
+def start_skill_lab_review(session_id: str, token: str = Form(max_length=128)):
+    protect(token)
+    try:
+        skill_lab.start_review(session_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return RedirectResponse(f"/skill-lab/{session_id}", status_code=303)
+
+
+@app.post("/skill-lab/{session_id}/optimize")
+def start_skill_lab_optimization(session_id: str, token: str = Form(max_length=128)):
+    protect(token)
+    try:
+        skill_lab.start_optimization(session_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return RedirectResponse(f"/skill-lab/{session_id}", status_code=303)
+
+
+@app.post("/skill-lab/{session_id}/apply")
+def apply_skill_lab_optimization(session_id: str, token: str = Form(max_length=128)):
+    protect(token)
+    try:
+        skill_lab.apply_optimization(session_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return RedirectResponse(f"/skill-lab/{session_id}", status_code=303)
+
+
+@app.get("/skill-lab/{session_id}/export")
+def export_skill_lab_package(session_id: str):
+    try:
+        path, filename = skill_lab.export_skill_zip(session_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return FileResponse(path, media_type="application/zip", filename=filename)
+
+
+@app.get("/api/skill-lab/{session_id}")
+def get_skill_lab_status(session_id: str):
+    try:
+        return skill_lab.get_session_status(session_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @app.get("/workflows")
