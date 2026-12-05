@@ -197,13 +197,172 @@ class SkillLabTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "符号链接"):
             skill_lab.import_skill_zip("demo-skill.zip", buffer.getvalue())
 
-    def test_import_requires_exactly_one_skill_entry_point(self):
+    def test_import_accepts_multi_skill_suite_and_preserves_package_tree(self):
+        names = (
+            "llm-wiki", "wiki-ingest", "wiki-query", "wiki-update",
+            "wiki-lint", "wiki-init", "wiki-publish",
+        )
+        entries = {
+            "llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki"),
+            "llm-wiki/references/architecture.md": "# Architecture\\n",
+        }
+        for name in names[1:]:
+            entries[f"skills/{name}/SKILL.md"] = SKILL.replace("demo-skill", name)
+            entries[f"skills/{name}/references/guide.md"] = f"# {name}\\n"
+        archive = make_zip(entries)
+
+        session = skill_lab.import_skill_zip("engineer-llm-wiki-skill.zip", archive)
+        session_dir = self.root / "skill-lab" / session["session_id"]
+        original = session_dir / "original" / "engineer-llm-wiki-skill"
+        working = session_dir / "working" / "engineer-llm-wiki-skill"
+
+        self.assertEqual(session["package_type"], "suite")
+        self.assertEqual(len(session["skills"]), 7)
+        self.assertEqual(session["entry_skill_path"], "llm-wiki")
+        self.assertTrue((original / "llm-wiki" / "SKILL.md").is_file())
+        self.assertTrue((working / "skills" / "wiki-query" / "references" / "guide.md").is_file())
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertEqual(detail["active_skill"]["path"], "llm-wiki")
+        self.assertEqual(detail["validation"]["status"], "passed")
+        self.assertEqual(len(detail["skill_entries"]), 7)
+        self.assertTrue(all(item["status"] == "passed" for item in detail["skill_entries"]))
+
+        child = skill_lab.get_session_detail(
+            session["session_id"], skill_path="skills/wiki-query",
+        )
+        self.assertEqual(child["active_skill"]["name"], "wiki-query")
+        self.assertEqual(child["validation"]["status"], "passed")
+
+        archive_path, filename = skill_lab.export_skill_zip(session["session_id"])
+        self.assertEqual(filename, "engineer-llm-wiki-skill.zip")
+        with zipfile.ZipFile(archive_path) as exported:
+            self.assertIn("engineer-llm-wiki-skill/llm-wiki/SKILL.md", exported.namelist())
+            self.assertIn("engineer-llm-wiki-skill/skills/wiki-query/SKILL.md", exported.namelist())
+            self.assertEqual(
+                exported.read("engineer-llm-wiki-skill/skills/wiki-query/SKILL.md").decode("utf-8"),
+                SKILL.replace("demo-skill", "wiki-query"),
+            )
+
+    def test_import_does_not_strip_a_meaningful_skills_directory(self):
         archive = make_zip({
-            "first/SKILL.md": SKILL,
-            "second/SKILL.md": SKILL.replace("demo-skill", "second"),
+            "skills/wiki-ingest/SKILL.md": SKILL.replace("demo-skill", "wiki-ingest"),
+            "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
         })
-        with self.assertRaisesRegex(ValueError, "只能包含一个"):
-            skill_lab.import_skill_zip("two-skills.zip", archive)
+        session = skill_lab.import_skill_zip("skills-only.zip", archive)
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "skills-only"
+        self.assertTrue((working / "skills" / "wiki-ingest" / "SKILL.md").is_file())
+        self.assertTrue((working / "skills" / "wiki-query" / "SKILL.md").is_file())
+        self.assertEqual(
+            {item["path"] for item in session["skills"]},
+            {"skills/wiki-ingest", "skills/wiki-query"},
+        )
+
+    def test_import_suite_strips_one_common_archive_wrapper(self):
+        archive = make_zip({
+            "package/llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki"),
+            "package/skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+        })
+        session = skill_lab.import_skill_zip("package.zip", archive)
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "package"
+        self.assertTrue((working / "llm-wiki" / "SKILL.md").is_file())
+        self.assertTrue((working / "skills" / "wiki-query" / "SKILL.md").is_file())
+
+    def test_suite_review_uses_selected_skill_and_full_package_context(self):
+        names = ("llm-wiki", "wiki-ingest", "wiki-query")
+        entries = {"llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki")}
+        for name in names[1:]:
+            entries[f"skills/{name}/SKILL.md"] = SKILL.replace("demo-skill", name)
+        session = skill_lab.import_skill_zip("suite.zip", make_zip(entries))
+        with patch.object(skill_lab.skill_review, "start_review", return_value="suite-review-id") as start:
+            review_id = skill_lab.start_review(session["session_id"], skill_path="skills/wiki-query")
+        self.assertEqual(review_id, "suite-review-id")
+        args, kwargs = start.call_args
+        self.assertEqual(args[0], "wiki-query")
+        self.assertTrue(args[1].endswith("working/suite/skills/wiki-query/SKILL.md"))
+        self.assertEqual(kwargs["review_key"], f"skill-lab:{session['session_id']}")
+        self.assertTrue(kwargs["context_root"].endswith("working/suite"))
+        self.assertEqual(kwargs["entry_relative_path"], "skills/wiki-query/SKILL.md")
+        metadata = skill_lab._load_session(session["session_id"])
+        state = metadata["skill_states"]["skills/wiki-query"]
+        self.assertEqual(state["review_id"], "suite-review-id")
+        self.assertEqual(state["review_digest"], skill_lab._tree_digest(
+            self.root / "skill-lab" / session["session_id"] / "working" / "suite"
+        ))
+
+    def test_suite_root_skill_keeps_its_declared_name_and_excludes_child_skill_edits(self):
+        archive = make_zip({
+            "SKILL.md": SKILL.replace("demo-skill", "suite-root"),
+            "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+        })
+        session = skill_lab.import_skill_zip("suite.zip", archive)
+        self.assertEqual(session["entry_skill_path"], ".")
+        self.assertEqual(
+            next(item["name"] for item in session["skills"] if item["path"] == "."),
+            "suite-root",
+        )
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertEqual(detail["active_skill"]["name"], "suite-root")
+        self.assertEqual(detail["validation"]["status"], "passed")
+
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "suite"
+        proposal = {"changes": [{
+            "path": "skills/wiki-query/SKILL.md",
+            "reason": "wrong target",
+            "content": "modified",
+        }]}
+        with self.assertRaisesRegex(ValueError, "其他 Skill"):
+            skill_lab._validate_proposal_targets(
+                proposal, working,
+                {"sources": {"SKILL.md": SKILL}, "truncated": []},
+                excluded_prefixes=["skills/wiki-query"],
+            )
+
+    def test_suite_review_snapshot_uses_nested_entrypoint_and_sibling_skill_context(self):
+        entries = {
+            "llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki") + "\\nSee ../skills/wiki-query/SKILL.md and references/guide.md.\\n",
+            "llm-wiki/references/guide.md": "# Guide\\n",
+            "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+        }
+        session = skill_lab.import_skill_zip("suite.zip", make_zip(entries))
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "suite"
+        with tempfile.TemporaryDirectory() as temp:
+            snapshot = Path(temp) / "snapshot"
+            snapshot.mkdir()
+            skill_lab.skill_review._snapshot_skill(
+                working, snapshot, "llm-wiki/SKILL.md",
+            )
+            context = json.loads(skill_lab.skill_review._review_context(
+                snapshot, "llm-wiki/SKILL.md",
+            ))
+        self.assertEqual(context["entry_point"], "llm-wiki/SKILL.md")
+        self.assertIn("llm-wiki/references/guide.md", context["sources"])
+        self.assertIn("skills/wiki-query/SKILL.md", context["sources"])
+
+    def test_suite_optimizer_cannot_modify_sibling_skills(self):
+        entries = {
+            "llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki"),
+            "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+            "skills/wiki-ingest/SKILL.md": SKILL.replace("demo-skill", "wiki-ingest"),
+        }
+        session = skill_lab.import_skill_zip("suite.zip", make_zip(entries))
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "suite"
+        proposal = {"changes": [{
+            "path": "skills/wiki-query/notes.md",
+            "reason": "add note",
+            "content": "note",
+        }]}
+        skill_lab._validate_proposal_targets(
+            proposal, working,
+            {"sources": {}, "truncated": []},
+            allowed_prefix="skills/wiki-query",
+        )
+        proposal["changes"][0]["path"] = "skills/wiki-ingest/SKILL.md"
+        with self.assertRaisesRegex(ValueError, "当前选中 Skill"):
+            skill_lab._validate_proposal_targets(
+                proposal, working,
+                {"sources": {}, "truncated": []},
+                allowed_prefix="skills/wiki-query",
+            )
 
     def test_import_accepts_a_root_skill_markdown(self):
         archive = make_zip({

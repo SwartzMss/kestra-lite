@@ -133,3 +133,24 @@
   .lab-storage-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lab-storage-breakdown { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+
+.lab-suite-skills { display: grid; gap: .75rem; padding: 1rem 1.2rem; box-shadow: var(--surface-shadow); }
+.lab-suite-skill-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .55rem; }
+.lab-suite-skill {
+  display: flex; align-items: center; justify-content: space-between; gap: .7rem;
+  min-inline-size: 0; padding: .75rem .85rem; border: 1px solid var(--line);
+  border-radius: .7rem; background: var(--canvas); color: var(--text); text-decoration: none;
+}
+.lab-suite-skill:hover { border-color: var(--input-line); background: var(--surface); }
+.lab-suite-skill.is-active { border-color: var(--link); background: var(--surface); box-shadow: inset 0 0 0 1px var(--link); }
+.lab-suite-skill-main { display: grid; gap: .18rem; min-inline-size: 0; }
+.lab-suite-skill-main strong, .lab-suite-skill-main small { overflow-wrap: anywhere; }
+.lab-suite-skill-main strong { font-size: .9rem; }
+.lab-suite-skill-main small { color: var(--muted); font-size: .78rem; }
+.lab-suite-skill .state { flex: 0 0 auto; font-size: .75rem; }
+.lab-suite-note { margin: 0; font-size: .82rem; line-height: 1.5; }
+@media (max-width: 38rem) {
+  .lab-suite-skills { padding: .9rem; }
+  .lab-suite-skill { align-items: flex-start; flex-wrap: wrap; }
+}

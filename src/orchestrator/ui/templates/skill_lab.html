@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Skill Lab · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=4">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=5">{% endblock %}
 {% block actions %}
 {% if session %}
 <a class="button ghost" href="/skill-lab">{{ icon('folder') }} 全部会话</a>
@@ -30,27 +30,34 @@
       <div class="inspector-skill-icon">{{ icon('terminal') }}</div>
       <div>
         <h2>{{ session.skill_name }}</h2>
-        <p class="muted">导入于 {{ session.created_at|beijing_time }}</p>
+        <p class="muted">
+          {% if session.package_type == "suite" %}Skill 套件 · {{ session.skill_count }} 个 Skill{% else %}单个 Skill{% endif %}
+          · 导入于 {{ session.created_at|beijing_time }}
+        </p>
       </div>
     </div>
     <div class="lab-session-actions">
       {% if optimizer and optimizer.status in ["queued", "running"] %}
-      <span class="state waiting"><span class="state-dot"></span>Optimizer 正在生成方案</span>
+      <span class="state waiting"><span class="state-dot"></span>当前 Skill 的 Optimizer 正在运行</span>
       {% elif review and review.status in ["queued", "running"] %}
-      <span class="state waiting"><span class="state-dot"></span>AI Review 进行中</span>
+      <span class="state waiting"><span class="state-dot"></span>当前 Skill 的 AI Review 进行中</span>
+      {% elif has_running_jobs %}
+      <span class="state waiting"><span class="state-dot"></span>套件中的其他 Skill 正在执行任务</span>
       {% else %}
       <form method="post" action="/skill-lab/{{ session.session_id }}/review">
         <input type="hidden" name="token" value="{{ csrf }}">
+        <input type="hidden" name="skill_path" value="{{ active_skill.path }}">
         <button type="submit" class="primary">{{ icon('play') }} {% if review %}重新 AI 审查{% else %}一键检查（静态 + AI）{% endif %}</button>
       </form>
       {% endif %}
-      {% if review and review.status == "succeeded" and review_is_current and not (optimizer and optimizer.status in ["queued", "running"]) %}
+      {% if review and review.status == "succeeded" and review_is_current and not has_running_jobs and not (optimizer and optimizer.status in ["queued", "running"]) %}
       <form method="post" action="/skill-lab/{{ session.session_id }}/optimize">
         <input type="hidden" name="token" value="{{ csrf }}">
+        <input type="hidden" name="skill_path" value="{{ active_skill.path }}">
         <button type="submit" class="ghost">{{ icon('refresh') }} 生成优化方案</button>
       </form>
       {% endif %}
-      {% if not (optimizer and optimizer.status in ["queued", "running"]) and not (review and review.status in ["queued", "running"]) %}
+      {% if not has_running_jobs %}
       <details class="lab-delete-control">
         <summary class="button danger">删除会话</summary>
         <div class="lab-delete-panel">
@@ -66,6 +73,32 @@
       {% endif %}
     </div>
   </section>
+
+  {% if session.package_type == "suite" %}
+  <section class="surface lab-suite-skills" aria-labelledby="lab-suite-skills-title">
+    <div class="lab-panel-heading">
+      <div>
+        <h2 id="lab-suite-skills-title">套件中的 Skills</h2>
+        <p class="muted">保留原始目录结构。选择一个 Skill，可单独查看静态检查、运行 AI Review 和生成优化提案。</p>
+      </div>
+      <strong>{{ skill_entries|length }} 个</strong>
+    </div>
+    <div class="lab-suite-skill-grid">
+      {% for item in skill_entries %}
+      <a class="lab-suite-skill {{ 'is-active' if item.selected else '' }}" href="/skill-lab/{{ session.session_id }}?skill={{ item.path|urlencode }}" {% if item.selected %}aria-current="page"{% endif %}>
+        <span class="lab-suite-skill-main">
+          <strong>{{ item.name }}</strong>
+          <small>{{ "套件根目录" if item.path == "." else item.path }}</small>
+        </span>
+        <span class="state {{ 'failed' if item.status == 'failed' else 'waiting' if item.status == 'warning' else 'succeeded' }}">
+          <span class="state-dot"></span>{{ {'passed':'通过','warning':'有警告','failed':'失败'}.get(item.status, item.status) }}
+        </span>
+      </a>
+      {% endfor %}
+    </div>
+    <p class="muted lab-suite-note">AI Review 和 Optimizer 只针对当前选中的 Skill；共享文件和其他 Skill 会保留在套件中，Optimizer 不会修改其他 Skill。</p>
+  </section>
+  {% endif %}
 
   <section class="surface lab-storage-detail">
     <div class="lab-panel-heading">
@@ -95,8 +128,8 @@
     <section class="surface lab-panel" aria-labelledby="lab-static-title">
       <div class="lab-panel-heading">
         <div>
-          <h2 id="lab-static-title">静态检查</h2>
-          <p class="muted">每次打开页面都会重新检查当前工作副本。</p>
+          <h2 id="lab-static-title">当前 Skill 静态检查</h2>
+          <p class="muted">{{ active_skill.name }} · 每次打开页面都会重新检查当前工作副本。</p>
         </div>
         <span class="state {{ 'failed' if validation.status == 'failed' else 'succeeded' if validation.status == 'passed' else 'waiting' }}">
           <span class="state-dot"></span>{{ {'passed':'通过','warning':'有警告','failed':'失败'}.get(validation.status, validation.status) }}
@@ -140,7 +173,7 @@
       <div class="lab-panel-heading">
         <div>
           <h2 id="lab-review-title">AI Review</h2>
-          <p class="muted">分析职责、流程、输入输出、资源依赖和可维护性。</p>
+          <p class="muted">只审查当前 Skill 的文件 Inputs、Outputs 和上下游交接。</p>
         </div>
       </div>
       {% if review %}
@@ -156,7 +189,7 @@
   </div>
 
   {% if optimizer %}
-  <section class="surface lab-optimizer" id="lab-optimizer" data-session-id="{{ session.session_id }}" data-optimizer-status="{{ optimizer.status }}">
+  <section class="surface lab-optimizer" id="lab-optimizer" data-session-id="{{ session.session_id }}" data-skill-path="{{ active_skill.path }}" data-optimizer-status="{{ optimizer.status }}">
     <div class="lab-panel-heading">
       <div>
         <h2>优化方案</h2>
@@ -201,6 +234,7 @@
     {% else %}
     <form method="post" action="/skill-lab/{{ session.session_id }}/apply" class="lab-apply-form">
       <input type="hidden" name="token" value="{{ csrf }}">
+      <input type="hidden" name="skill_path" value="{{ active_skill.path }}">
       <p class="muted">确认后会将以上变更应用到工作副本，并立即重新执行静态检查。原始包不会改变。</p>
       <button type="submit" class="primary">{{ icon('check') }} 确认应用全部修改</button>
     </form>
@@ -225,7 +259,8 @@
   (() => {
     const panel = document.getElementById("lab-optimizer");
     if (!panel) return;
-    const url = "/api/skill-lab/" + encodeURIComponent(panel.dataset.sessionId);
+    const url = "/api/skill-lab/" + encodeURIComponent(panel.dataset.sessionId)
+      + "?skill=" + encodeURIComponent(panel.dataset.skillPath || ".");
     let stopped = false;
     const poll = async () => {
       if (stopped || !document.getElementById("lab-optimizer")) return;
@@ -260,7 +295,7 @@
     <section class="surface lab-import-card">
       <div class="lab-import-icon">{{ icon('file') }}</div>
       <h2>导入 Skill 安装包</h2>
-      <p class="muted">上传 ZIP。支持根目录直接包含 SKILL.md，或使用单个 Skill 目录包装。</p>
+      <p class="muted">上传 ZIP。支持单个 Skill，也支持包含多个 SKILL.md 的 Skill 套件；套件目录结构会完整保留。</p>
       <form method="post" action="/skill-lab/import" enctype="multipart/form-data" class="lab-upload-form">
         <input type="hidden" name="token" value="{{ csrf }}">
         <label for="skill-package">Skill ZIP 文件</label>
@@ -274,8 +309,8 @@
       <ol>
         <li><strong>导入与隔离</strong><span>原始包只读，创建独立工作副本。</span></li>
         <li><strong>静态检查</strong><span>检查 Frontmatter、资源引用和 I/O 契约。</span></li>
-        <li><strong>AI Review</strong><span>使用 TRAE ACP 做只读设计审查。</span></li>
-        <li><strong>优化提案</strong><span>生成文件级 Diff，人工确认后应用。</span></li>
+        <li><strong>AI Review</strong><span>逐个 Skill 审查文件 Inputs、Outputs 和上下游交接。</span></li>
+        <li><strong>优化提案</strong><span>仅修改当前选中的 Skill，人工确认后应用。</span></li>
         <li><strong>重新检查与导出</strong><span>检查修改后的副本，导出新的 ZIP。</span></li>
       </ol>
       <p class="lab-security-note">{{ icon('shield') }} ZIP 解压会拒绝路径穿越、符号链接、特殊文件和异常压缩包。目标脚本不会被执行。</p>
@@ -316,7 +351,7 @@
       {% for item in sessions %}
       <a class="surface lab-session-item" href="/skill-lab/{{ item.session_id }}">
         <span class="inspector-skill-icon">{{ icon('terminal') }}</span>
-        <span class="lab-session-item-main"><strong>{{ item.skill_name }}</strong><small class="muted">{{ item.source_filename }} · {{ item.created_at|beijing_time }} · 占用 {{ item.storage_label }}</small></span>
+        <span class="lab-session-item-main"><strong>{{ item.skill_name }}</strong><small class="muted">{{ item.source_filename }} · {% if item.package_type == "suite" %}Skill 套件 · {{ item.skill_count }} 个{% else %}单个 Skill{% endif %} · {{ item.created_at|beijing_time }} · 占用 {{ item.storage_label }}</small></span>
         <span class="lab-session-item-status">{{ {'queued':'优化排队中','running':'正在优化','succeeded':'已有优化方案','failed':'优化失败'}.get(item.optimization_status, '已导入') }}</span>
       </a>
       {% endfor %}

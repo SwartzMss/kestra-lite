@@ -4,6 +4,7 @@ import re
 import secrets
 import shutil
 import tempfile
+from urllib.parse import quote
 from contextlib import asynccontextmanager
 from io import StringIO
 from pathlib import Path
@@ -312,8 +313,9 @@ async def import_skill_lab(
 
 @app.get("/skill-lab/{session_id}")
 def skill_lab_session_page(request: Request, session_id: str):
+    skill_path = request.query_params.get("skill")
     try:
-        detail = skill_lab.get_session_detail(session_id)
+        detail = skill_lab.get_session_detail(session_id, skill_path=skill_path)
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(404, str(error)) from error
     detail["csrf"] = CSRF
@@ -322,8 +324,6 @@ def skill_lab_session_page(request: Request, session_id: str):
         request=request, name="skill_lab.html", context=detail,
     )
 
-
-@app.post("/skill-lab/{session_id}/delete")
 def delete_skill_lab_session(session_id: str, token: str = Form(max_length=128)):
     protect(token)
     try:
@@ -336,42 +336,57 @@ def delete_skill_lab_session(session_id: str, token: str = Form(max_length=128))
 
 
 @app.post("/skill-lab/{session_id}/review")
-def start_skill_lab_review(session_id: str, token: str = Form(max_length=128)):
+def start_skill_lab_review(
+    session_id: str,
+    token: str = Form(max_length=128),
+    skill_path: str = Form(default=".", max_length=512),
+):
     protect(token)
     try:
-        skill_lab.start_review(session_id)
+        skill_lab.start_review(session_id, skill_path=skill_path)
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return RedirectResponse(f"/skill-lab/{session_id}", status_code=303)
+    return RedirectResponse(
+        f"/skill-lab/{session_id}?skill={quote(skill_path, safe='/')}",
+        status_code=303,
+    )
 
-
-@app.post("/skill-lab/{session_id}/optimize")
-def start_skill_lab_optimization(session_id: str, token: str = Form(max_length=128)):
+def start_skill_lab_optimization(
+    session_id: str,
+    token: str = Form(max_length=128),
+    skill_path: str = Form(default=".", max_length=512),
+):
     protect(token)
     try:
-        skill_lab.start_optimization(session_id)
+        skill_lab.start_optimization(session_id, skill_path=skill_path)
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
-    return RedirectResponse(f"/skill-lab/{session_id}", status_code=303)
+    return RedirectResponse(
+        f"/skill-lab/{session_id}?skill={quote(skill_path, safe='/')}",
+        status_code=303,
+    )
 
-
-@app.post("/skill-lab/{session_id}/apply")
-def apply_skill_lab_optimization(session_id: str, token: str = Form(max_length=128)):
+def apply_skill_lab_optimization(
+    session_id: str,
+    token: str = Form(max_length=128),
+    skill_path: str = Form(default=".", max_length=512),
+):
     protect(token)
     try:
-        skill_lab.apply_optimization(session_id)
+        skill_lab.apply_optimization(session_id, skill_path=skill_path)
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
-    return RedirectResponse(f"/skill-lab/{session_id}", status_code=303)
+    return RedirectResponse(
+        f"/skill-lab/{session_id}?skill={quote(skill_path, safe='/')}",
+        status_code=303,
+    )
 
-
-@app.get("/skill-lab/{session_id}/export")
 def export_skill_lab_package(session_id: str):
     try:
         path, filename = skill_lab.export_skill_zip(session_id)
@@ -383,14 +398,13 @@ def export_skill_lab_package(session_id: str):
 
 
 @app.get("/api/skill-lab/{session_id}")
-def get_skill_lab_status(session_id: str):
+def get_skill_lab_status(session_id: str, request: Request):
+    skill_path = request.query_params.get("skill")
     try:
-        return skill_lab.get_session_status(session_id)
+        return skill_lab.get_session_status(session_id, skill_path=skill_path)
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(404, str(error)) from error
 
-
-@app.get("/workflows")
 def workflows(request: Request, create: bool = False):
     return templates.TemplateResponse(
         request=request,
