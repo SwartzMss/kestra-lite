@@ -111,7 +111,7 @@ Skill 调用会显示在执行轨迹中。当前 PoC 使用平台 CLI helper 和
 
 1. 上传包含且仅包含一个 `SKILL.md` 的 ZIP 包。支持 ZIP 根目录直接放置 `SKILL.md`，或在 Skill 子目录中放置。
 2. 平台创建只读 `original` 和独立 `working` 副本，并执行静态检查。
-3. 使用 TRAE ACP 对工作副本执行只读 AI Review。
+3. 使用 TRAE ACP 对工作副本执行只读 I/O 契约 AI Review，仅检查文件 Inputs 的实际消费、Outputs 的实际生成及上下游文件交接；不评价 Skill 的通用质量。
 4. 根据 Review 结果生成 Optimizer 修改提案，页面展示文件级 Diff。
 5. 用户确认后，将提案应用到 `working` 副本并重新执行静态检查。
 6. 导出新的 ZIP。导入包和用户已安装的 Skill 均不会被覆盖。

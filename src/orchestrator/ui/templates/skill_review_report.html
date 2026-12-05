@@ -2,8 +2,8 @@
            data-review-id="{{ review.id }}" data-review-status="{{ review.status }}">
     <div class="skill-ai-review-top">
       <div>
-        <h3>审查报告</h3>
-        <p class="muted">由 Trae CLI 执行的只读语义审查 · {{ review.created_at|beijing_time }}</p>
+        <h3>I/O 契约审查报告</h3>
+        <p class="muted">由 Trae CLI 执行的只读 Inputs / Outputs 语义审查 · {{ review.created_at|beijing_time }}</p>
       </div>
       {% if review.status == "succeeded" %}
       <span class="state succeeded"><span class="state-dot"></span>审查完成</span>
@@ -19,7 +19,7 @@
     {% if review.status in ["queued", "running"] %}
     <div class="skill-review-progress" role="status">
       <span class="skill-review-spinner" aria-hidden="true"></span>
-      <div><strong>{% if review.status == "running" %}AI 正在阅读并分析 Skill{% else %}Review 任务已排队{% endif %}</strong>
+      <div><strong>{% if review.status == "running" %}AI 正在检查 Inputs / Outputs 与上下游交接{% else %}Review 任务已排队{% endif %}</strong>
       <p class="muted">可以离开此页面。审查结果会保存，稍后可从该 Skill 的历史记录重新打开。</p></div>
     </div>
     <div class="skill-review-progress-track"><span></span></div>
@@ -45,13 +45,13 @@
       <div class="skill-review-count"><strong>{{ suggestion_count }}</strong><span class="muted">改进建议</span></div>
     </div>
     <div class="skill-review-overview">
-      <h3>审查摘要</h3>
+      <h3>审查结论</h3>
       <p>{{ result.summary }}</p>
     </div>
 
     <div class="skill-review-findings">
       <div class="section-heading">
-        <h3>审查发现</h3>
+        <h3>I/O 契约问题</h3>
         <span class="muted">按严重程度排序</span>
       </div>
       {% for finding in findings|sort(attribute="severity") %}
@@ -59,7 +59,7 @@
         <summary>
           <span class="skill-review-severity">{{ {"critical":"严重","major":"重要","minor":"一般","suggestion":"建议"}.get(finding.severity, finding.severity) }}</span>
           <span class="skill-review-finding-title">{{ finding.title }}</span>
-          <span class="skill-review-category">{{ {"purpose":"职责定位","workflow":"执行流程","inputs":"输入设计","outputs":"输出设计","resources":"资源依赖","kestra_compatibility":"Kestra 兼容性","maintainability":"可维护性"}.get(finding.category, finding.category) }}</span>
+          <span class="skill-review-category">{{ {"inputs":"输入契约","outputs":"输出契约","handoff":"上下游交接","purpose":"职责定位","workflow":"执行流程","resources":"资源依赖","kestra_compatibility":"Kestra 兼容性","maintainability":"可维护性"}.get(finding.category, finding.category) }}</span>
           <span class="skill-review-expand" aria-hidden="true"></span>
         </summary>
         <div class="skill-review-finding-body">
@@ -81,13 +81,13 @@
         </div>
       </details>
       {% else %}
-      <div class="skill-review-empty"><strong>未发现明确问题</strong><p class="muted">本次审查没有发现需要报告的缺陷。</p></div>
+      <div class="skill-review-empty"><strong>未发现 I/O 契约问题</strong><p class="muted">本次未发现影响输入消费、输出生成或上下游文件交接的问题。</p></div>
       {% endfor %}
     </div>
 
     {% if result.io_assessment %}
     <div class="skill-review-io">
-      <h3>I/O 与上下游交接评估</h3>
+      <h3>Inputs / Outputs 与交接评估</h3>
       <div class="skill-review-io-grid">
         <div><strong>Inputs</strong><p>{{ result.io_assessment.inputs }}</p></div>
         <div><strong>Outputs</strong><p>{{ result.io_assessment.outputs }}</p></div>
@@ -103,7 +103,7 @@
     {% endif %}
     {% endif %}
     <div class="skill-review-footer">
-      <span class="muted">只读审查 · 不会自动修改 Skill</span>
+      <span class="muted">只读 I/O 契约审查 · 不会自动修改 Skill</span>
     </div>
   </section>
 {% if review and review.status in ["queued", "running"] %}
