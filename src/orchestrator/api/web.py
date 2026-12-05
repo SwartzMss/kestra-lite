@@ -349,6 +349,38 @@ def start_skill_lab_skill_review(
     return RedirectResponse(f"/skill-lab/{session_id}", status_code=303)
 
 
+@app.post("/skill-lab/{session_id}/skills/{skill_id}/optimize")
+def start_skill_lab_suite_optimization(
+    session_id: str, skill_id: str, token: str = Form(max_length=128),
+):
+    protect(token)
+    try:
+        skill_lab.start_optimization(session_id, skill_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return RedirectResponse(
+        f"/skill-lab/{session_id}#lab-suite-skill-{skill_id}", status_code=303,
+    )
+
+
+@app.post("/skill-lab/{session_id}/skills/{skill_id}/apply")
+def apply_skill_lab_suite_optimization(
+    session_id: str, skill_id: str, token: str = Form(max_length=128),
+):
+    protect(token)
+    try:
+        skill_lab.apply_optimization(session_id, skill_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return RedirectResponse(
+        f"/skill-lab/{session_id}#lab-suite-skill-{skill_id}", status_code=303,
+    )
+
+
 @app.post("/skill-lab/{session_id}/review")
 def start_skill_lab_review(session_id: str, token: str = Form(max_length=128)):
     protect(token)
