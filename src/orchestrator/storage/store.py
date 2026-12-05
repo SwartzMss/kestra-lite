@@ -1538,6 +1538,13 @@ def record_agent_event(execution_id, event):
                 raise ValueError("Skill description is invalid.")
             if not isinstance(digest, str) or (digest and not re.fullmatch(r"[0-9a-f]{64}", digest)):
                 raise ValueError("Skill digest is invalid.")
+            active_call = db.execute(
+                """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
+                   AND task_type = 'skill_call' AND status = 'running' LIMIT 1""",
+                (execution_id, scoped_external_id),
+            ).fetchone()
+            if active_call is not None:
+                raise Conflict(f"Skill call id '{external_id}' is already running.")
             attempt = db.execute(
                 """SELECT COALESCE(MAX(attempt), 0) + 1 AS next_attempt FROM task_runs
                    WHERE execution_id = ? AND external_id = ?""",
