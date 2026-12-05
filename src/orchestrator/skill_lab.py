@@ -405,6 +405,36 @@ def _is_excluded_skill_path(value, excluded_paths):
     )
 
 
+def _suite_skill_paths_overlap(left, right):
+    left_path = left.get("path", ".")
+    right_path = right.get("path", ".")
+    left_parts = () if left_path == "." else _safe_relative_path(left_path).parts
+    right_parts = () if right_path == "." else _safe_relative_path(right_path).parts
+    common = min(len(left_parts), len(right_parts))
+    return tuple(part.casefold() for part in left_parts[:common]) == tuple(
+        part.casefold() for part in right_parts[:common]
+    )
+
+
+def _ensure_no_overlapping_suite_jobs(metadata, session_id, skill_id, item):
+    review_key = f"skill-lab:{session_id}"
+    for other in metadata.get("skills", []):
+        if other is item or not _suite_skill_paths_overlap(item, other):
+            continue
+        other_id = _suite_skill_id(other)
+        state = _suite_skill_state(metadata, other_id)
+        review_id = state.get("review_id")
+        review = store.get_skill_review(review_id) if review_id else None
+        if (
+            review and review.get("skill_name") == review_key
+            and review.get("status") in {"queued", "running"}
+        ):
+            raise ValueError("套件中与当前 Skill 嵌套的另一个 Skill 正在 AI Review，请等待完成后再应用优化。")
+        optimizer = state.get("optimization") or {}
+        if optimizer.get("status") in {"queued", "running"}:
+            raise ValueError("套件中与当前 Skill 嵌套的另一个 Skill 正在 Optimizer，请等待完成后再应用优化。")
+
+
 def _suite_skill_state(metadata, skill_id, *, create=False):
     states = metadata.get("suite_state")
     if not isinstance(states, dict):
@@ -1150,6 +1180,8 @@ def apply_optimization(session_id, skill_id=None):
             _suite_skill_exclusions(metadata, item)
             if metadata.get("package_type") == "suite" else ()
         )
+        if metadata.get("package_type") == "suite":
+            _ensure_no_overlapping_suite_jobs(metadata, session_id, skill_id, item)
         if optimizer.get("status") != "succeeded" or optimizer.get("applied"):
             raise ValueError("当前没有等待应用的优化方案。")
         if optimizer.get("review_id") != review_id:

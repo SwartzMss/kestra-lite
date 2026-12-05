@@ -358,7 +358,7 @@ class SkillLabTests(unittest.TestCase):
         }):
             validation = skill_lab.apply_optimization(session["session_id"])
 
-        self.assertEqual(validation["status"], "passed")
+        self.assertEqual(validation["status"], "passed", validation)
         self.assertEqual((original / "SKILL.md").read_text(encoding="utf-8"), SKILL)
         self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), updated)
         refreshed = skill_lab._load_session(session["session_id"])
@@ -495,6 +495,52 @@ class SkillLabTests(unittest.TestCase):
                 {"sources": {"SKILL.md": SKILL}, "truncated": []},
                 excluded_paths=excluded,
             )
+
+    def test_nested_skill_apply_waits_for_parent_review_to_finish(self):
+        session = self.import_nested_suite()
+        detail = skill_lab.get_session_detail(session["session_id"])
+        parent = next(item for item in detail["suite_entries"] if item["name"] == "parent")
+        nested = next(item for item in detail["suite_entries"] if item["name"] == "nested")
+        metadata = skill_lab._load_session(session["session_id"])
+        working = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
+        parent_root = working / "skills" / "parent"
+        nested_root = parent_root / "nested"
+        nested_before = (nested_root / "SKILL.md").read_text(encoding="utf-8")
+        parent_review_id = "parent-review-active"
+        nested_review_id = "nested-review-complete"
+        metadata["suite_state"] = {
+            parent["id"]: {"review_id": parent_review_id, "optimization": None},
+            nested["id"]: {
+                "review_id": nested_review_id,
+                "review_digest": skill_lab._tree_digest(nested_root),
+                "optimization": {
+                    "status": "succeeded", "review_id": nested_review_id,
+                    "base_digest": skill_lab._tree_digest(nested_root), "applied": False,
+                    "proposal": {
+                        "summary": "update nested Skill",
+                        "changes": [{
+                            "path": "SKILL.md", "reason": "update",
+                            "content": SKILL.replace("demo-skill", "nested").replace(
+                                "A small Skill", "A changed Skill",
+                            ),
+                        }],
+                        "checks_not_performed": [],
+                    },
+                },
+            },
+        }
+        skill_lab._save_session(metadata)
+
+        def get_review(review_id):
+            return {
+                "skill_name": f"skill-lab:{session['session_id']}",
+                "status": "running" if review_id == parent_review_id else "succeeded",
+            }
+
+        with patch.object(store, "get_skill_review", side_effect=get_review):
+            with self.assertRaisesRegex(ValueError, "另一个 Skill 正在 AI Review"):
+                skill_lab.apply_optimization(session["session_id"], nested["id"])
+        self.assertEqual((nested_root / "SKILL.md").read_text(encoding="utf-8"), nested_before)
 
     def test_suite_apply_rejects_tampered_proposal_into_nested_skill(self):
         session = self.import_nested_suite()
