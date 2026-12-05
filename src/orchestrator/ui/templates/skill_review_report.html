@@ -1,4 +1,4 @@
-<section class="skill-ai-review" id="skill-ai-review"
+<section class="skill-ai-review" id="skill-ai-review-{{ review.id }}"
            data-review-id="{{ review.id }}" data-review-status="{{ review.status }}">
     <div class="skill-ai-review-top">
       <div>
@@ -109,13 +109,13 @@
 {% if review and review.status in ["queued", "running"] %}
 <script>
 (() => {
-  const panel = document.getElementById("skill-ai-review");
+  const panel = document.getElementById("skill-ai-review-{{ review.id }}");
   if (!panel) return;
   const reviewId = panel.dataset.reviewId;
   const statusUrl = "/api/skills/reviews/" + encodeURIComponent(reviewId);
   let stopped = false;
   const poll = async () => {
-    if (stopped || !document.getElementById("skill-ai-review")) return;
+    if (stopped || !document.getElementById("skill-ai-review-{{ review.id }}")) return;
     try {
       const response = await fetch(statusUrl, { headers: { "Accept": "application/json" } });
       if (!response.ok) throw new Error("Review status unavailable");

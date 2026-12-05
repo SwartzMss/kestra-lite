@@ -415,6 +415,78 @@ class SkillLabTests(unittest.TestCase):
         working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
         self.assertEqual(metadata["review_digest"], skill_lab._tree_digest(working))
 
+    def test_suite_reviews_are_independent_per_skill(self):
+        archive = make_zip({
+            "suite/one/SKILL.md": SKILL.replace("demo-skill", "one"),
+            "suite/two/SKILL.md": SKILL.replace("demo-skill", "two"),
+        })
+        session = skill_lab.import_skill_zip("suite.zip", archive)
+        with patch.object(skill_lab.skill_review, "start_review", side_effect=["review-one", "review-two"]) as start:
+            self.assertEqual(skill_lab.start_review(session["session_id"], "one"), "review-one")
+            self.assertEqual(skill_lab.start_review(session["session_id"], "two"), "review-two")
+        self.assertEqual(start.call_count, 2)
+        first_args, first_kwargs = start.call_args_list[0]
+        second_args, second_kwargs = start.call_args_list[1]
+        self.assertEqual(first_args[0], "one")
+        self.assertEqual(Path(first_args[1]).name, "SKILL.md")
+        self.assertEqual(Path(first_args[1]).parent.name, "one")
+        self.assertEqual(second_args[0], "two")
+        self.assertEqual(Path(second_args[1]).name, "SKILL.md")
+        self.assertEqual(Path(second_args[1]).parent.name, "two")
+        self.assertEqual(first_kwargs["review_key"], second_kwargs["review_key"])
+        metadata = skill_lab._load_session(session["session_id"])
+        self.assertEqual(metadata["suite_reviews"]["one"]["review_id"], "review-one")
+        self.assertEqual(metadata["suite_reviews"]["two"]["review_id"], "review-two")
+        review_key = f"skill-lab:{session['session_id']}"
+        for name, review_id in (("one", "11111111111111111111111111111111"), ("two", "22222222222222222222222222222222")):
+            skill_root = self.root / "skill-lab" / session["session_id"] / "working" / "suite" / "suite" / name
+            store.create_skill_review(review_id, review_key, str(skill_root / "SKILL.md"))
+            self.assertTrue(store.start_skill_review(review_id))
+            store.finish_skill_review(review_id, {
+                "summary": f"{name} review", "rating": "good", "findings": [],
+            })
+            metadata = skill_lab._load_session(session["session_id"])
+            metadata["suite_reviews"][name]["review_id"] = review_id
+            metadata["suite_reviews"][name]["review_digest"] = skill_lab._tree_digest(skill_root)
+            skill_lab._save_session(metadata)
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertEqual([item["review"]["id"] for item in detail["suite_entries"]], [
+            "11111111111111111111111111111111", "22222222222222222222222222222222",
+        ])
+        self.assertTrue(all(item["review_is_current"] for item in detail["suite_entries"]))
+        self.assertFalse(detail["suite_review_active"])
+        metadata = skill_lab._load_session(session["session_id"])
+        _directory, _original, working = skill_lab._session_dirs(metadata)
+        changed = working / "suite" / "one" / "SKILL.md"
+        changed.write_text(SKILL + "\nChanged.\n", encoding="utf-8")
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertFalse(detail["suite_entries"][0]["review_is_current"])
+        self.assertTrue(detail["suite_entries"][1]["review_is_current"])
+
+    def test_suite_root_skill_review_allows_package_directory_name(self):
+        archive = make_zip({
+            "SKILL.md": SKILL.replace("demo-skill", "root-skill"),
+            "nested/SKILL.md": SKILL.replace("demo-skill", "nested"),
+        })
+        session = skill_lab.import_skill_zip("suite.zip", archive)
+        with patch.object(skill_lab.skill_review, "start_review", side_effect=["root-review", "nested-review"]) as start:
+            self.assertEqual(skill_lab.start_review(session["session_id"], "root-skill"), "root-review")
+            self.assertEqual(skill_lab.start_review(session["session_id"], "nested"), "nested-review")
+        self.assertTrue(start.call_args_list[0].kwargs["allow_directory_name_mismatch"])
+        self.assertFalse(start.call_args_list[1].kwargs["allow_directory_name_mismatch"])
+
+    def test_suite_review_rejects_unknown_skill_and_requires_explicit_selection(self):
+        session = self.import_demo()
+        suite = make_zip({
+            "suite/one/SKILL.md": SKILL.replace("demo-skill", "one"),
+            "suite/two/SKILL.md": SKILL.replace("demo-skill", "two"),
+        })
+        session = skill_lab.import_skill_zip("suite.zip", suite)
+        with self.assertRaisesRegex(ValueError, "请指定"):
+            skill_lab.start_review(session["session_id"])
+        with self.assertRaisesRegex(ValueError, "不属于当前套件"):
+            skill_lab.start_review(session["session_id"], "not-in-suite")
+
     def test_review_and_apply_do_not_race_with_optimizer_or_review(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
