@@ -853,6 +853,104 @@ class SkillLabTests(unittest.TestCase):
         self.assertTrue((nested_root / "SKILL.md").is_file())
         store.fail_skill_review(parent_review_id, "test cleanup")
 
+    def test_root_skill_optimizer_preserves_nested_skills_and_shared_files(self):
+        session = self.import_optimizer_suite()
+        detail = skill_lab.get_session_detail(session["session_id"])
+        root_skill = next(item for item in detail["suite_entries"] if item["name"] == "root-skill")
+        session_root = self.root / "skill-lab" / session["session_id"]
+        working = session_root / "working" / session["skill_name"]
+        original = session_root / "original" / session["skill_name"]
+        nested_file = working / "skills" / "wiki-query" / "SKILL.md"
+        shared_file = working / "shared" / "CONTRACT.md"
+        nested_before = nested_file.read_text(encoding="utf-8")
+        shared_before = shared_file.read_text(encoding="utf-8")
+        original_root_before = (original / "SKILL.md").read_text(encoding="utf-8")
+        excluded = skill_lab._suite_skill_exclusions(
+            skill_lab._load_session(session["session_id"]),
+            next(item for item in skill_lab._load_session(session["session_id"])["skills"]
+                 if item["name"] == "root-skill"),
+        )
+        updated = SKILL.replace("demo-skill", "root-skill").replace(
+            "A small Skill", "An improved root Skill",
+        )
+        review_id = "66666666666666666666666666666666"
+        self.finish_review(session["session_id"], working, review_id)
+        metadata = skill_lab._load_session(session["session_id"])
+        digest = skill_lab._tree_digest(working, exclude_paths=excluded)
+        metadata["suite_reviews"] = {
+            "root-skill": {"review_id": review_id, "review_digest": digest},
+        }
+        metadata["suite_optimizations"] = {
+            root_skill["id"]: {
+                "job_id": "root-optimizer",
+                "status": "succeeded",
+                "review_id": review_id,
+                "base_digest": digest,
+                "applied": False,
+                "proposal": {
+                    "summary": "Improve the root Skill.",
+                    "changes": [{
+                        "path": "SKILL.md",
+                        "reason": "Clarify the root Skill.",
+                        "content": updated,
+                    }],
+                    "checks_not_performed": [],
+                },
+            },
+        }
+        skill_lab._save_session(metadata)
+
+        validation = skill_lab.apply_optimization(session["session_id"], root_skill["id"])
+
+        self.assertEqual(validation["status"], "passed")
+        self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), updated)
+        self.assertEqual((original / "SKILL.md").read_text(encoding="utf-8"), original_root_before)
+        self.assertEqual(nested_file.read_text(encoding="utf-8"), nested_before)
+        self.assertEqual(shared_file.read_text(encoding="utf-8"), shared_before)
+
+    def test_apply_rejects_tampered_proposal_targeting_nested_skill(self):
+        session = self.import_nested_optimizer_suite()
+        metadata = skill_lab._load_session(session["session_id"])
+        parent = next(item for item in metadata["skills"] if item["name"] == "parent")
+        nested = next(item for item in metadata["skills"] if item["name"] == "nested")
+        working = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
+        parent_root = working / "skills" / "parent"
+        nested_file = parent_root / "nested" / "SKILL.md"
+        nested_before = nested_file.read_text(encoding="utf-8")
+        parent_before = (parent_root / "SKILL.md").read_text(encoding="utf-8")
+        excluded = skill_lab._suite_skill_exclusions(metadata, parent)
+        review_id = "77777777777777777777777777777777"
+        self.finish_review(session["session_id"], parent_root, review_id)
+        metadata = skill_lab._load_session(session["session_id"])
+        digest = skill_lab._tree_digest(parent_root, exclude_paths=excluded)
+        metadata["suite_reviews"] = {
+            "parent": {"review_id": review_id, "review_digest": digest},
+        }
+        metadata["suite_optimizations"] = {
+            skill_lab._suite_skill_id(parent): {
+                "job_id": "tampered-optimizer",
+                "status": "succeeded",
+                "review_id": review_id,
+                "base_digest": digest,
+                "applied": False,
+                "proposal": {
+                    "summary": "Tampered cross-Skill proposal.",
+                    "changes": [{
+                        "path": "nested/SKILL.md",
+                        "reason": "Must be rejected.",
+                        "content": "tampered",
+                    }],
+                    "checks_not_performed": [],
+                },
+            },
+        }
+        skill_lab._save_session(metadata)
+
+        with self.assertRaisesRegex(ValueError, "其他 Skill"):
+            skill_lab.apply_optimization(session["session_id"], skill_lab._suite_skill_id(parent))
+        self.assertEqual(nested_file.read_text(encoding="utf-8"), nested_before)
+        self.assertEqual((parent_root / "SKILL.md").read_text(encoding="utf-8"), parent_before)
+
     def test_delete_session_rejects_running_suite_optimizer(self):
         session = self.import_optimizer_suite()
         detail = skill_lab.get_session_detail(session["session_id"])
