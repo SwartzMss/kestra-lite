@@ -265,7 +265,11 @@ def _current_attempt(task_runs):
 
 def execution_overview(execution, task_runs):
     tasks, phases, calls = _current_attempt(task_runs)
-    steps = phases or calls or tasks
+    single_agent_task = (
+        len(tasks) == 1
+        and json.loads(tasks[0]["input_json"] or "{}").get("type") == "agent"
+    )
+    steps = phases or (calls if single_agent_task else []) or tasks
     start = _timestamp(execution["started_at"]) if execution["status"] != "queued" else None
     end = _timestamp(execution["ended_at"])
     if start is not None and end is None:
@@ -274,7 +278,7 @@ def execution_overview(execution, task_runs):
     return {
         "elapsed_seconds": round(elapsed) if elapsed is not None else None,
         "elapsed_label": _duration_text(elapsed) if elapsed is not None else "尚未开始",
-        "kind": "阶段" if phases else "Skill 调用" if calls else "任务",
+        "kind": "阶段" if phases else "Skill 调用" if single_agent_task and calls else "任务",
         "total": len(steps),
         "completed": sum(step["status"] == "succeeded" for step in steps),
         "unreported": sum(step["status"] == "not_reported" for step in steps),
