@@ -1256,6 +1256,8 @@ def _recover_apply_transaction(metadata, working):
             raise RuntimeError("已提交的 Skill Lab 应用事务缺少正式目录和备份。")
         _remove_apply_path(candidate)
 
+    if working.is_dir():
+        metadata["working_digest"] = _tree_digest(working)
     metadata.pop("apply_transaction", None)
     _save_session(metadata)
     return True
@@ -1324,6 +1326,8 @@ def _recover_orphaned_apply_directories(metadata, working):
         changed = True
 
     if changed:
+        if working.is_dir():
+            metadata["working_digest"] = _tree_digest(working)
         _save_session(metadata)
     return changed
 
@@ -1420,7 +1424,6 @@ def apply_optimization(session_id, skill_id=None):
                 backup.rename(skill_root)
                 raise
 
-            metadata["working_digest"] = _tree_digest(working)
             optimizer["applied"] = True
             optimizer["applied_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             optimizer["validation_status"] = validation["status"]
@@ -1433,6 +1436,7 @@ def apply_optimization(session_id, skill_id=None):
             except OSError:
                 # Keep the committed journal so startup recovery can retry cleanup.
                 return validation
+            metadata["working_digest"] = _tree_digest(working)
             metadata.pop("apply_transaction", None)
             _save_session(metadata)
             return validation
