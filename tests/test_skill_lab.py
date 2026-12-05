@@ -171,7 +171,10 @@ class SkillLabTests(unittest.TestCase):
         }
         skill_lab._save_session(metadata)
 
-        validation = skill_lab.apply_optimization(session["session_id"])
+        with patch.object(store, "get_skill_review", return_value={
+            "skill_name": f"skill-lab:{session['session_id']}", "status": "succeeded",
+        }):
+            validation = skill_lab.apply_optimization(session["session_id"])
 
         self.assertEqual(validation["status"], "passed")
         self.assertEqual((original / "SKILL.md").read_text(encoding="utf-8"), SKILL)
@@ -222,8 +225,11 @@ class SkillLabTests(unittest.TestCase):
         skill_lab._save_session(metadata)
         (working / "SKILL.md").write_text(SKILL + "\nManual edit.\n", encoding="utf-8")
 
-        with self.assertRaisesRegex(ValueError, "已发生变化"):
-            skill_lab.apply_optimization(session["session_id"])
+        with patch.object(store, "get_skill_review", return_value={
+            "skill_name": f"skill-lab:{session['session_id']}", "status": "succeeded",
+        }):
+            with self.assertRaisesRegex(ValueError, "已发生变化"):
+                skill_lab.apply_optimization(session["session_id"])
 
     def test_export_contains_the_working_copy_under_skill_root(self):
         session = self.import_demo()
@@ -269,6 +275,7 @@ class SkillLabTests(unittest.TestCase):
             },
         }
         metadata["review_id"] = "active-review"
+        metadata["optimization"]["review_id"] = "active-review"
         skill_lab._save_session(metadata)
         with patch.object(store, "get_skill_review", return_value={
             "skill_name": f"skill-lab:{session['session_id']}", "status": "running",
