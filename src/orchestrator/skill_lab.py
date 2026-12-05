@@ -528,13 +528,14 @@ def start_optimization(session_id):
         _directory, _original, working = _session_dirs(metadata)
         review_id = metadata.get("review_id")
         review = store.get_skill_review(review_id) if review_id else None
-        if not review or review.get("status") != "succeeded":
-            raise ValueError("请先完成一次 AI Review，再生成优化方案。")
+        current_digest = _tree_digest(working)
+        if not review or review.get("status") != "succeeded" or metadata.get("review_digest") != current_digest:
+            raise ValueError("请先对当前工作副本完成 AI Review，再生成优化方案。")
         current = metadata.get("optimization") or {}
         if current.get("status") in {"queued", "running"}:
             return current["job_id"]
         job_id = uuid.uuid4().hex
-        base_digest = _tree_digest(working)
+        base_digest = current_digest
         metadata["optimization"] = {
             "job_id": job_id,
             "status": "queued",
@@ -633,6 +634,7 @@ def get_session_detail(session_id):
     review = store.get_skill_review(review_id) if review_id else None
     if review:
         review.pop("skill_path", None)
+    review_is_current = bool(review and metadata.get("review_digest") == _tree_digest(working))
     optimizer = metadata.get("optimization")
     diffs = []
     if optimizer and optimizer.get("proposal"):
@@ -646,13 +648,14 @@ def get_session_detail(session_id):
     public_session = {
         key: metadata.get(key) for key in (
             "session_id", "skill_name", "source_filename", "created_at",
-            "review_id", "optimization", "original_digest", "working_digest",
+            "review_id", "review_digest", "optimization", "original_digest", "working_digest",
         )
     }
     return {
         "session": public_session,
         "validation": validation,
         "review": review,
+        "review_is_current": review_is_current,
         "optimizer_diffs": diffs,
         "csrf": None,
     }
@@ -704,5 +707,6 @@ def start_review(session_id):
             metadata["skill_name"], str(working / "SKILL.md")
         )
         metadata["review_id"] = review_id
+        metadata["review_digest"] = _tree_digest(working)
         _save_session(metadata)
         return review_id
