@@ -145,3 +145,16 @@
 .lab-suite-item-heading small { overflow-wrap: anywhere; }
 .lab-suite-contract { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-top: .55rem; color: var(--muted); font-size: .82rem; }
 .lab-suite-item .lab-findings { margin-top: .6rem; }
+
+
+/* Per-Skill review and optimization inside Suite sessions */
+.lab-suite-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-block: .75rem; }
+.lab-suite-actions form { margin: 0; }
+.lab-suite-actions .state { font-size: .8rem; }
+.lab-suite-review-empty { margin-block: .6rem; padding: .8rem; }
+.lab-suite-item > .skill-ai-review { margin-block: .8rem; }
+.lab-suite-optimizer { display: grid; gap: .75rem; margin-block-start: .8rem; padding: .9rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--surface); }
+.lab-suite-optimizer > .lab-panel-heading h3 { margin: 0; font-size: 1rem; }
+.lab-suite-optimizer .lab-diff-list { margin-block-start: .5rem; }
+.lab-suite-optimizer .lab-apply-form { margin-block-start: .6rem; }
+.lab-suite-item .lab-stale-notice { margin-block: .65rem; }
