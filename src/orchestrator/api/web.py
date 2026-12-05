@@ -291,8 +291,8 @@ async def import_skill_lab(
     token: str = Form(max_length=128),
     package: UploadFile = File(...),
 ):
-    protect(token)
     try:
+        protect(token)
         data = await package.read(skill_lab.MAX_ARCHIVE_BYTES + 1)
         if len(data) > skill_lab.MAX_ARCHIVE_BYTES:
             raise HTTPException(413, "ZIP 文件过大，最大支持 20 MiB。")
