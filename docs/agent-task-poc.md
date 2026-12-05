@@ -42,10 +42,10 @@ Agent 先根据名称和简介选择 Skill，再调用 `skill-start` 获取完�
 
 Agent Task 的 `skills` 字段是 Skill Registry 的白名单：
 
-- Worker 在任务启动时解析所选 Skill，并记录路径、简介和 SKILL.md SHA-256。
+- Worker 在每个 ACP turn 开始时解析所选 Skill，并生成路径、简介和 SKILL.md SHA-256 清单。
 - CLI helper 只允许加载本次任务白名单中的 Skill。
 - 后端再次校验 `skill_started` 事件，拒绝非 Agent Task 或未授权 Skill。
-- SKILL.md 在任务启动后发生变化时，helper 拒绝加载旧快照之外的内容。
+- SKILL.md 在本轮清单生成后发生变化时，helper 拒绝加载与当前清单不一致的内容；跨人工等待轮次的不可变版本快照尚未实现。
 
 这属于平台调用约束，不是操作系统安全边界。Agent 在现有 TRAE 沙箱权限内仍可能访问其他文件；真实隔离能力必须单独验证。PoC 不支持动态安装 Skill。
 
