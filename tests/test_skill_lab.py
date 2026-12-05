@@ -60,6 +60,7 @@ class SkillLabTests(unittest.TestCase):
             "demo-suite.zip",
             make_zip({
                 "SKILL.md": SKILL.replace("demo-skill", "root-skill"),
+                "references/guide.md": "# Root Skill guide\\n",
                 "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
                 "skills/wiki-query/references/guide.md": "# Query guide\\n",
                 "shared/CONTRACT.md": "# Shared suite contract\\n",
