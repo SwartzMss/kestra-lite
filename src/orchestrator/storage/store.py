@@ -530,7 +530,7 @@ def validate_workflow_tasks(tasks):
                 or not isinstance(message, str) or len(message) > 1000
                 or not isinstance(dependencies, list) or len(dependencies) != 1
                 or not isinstance(dependencies[0], str) or dependencies[0] == task_id):
-                raise ValueError(f"Approval '{task_id}' 必须依赖一个 Skill Task，名称和确认消息须有效。")
+                raise ValueError(f"Approval '{task_id}' 必须依赖一个 Skill Task 或 Agent Task，名称和确认消息须有效。")
             normalized.append({"id": task_id, "name": raw_name.strip(), "type": "approval",
                                "depends_on": dependencies, "message": message})
             continue
