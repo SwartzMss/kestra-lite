@@ -710,6 +710,8 @@ class SkillLabTests(unittest.TestCase):
         self.assertEqual(optimizer["status"], "queued")
         self.assertEqual(optimizer["review_id"], review_id)
         status = skill_lab.get_session_status(session["session_id"])
+        self.assertIn("review_status", status)
+        self.assertIn("optimization", status)
         status_item = next(item for item in status["suite_skills"] if item["id"] == selected["id"])
         self.assertEqual(status_item["optimization"]["status"], "queued")
 
