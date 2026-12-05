@@ -313,7 +313,7 @@ async def import_skill_lab(
 
 @app.get("/skill-lab/{session_id}")
 def skill_lab_session_page(request: Request, session_id: str):
-    skill_path = request.query_params.get("skill")
+    skill_path = request.query_params.get("skill") if "query_string" in request.scope else None
     try:
         detail = skill_lab.get_session_detail(session_id, skill_path=skill_path)
     except (FileNotFoundError, ValueError) as error:
