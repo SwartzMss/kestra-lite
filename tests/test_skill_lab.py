@@ -147,6 +147,42 @@ class SkillLabTests(unittest.TestCase):
                 {"sources": {"SKILL.md": SKILL}, "truncated": []},
             )
 
+    def test_optimizer_rejects_case_insensitive_collision_with_existing_files(self):
+        session = self.import_demo()
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        proposal = {
+            "changes": [{
+                "path": "References/guide.md",
+                "reason": "rewrite",
+                "content": "# Updated guide\\n",
+            }],
+        }
+        with self.assertRaisesRegex(ValueError, "大小写冲突"):
+            skill_lab._validate_proposal_targets(
+                proposal, working,
+                {
+                    "sources": {
+                        "SKILL.md": SKILL,
+                        "references/guide.md": "# Guide\\n\\nReference content.\\n",
+                    },
+                    "truncated": [],
+                },
+            )
+
+    def test_optimizer_rejects_file_directory_conflicts_in_proposals(self):
+        session = self.import_demo()
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        proposal = {
+            "changes": [
+                {"path": "new-resource", "reason": "add file", "content": "text"},
+                {"path": "new-resource/child.md", "reason": "add child", "content": "text"},
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "文件与目录路径冲突"):
+            skill_lab._validate_proposal_targets(
+                proposal, working, {"sources": {}, "truncated": []},
+            )
+
     def test_apply_optimization_changes_working_copy_but_preserves_original(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])

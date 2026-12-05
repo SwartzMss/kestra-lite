@@ -421,20 +421,62 @@ def _optimizer_context(snapshot):
 
 
 def _validate_proposal_targets(proposal, working, context):
-    """Prevent edits to binary, sensitive, skipped, or truncated existing files."""
+    """Reject edits that are unsafe or non-portable across case-insensitive filesystems."""
     supplied = set(context.get("sources", {}))
     truncated = set(context.get("truncated", []))
     editable = {path.casefold() for path in supplied - truncated}
+
+    existing_paths = {}
+    for path in working.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"Skill 工作副本中不能包含符号链接：{path.relative_to(working)}")
+        relative = path.relative_to(working).as_posix()
+        key = relative.casefold()
+        previous = existing_paths.get(key)
+        if previous is not None and previous != relative:
+            raise ValueError(f"现有文件树存在大小写冲突：{previous} / {relative}")
+        existing_paths[key] = relative
+
+    proposal_paths = []
     for item in proposal["changes"]:
         relative = _safe_relative_path(item["path"])
+        relative_text = relative.as_posix()
+        key = relative_text.casefold()
+        proposal_paths.append(key)
+
+        parent = PurePosixPath()
+        for part in relative.parts[:-1]:
+            parent = parent / part
+            parent_text = parent.as_posix()
+            existing_parent = existing_paths.get(parent_text.casefold())
+            if existing_parent is None:
+                continue
+            if existing_parent != parent_text:
+                raise ValueError(
+                    f"优化目标与现有目录存在大小写冲突：{parent_text} / {existing_parent}"
+                )
+            if not working.joinpath(*parent.parts).is_dir():
+                raise ValueError(f"优化目标的父路径已被文件占用：{parent_text}")
+
+        existing = existing_paths.get(key)
         target = working.joinpath(*relative.parts)
-        if target.exists():
+        if existing is not None:
+            if existing != relative_text:
+                raise ValueError(
+                    f"优化目标与现有路径存在大小写冲突：{relative_text} / {existing}"
+                )
             if target.is_symlink() or not target.is_file():
                 raise ValueError(f"优化目标不是普通文件：{item['path']}")
-            if relative.as_posix().casefold() not in editable:
+            if key not in editable:
                 raise ValueError(
                     f"Optimizer 不能修改未提供完整文本的文件（可能是二进制、敏感或已截断文件）：{item['path']}"
                 )
+        elif any(existing_key.startswith(key + "/") for existing_key in existing_paths):
+            raise ValueError(f"优化目标与现有目录冲突：{relative_text}")
+
+    for key in proposal_paths:
+        if any(other.startswith(key + "/") for other in proposal_paths if other != key):
+            raise ValueError(f"Optimizer 提案存在文件与目录路径冲突：{key}")
 
 
 def _parse_optimizer_result(raw):
