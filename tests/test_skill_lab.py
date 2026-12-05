@@ -415,6 +415,41 @@ class SkillLabTests(unittest.TestCase):
         working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
         self.assertEqual(metadata["review_digest"], skill_lab._tree_digest(working))
 
+    def test_suite_reviews_are_independent_per_skill(self):
+        archive = make_zip({
+            "suite/one/SKILL.md": SKILL.replace("demo-skill", "one"),
+            "suite/two/SKILL.md": SKILL.replace("demo-skill", "two"),
+        })
+        session = skill_lab.import_skill_zip("suite.zip", archive)
+        with patch.object(skill_lab.skill_review, "start_review", side_effect=["review-one", "review-two"]) as start:
+            self.assertEqual(skill_lab.start_review(session["session_id"], "one"), "review-one")
+            self.assertEqual(skill_lab.start_review(session["session_id"], "two"), "review-two")
+        self.assertEqual(start.call_count, 2)
+        first_args, first_kwargs = start.call_args_list[0]
+        second_args, second_kwargs = start.call_args_list[1]
+        self.assertEqual(first_args[0], "one")
+        self.assertTrue(first_args[1].endswith("/one/SKILL.md"))
+        self.assertEqual(second_args[0], "two")
+        self.assertTrue(second_args[1].endswith("/two/SKILL.md"))
+        self.assertEqual(first_kwargs["review_key"], second_kwargs["review_key"])
+        metadata = skill_lab._load_session(session["session_id"])
+        self.assertEqual(metadata["suite_reviews"]["one"]["review_id"], "review-one")
+        self.assertEqual(metadata["suite_reviews"]["two"]["review_id"], "review-two")
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertEqual([item["review"]["id"] if item["review"] else None for item in detail["suite_entries"]], [None, None])
+
+    def test_suite_review_rejects_unknown_skill_and_requires_explicit_selection(self):
+        session = self.import_demo()
+        suite = make_zip({
+            "suite/one/SKILL.md": SKILL.replace("demo-skill", "one"),
+            "suite/two/SKILL.md": SKILL.replace("demo-skill", "two"),
+        })
+        session = skill_lab.import_skill_zip("suite.zip", suite)
+        with self.assertRaisesRegex(ValueError, "请指定"):
+            skill_lab.start_review(session["session_id"])
+        with self.assertRaisesRegex(ValueError, "不属于当前套件"):
+            skill_lab.start_review(session["session_id"], "not-in-suite")
+
     def test_review_and_apply_do_not_race_with_optimizer_or_review(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])

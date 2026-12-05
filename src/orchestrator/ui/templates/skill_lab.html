@@ -52,10 +52,29 @@
           {% if item.validation.findings %}
           <ul class="lab-findings">{% for finding in item.validation.findings %}<li><span class="lab-finding-icon {{ finding.severity }}">{{ icon('error' if finding.severity == 'error' else 'clock' if finding.severity == 'warning' else 'file') }}</span><span>{{ finding.message }}</span><small class="{{ finding.severity }}">{{ finding.severity }}</small></li>{% endfor %}</ul>
           {% endif %}
+          <div class="lab-suite-review">
+            <div class="lab-suite-review-actions">
+              {% if item.review and item.review.status in ["queued", "running"] %}
+              <span class="state waiting"><span class="state-dot"></span>AI Review 进行中</span>
+              {% else %}
+              <form method="post" action="/skill-lab/{{ session.session_id }}/skills/{{ item.name }}/review">
+                <input type="hidden" name="token" value="{{ csrf }}">
+                <button type="submit" class="ghost">{{ icon('brain') }} {% if item.review %}重新 AI Review{% else %}AI Review{% endif %}</button>
+              </form>
+              {% endif %}
+              {% if item.review and not item.review_is_current %}
+              <span class="muted">工作副本已变化，审查结果已过期</span>
+              {% endif %}
+            </div>
+            {% if item.review %}
+            {% set review = item.review %}
+            {% include "skill_review_report.html" %}
+            {% endif %}
+          </div>
         </article>
         {% endfor %}
       </div>
-      <p class="muted">当前版本支持套件导入、逐个静态检查和完整导出；逐项 AI Review 与 Optimizer 暂不支持。</p>
+      <p class="muted">每个 Skill 均可独立进行只读 AI Review；Optimizer 将在后续阶段接入。</p>
     </div>
     {% endif %}
     <div class="lab-session-actions">

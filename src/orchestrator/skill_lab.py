@@ -1038,9 +1038,17 @@ def get_session_detail(session_id):
                 relative = _safe_relative_path(relative_path)
                 skill_root = working.joinpath(*relative.parts)
             validation_item = validate_skill_directory(skill_root, skill_name=item["name"])
+            review_record = (metadata.get("suite_reviews") or {}).get(item["name"]) or {}
+            item_review = store.get_skill_review(review_record.get("review_id")) if review_record.get("review_id") else None
+            if item_review and item_review.get("skill_name") != f"skill-lab:{session_id}":
+                item_review = None
+            if item_review:
+                item_review.pop("skill_path", None)
             suite_entries.append({
                 "name": item["name"], "path": item["path"],
                 "entrypoint": item["entrypoint"], "validation": validation_item,
+                "review": item_review,
+                "review_is_current": bool(item_review and review_record.get("review_digest") == _tree_digest(skill_root)),
             })
         validation = {
             "status": ("failed" if any(x["validation"]["status"] == "failed" for x in suite_entries)
@@ -1091,9 +1099,18 @@ def get_session_status(session_id):
     review = store.get_skill_review(metadata.get("review_id")) if metadata.get("review_id") else None
     if review and review.get("skill_name") != f"skill-lab:{session_id}":
         review = None
+    suite_reviews = {}
+    if metadata.get("package_type") == "suite":
+        for skill_name, record in (metadata.get("suite_reviews") or {}).items():
+            item_review = store.get_skill_review(record.get("review_id")) if record.get("review_id") else None
+            suite_reviews[skill_name] = {
+                "review_id": record.get("review_id", ""),
+                "status": item_review.get("status", "") if item_review else "",
+            }
     return {
         "session_id": session_id,
         "review_status": review.get("status") if review else "",
+        "suite_reviews": suite_reviews,
         "optimization": {
             "job_id": optimizer.get("job_id", ""),
             "status": optimizer.get("status", ""),
@@ -1121,20 +1138,50 @@ def export_skill_zip(session_id):
     return target, f"{metadata['skill_name']}.zip"
 
 
-def start_review(session_id):
+def start_review(session_id, skill_name=None):
     with _LOCK:
         metadata = _load_session(session_id)
         _directory, _original, working = _session_dirs(metadata)
+        review_key = f"skill-lab:{session_id}"
+        if metadata.get("package_type") == "suite":
+            if not isinstance(skill_name, str) or not skill_name:
+                raise ValueError("请指定需要审查的 Skill。")
+            item = next((entry for entry in metadata.get("skills", []) if entry["name"] == skill_name), None)
+            if item is None:
+                raise ValueError("指定的 Skill 不属于当前套件。")
+            relative_path = item.get("path", ".")
+            if relative_path == ".":
+                skill_root = working
+            else:
+                relative = _safe_relative_path(relative_path)
+                skill_root = working.joinpath(*relative.parts)
+            if skill_root.is_symlink() or not skill_root.is_dir():
+                raise FileNotFoundError("Skill 工作目录不存在。")
+            reviews = metadata.setdefault("suite_reviews", {})
+            record = reviews.get(skill_name) or {}
+            current_id = record.get("review_id")
+            current = store.get_skill_review(current_id) if current_id else None
+            if current and current.get("skill_name") == review_key and current.get("status") in {"queued", "running"}:
+                return current_id
+            review_id = skill_review.start_review(
+                skill_name, str(skill_root / "SKILL.md"), review_key=review_key,
+            )
+            reviews[skill_name] = {
+                "review_id": review_id,
+                "review_digest": _tree_digest(skill_root),
+            }
+            _save_session(metadata)
+            return review_id
+
         optimizer = metadata.get("optimization") or {}
         if optimizer.get("status") in {"queued", "running"}:
             raise ValueError("Optimizer 正在读取工作副本，请等待优化方案生成完成后再发起 AI Review。")
         current_id = metadata.get("review_id")
         current = store.get_skill_review(current_id) if current_id else None
-        if current and current.get("skill_name") == f"skill-lab:{session_id}" and current.get("status") in {"queued", "running"}:
+        if current and current.get("skill_name") == review_key and current.get("status") in {"queued", "running"}:
             return current_id
         review_id = skill_review.start_review(
-            metadata["skill_name"], str(working / "SKILL.md"),
-            review_key=f"skill-lab:{session_id}",
+            metadata["skill_name"], str(working / "SKILL.md"), review_key=review_key,
         )
         metadata["review_id"] = review_id
         metadata["review_digest"] = _tree_digest(working)
