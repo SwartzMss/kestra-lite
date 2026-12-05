@@ -765,7 +765,14 @@ def recover_interrupted_jobs():
             except (OSError, ValueError, KeyError):
                 continue
             interrupted = False
-            working = path / "working" / metadata["skill_name"]
+            skill_name = metadata.get("skill_name")
+            if (
+                not isinstance(skill_name, str)
+                or not SKILL_NAME_RE.fullmatch(skill_name)
+                or is_windows_reserved_component(skill_name)
+            ):
+                continue
+            working = path / "working" / skill_name
             try:
                 if _recover_apply_transaction(metadata, working):
                     recovered += 1
