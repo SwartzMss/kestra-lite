@@ -154,6 +154,25 @@ class AgentTaskSkillTests(unittest.TestCase):
         self.assertEqual(nested["parent_id"], skill_call_id)
         self.assertEqual(nested["status"], "cancelled")
 
+    def test_execution_cancellation_closes_running_skill_calls(self):
+        skill_call_id = store.record_agent_event(self.execution_id, {
+            "event": "skill_started",
+            "task_run_id": self.task["id"],
+            "step_id": "cancel-me",
+            "name": "skill-a",
+        })
+        with store.connection(write=True) as db:
+            db.execute(
+                "UPDATE executions SET status = 'cancelling' WHERE id = ?",
+                (self.execution_id,),
+            )
+        store.finish_cancel_execution(
+            self.execution_id, self.execution["root_task_run_id"]
+        )
+        rows = store.get_task_runs(self.execution_id)
+        call = next(row for row in rows if row["id"] == skill_call_id)
+        self.assertEqual(call["status"], "cancelled")
+
     def test_agent_task_rejects_duplicate_active_skill_call_ids(self):
         event = {
             "event": "skill_started",
