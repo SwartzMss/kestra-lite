@@ -23,4 +23,4 @@ where = ["src"]
 include = ["orchestrator*"]
 
 [tool.setuptools.package-data]
-orchestrator = ["ui/templates/*.html", "ui/static/*.css", "ui/static/*.js", "ui/static/*.svg"]
+orchestrator = ["resources/*.md", "ui/templates/*.html", "ui/static/*.css", "ui/static/*.js", "ui/static/*.svg"]
