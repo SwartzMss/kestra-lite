@@ -453,8 +453,10 @@ class SkillLabTests(unittest.TestCase):
         ])
         self.assertTrue(all(item["review_is_current"] for item in detail["suite_entries"]))
         self.assertFalse(detail["suite_review_active"])
-        changed = self.root / "skill-lab" / session["session_id"] / "working" / "suite" / "one" / "SKILL.md"
-        changed.write_text(SKILL + "\\nChanged.\\n", encoding="utf-8")
+        metadata = skill_lab._load_session(session["session_id"])
+        _directory, _original, working = skill_lab._session_dirs(metadata)
+        changed = working / "suite" / "one" / "SKILL.md"
+        changed.write_text(SKILL + "\nChanged.\n", encoding="utf-8")
         detail = skill_lab.get_session_detail(session["session_id"])
         self.assertFalse(detail["suite_entries"][0]["review_is_current"])
         self.assertTrue(detail["suite_entries"][1]["review_is_current"])
