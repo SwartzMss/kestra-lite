@@ -18,8 +18,12 @@ class AgentSkillRegistryTests(unittest.TestCase):
         self.skill_dir = self.home / ".trae" / "skills" / "demo-skill"
         self.skill_dir.mkdir(parents=True)
         self.skill_file = self.skill_dir / "SKILL.md"
-        self.markdown = "# Demo Skill\n\nUse the reference before writing.\n"
-        self.skill_file.write_text(self.markdown, encoding="utf-8")
+        self.skill_file.write_text(
+            "# Demo Skill\n\nUse the reference before writing.\n",
+            encoding="utf-8",
+        )
+        # Compare against exact on-disk bytes; Windows text mode writes CRLF.
+        self.markdown = self.skill_file.read_bytes().decode("utf-8-sig")
         (self.skill_dir / "references").mkdir()
         (self.skill_dir / "references" / "guide.md").write_text(
             "# Guide\n\nA local Skill resource.\n", encoding="utf-8"
