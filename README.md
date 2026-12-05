@@ -110,6 +110,8 @@ ZIP 解压、静态检查、Diff 和导出均在本地完成。AI Review 和优�
 
 会话保留策略：有效会话不会按时间或数量自动过期，避免平台擅自删除尚未导出的内容。可在会话详情页主动删除；删除会同时清理原始包、工作副本、导出 ZIP 和该会话的 AI Review 历史。AI Review 或 Optimizer 仍在运行时禁止删除。进程异常中断的删除会通过暂存目录在下次启动时继续清理。
 
+Skill Lab 首页实时统计当前会话数和文件大小，并展示累计回收空间、待清理空间及最近清理记录。会话详情页按原始副本、工作副本、导出 ZIP 和 AI Review 临时文件展示空间明细。清理记录仅保留 Skill 名称、来源文件名、时间和回收字节数，不保留已删除的 Skill 内容。
+
 ## 适配现有 Skill
 
 仓库提供 [kestra-skill-optimizer](examples/skills/kestra-skill-optimizer)，用于检查并适配现有 Skill，使其符合 Kestra Lite 的执行约定。将整个目录复制到运行账号的用户级 Skill 目录后，即可通过 Agent 调用它来优化其他 Skill。
