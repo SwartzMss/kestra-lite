@@ -45,6 +45,8 @@ SENSITIVE_PATTERNS = (
 BINARY_SUFFIXES = {
     ".7z", ".a", ".avi", ".bin", ".class", ".dll", ".dylib", ".exe",
     ".gif", ".gz", ".ico", ".jpeg", ".jpg", ".mp3", ".mp4", ".o",
+    ".doc", ".docx", ".db", ".sqlite", ".sqlite3", ".apk", ".jar", ".wasm",
+    ".otf", ".ttf", ".ppt", ".pptx", ".psd", ".ai", ".xls", ".xlsx",
     ".pdf", ".png", ".so", ".tar", ".webp", ".woff", ".woff2", ".zip",
 }
 _LOCK = threading.RLock()
@@ -410,6 +412,23 @@ def _optimizer_context(snapshot):
     }, ensure_ascii=False)
 
 
+def _validate_proposal_targets(proposal, working, context):
+    """Prevent edits to binary, sensitive, skipped, or truncated existing files."""
+    supplied = set(context.get("sources", {}))
+    truncated = set(context.get("truncated", []))
+    editable = {path.casefold() for path in supplied - truncated}
+    for item in proposal["changes"]:
+        relative = _safe_relative_path(item["path"])
+        target = working.joinpath(*relative.parts)
+        if target.exists():
+            if target.is_symlink() or not target.is_file():
+                raise ValueError(f"优化目标不是普通文件：{item['path']}")
+            if relative.as_posix().casefold() not in editable:
+                raise ValueError(
+                    f"Optimizer 不能修改未提供完整文本的文件（可能是二进制、敏感或已截断文件）：{item['path']}"
+                )
+
+
 def _parse_optimizer_result(raw):
     try:
         value = json.loads(raw)
@@ -500,6 +519,7 @@ def _run_optimizer(session_id, job_id, base_digest):
         snapshot = Path(tempfile.mkdtemp(prefix=f".optimizer-{job_id}-", dir=directory))
         skill_review._snapshot_skill(working, snapshot)
         context = _optimizer_context(snapshot)
+        context_data = json.loads(context)
         prompt = (
             "你正在 Kestra Lite Skill Lab 中运行内置 kestra-skill-optimizer。\n"
             "以下是该 Optimizer 的完整规范：\n"
@@ -530,10 +550,7 @@ def _run_optimizer(session_id, job_id, base_digest):
         proposal = _parse_optimizer_result(raw)
         if _tree_digest(working) != base_digest:
             raise RuntimeError("生成优化方案期间工作副本发生变化，请重新生成方案。")
-        for item in proposal["changes"]:
-            target = working.joinpath(*PurePosixPath(item["path"]).parts)
-            if target.exists() and (target.is_symlink() or not target.is_file()):
-                raise ValueError(f"优化目标不是普通文件：{item['path']}")
+        _validate_proposal_targets(proposal, working, context_data)
         with _LOCK:
             current = _load_session(session_id)
             optimizer = current.get("optimization") or {}
