@@ -195,6 +195,21 @@ class SkillLabTests(unittest.TestCase):
             )
             self.assertIn("demo-skill/references/guide.md", archive.namelist())
 
+    def test_startup_recovers_optimizer_jobs_interrupted_by_restart(self):
+        session = self.import_demo()
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["optimization"] = {
+            "job_id": "interrupted",
+            "status": "running",
+            "applied": False,
+        }
+        skill_lab._save_session(metadata)
+
+        self.assertEqual(skill_lab.recover_interrupted_jobs(), 1)
+        recovered = skill_lab._load_session(session["session_id"])
+        self.assertEqual(recovered["optimization"]["status"], "failed")
+        self.assertIn("重启", recovered["optimization"]["error"])
+
     def test_skill_lab_routes_are_registered(self):
         paths = {route.path for route in web.app.routes}
         self.assertIn("/skill-lab", paths)
