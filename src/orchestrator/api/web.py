@@ -632,6 +632,7 @@ def receive_agent_event(
             return {"accepted": True, "artifact_id": artifact_id}
         if event.event not in {
             "step_started", "step_completed", "step_failed",
+            "skill_started", "skill_completed", "skill_failed",
             "log", "message",
         }:
             raise HTTPException(422, "不支持的 Agent event 类型。")
