@@ -414,24 +414,149 @@
         timeout.min = "1"; timeout.max = "86400"; timeout.step = "1"; timeout.placeholder = "不限制";
         field(card, "超时（秒，选填）", timeout, task.id + "-timeout");
       } else if (task.type === "agent") {
-        const select = element("select");
-        select.multiple = true;
-        select.size = Math.min(Math.max(skills.length, 4), 8);
+        task.skills = Array.isArray(task.skills) ? [...task.skills] : [];
+        const picker = element("div", undefined, "agent-skill-picker");
+        const search = element("input");
+        search.type = "search";
+        search.placeholder = "搜索 Skill 名称或简介";
+        search.autocomplete = "off";
+        search.id = task.id + "-skills-search";
+        search.setAttribute("aria-label", "搜索可用 Skill");
+
+        const searchLabel = element("label", undefined, "agent-skill-search");
+        searchLabel.append(element("span", "搜索 Skill"), search);
+        const toolbar = element("div", undefined, "agent-skill-picker-toolbar");
+        const actions = element("div", undefined, "agent-skill-picker-actions");
+        let visibleUnselected = [];
+        const selectVisible = button("全选当前结果", "选择当前搜索结果中的全部 Skill（最多 10 个）", () => {
+          if (task.skills.length + visibleUnselected.length > 10) return;
+          task.skills = [...task.skills, ...visibleUnselected];
+          updatePicker();
+          updateViews();
+        });
+        const clear = button("清空已选", "取消所有已选择的 Skill", () => {
+          task.skills = [];
+          updatePicker();
+          updateViews();
+        });
+        selectVisible.classList.add("agent-skill-select-all");
+        clear.classList.add("agent-skill-clear");
+        actions.append(selectVisible, clear);
+        toolbar.append(searchLabel, actions);
+        picker.append(toolbar);
+
+        const meta = element("div", undefined, "agent-skill-picker-meta");
+        const count = element("strong", "已选择 0 / 10", "agent-skill-count");
+        count.setAttribute("aria-live", "polite");
+        const resultCount = element("span", "当前显示 0 个");
+        meta.append(count, resultCount);
+        picker.append(meta);
+
+        const selectedArea = element("div", undefined, "agent-skill-selected");
+        selectedArea.append(element("span", "已选 Skill", "agent-skill-selected-label"));
+        const selectedItems = element("div", undefined, "agent-skill-selected-items");
+        selectedItems.setAttribute("role", "list");
+        selectedArea.append(selectedItems);
+        picker.append(selectedArea);
+
+        const list = element("div", undefined, "agent-skill-list");
+        list.setAttribute("role", "group");
+        list.setAttribute("aria-label", "可用 Skill");
+        const empty = element("p", "没有匹配的 Skill。", "agent-skill-empty muted");
+        empty.hidden = true;
+        const optionRows = [];
         skills.forEach(skill => {
           const definition = skillDefinitions.get(skill) || {};
           const description = typeof definition.description === "string" ? definition.description.trim() : "";
-          select.append(new Option(description ? skill + " — " + description.slice(0, 100) : skill, skill));
+          const label = element("label", undefined, "agent-skill-option");
+          const checkbox = element("input");
+          checkbox.type = "checkbox";
+          checkbox.value = skill;
+          checkbox.checked = task.skills.includes(skill);
+          checkbox.setAttribute("aria-label", skill);
+          const copy = element("span", undefined, "agent-skill-option-copy");
+          copy.append(
+            element("strong", skill, "agent-skill-option-name"),
+            element("small", description || "暂无简介", "agent-skill-option-description")
+          );
+          label.append(checkbox, copy);
+          list.append(label);
+          optionRows.push({skill, description, label, checkbox});
+          checkbox.addEventListener("change", () => {
+            if (checkbox.checked) {
+              if (task.skills.length >= 10) {
+                checkbox.checked = false;
+                hint.textContent = "最多选择 10 个 Skill；请先移除已选项，再选择其他 Skill。";
+                return;
+              }
+              if (!task.skills.includes(skill)) task.skills.push(skill);
+            } else {
+              task.skills = task.skills.filter(item => item !== skill);
+            }
+            updatePicker();
+            updateViews();
+          });
         });
-        for (const selected of task.skills || []) {
-          if (!skills.includes(selected)) select.append(new Option(selected + "（不可用）", selected));
+        picker.append(list, empty);
+        const hint = element(
+          "small",
+          "最多选择 10 个 Skill。Agent 会根据任务目标自行决定是否调用以及调用顺序。",
+          "agent-skill-picker-help muted"
+        );
+        hint.setAttribute("aria-live", "polite");
+        picker.append(hint);
+
+        function updatePicker() {
+          const query = search.value.trim().toLocaleLowerCase();
+          let visible = 0;
+          visibleUnselected = [];
+          for (const option of optionRows) {
+            const matches = !query || (option.skill + " " + option.description).toLocaleLowerCase().includes(query);
+            option.label.hidden = !matches;
+            if (matches) {
+              visible += 1;
+              if (!task.skills.includes(option.skill)) visibleUnselected.push(option.skill);
+            }
+            option.checkbox.checked = task.skills.includes(option.skill);
+          }
+          empty.hidden = visible > 0;
+          empty.textContent = skills.length ? "没有匹配的 Skill。" : "没有可用的 Skill。";
+          count.textContent = "已选择 " + task.skills.length + " / 10";
+          resultCount.textContent = "当前显示 " + visible + " 个";
+          selectedItems.replaceChildren();
+          if (!task.skills.length) {
+            selectedItems.append(element("span", "尚未选择", "muted"));
+          } else {
+            for (const selected of task.skills) {
+              const chip = element("span", undefined, "agent-skill-chip");
+              chip.setAttribute("role", "listitem");
+              chip.append(element("span", skills.includes(selected) ? selected : selected + "（不可用）"));
+              const remove = button("×", "移除 " + selected, () => {
+                task.skills = task.skills.filter(item => item !== selected);
+                updatePicker();
+                updateViews();
+              });
+              remove.classList.add("agent-skill-remove");
+              chip.append(remove);
+              selectedItems.append(chip);
+            }
+          }
+          const exceedsLimit = task.skills.length + visibleUnselected.length > 10;
+          selectVisible.disabled = visibleUnselected.length === 0 || exceedsLimit;
+          selectVisible.title = exceedsLimit
+            ? "当前结果超过剩余可选数量，请缩小搜索范围后再全选。"
+            : "选择当前搜索结果中的全部未选 Skill";
+          clear.disabled = task.skills.length === 0;
+          hint.textContent = exceedsLimit
+            ? "当前搜索结果有 " + visibleUnselected.length + " 个未选 Skill，但只剩 " + (10 - task.skills.length) + " 个名额。请缩小搜索范围后再全选。"
+            : "最多选择 10 个 Skill。Agent 会根据任务目标自行决定是否调用以及调用顺序。";
         }
-        [...select.options].forEach(option => { option.selected = (task.skills || []).includes(option.value); });
-        select.addEventListener("change", () => {
-          task.skills = [...select.selectedOptions].map(option => option.value);
-          refresh();
-        });
-        field(card, "允许 Agent 调用的 Skill（多选）", select, task.id + "-skills");
-        card.append(element("small", "Agent 只能调用这里选中的 Skill；最多 10 个。", "muted"));
+        search.addEventListener("input", updatePicker);
+        updatePicker();
+        const skillField = element("fieldset", undefined, "field agent-skill-field");
+        skillField.id = task.id + "-skills";
+        skillField.append(element("legend", "允许 Agent 调用的 Skill"), picker);
+        card.append(skillField);
         const prompt = input(task, "prompt", "textarea", 20000);
         prompt.placeholder = "描述目标，让 Agent 自主决定调用哪些 Skill 及其顺序";
         field(card, "任务目标", prompt, task.id + "-prompt");
