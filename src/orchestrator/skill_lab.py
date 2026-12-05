@@ -307,29 +307,164 @@ def _session_dirs(metadata):
     return directory, original, working
 
 
-def list_sessions(limit=30):
+def _directory_size(directory):
+    if directory.is_symlink() or not directory.is_dir():
+        return 0
+    total = 0
+    pending = [directory]
+    while pending:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def _format_bytes(size):
+    value = max(0, int(size))
+    if value < 1024:
+        return f"{value} B"
+    for unit in ("KiB", "MiB", "GiB", "TiB"):
+        value /= 1024
+        if value < 1024 or unit == "TiB":
+            return f"{value:.1f} {unit}"
+    return f"{value:.1f} TiB"
+
+
+def _session_storage(session_id, directory=None):
+    directory = directory or _session_path(session_id)
+    original_bytes = _directory_size(directory / "original")
+    working_bytes = _directory_size(directory / "working")
+    exports_bytes = _directory_size(directory / "exports")
+    session_bytes = _directory_size(directory)
+    other_bytes = max(0, session_bytes - original_bytes - working_bytes - exports_bytes)
+    review_ids = store.list_skill_review_ids(f"skill-lab:{session_id}")
+    review_bytes = skill_review.review_workspace_size(review_ids)
+    result = {
+        "original_bytes": original_bytes,
+        "working_bytes": working_bytes,
+        "exports_bytes": exports_bytes,
+        "other_bytes": other_bytes,
+        "session_bytes": session_bytes,
+        "review_bytes": review_bytes,
+        "total_bytes": session_bytes + review_bytes,
+    }
+    for key, value in tuple(result.items()):
+        if key.endswith("_bytes"):
+            result[key.removesuffix("_bytes") + "_label"] = _format_bytes(value)
+    return result
+
+
+def _collect_sessions():
     root = _root()
     sessions = []
     for path in root.iterdir():
-        if not path.is_dir() or not SESSION_ID_RE.fullmatch(path.name):
+        if path.is_symlink() or not path.is_dir() or not SESSION_ID_RE.fullmatch(path.name):
             continue
         try:
             metadata = _load_session(path.name)
+            storage = _session_storage(path.name, path)
             sessions.append({
                 "session_id": metadata["session_id"],
                 "skill_name": metadata["skill_name"],
                 "source_filename": metadata.get("source_filename", ""),
                 "created_at": metadata.get("created_at", ""),
                 "optimization_status": (metadata.get("optimization") or {}).get("status", ""),
+                "storage_bytes": storage["total_bytes"],
+                "storage_label": storage["total_label"],
             })
         except (OSError, ValueError, KeyError):
             continue
     sessions.sort(key=lambda item: item["created_at"], reverse=True)
+    return sessions
+
+
+def list_sessions(limit=30):
+    sessions = _collect_sessions()
     return sessions[:max(1, min(int(limit), 100))]
 
 
+def get_dashboard(limit=30):
+    sessions = _collect_sessions()
+    cleanup = store.skill_lab_cleanup_summary()
+    records = store.list_skill_lab_cleanup_records(limit=10)
+    for record in records:
+        record["reclaimed_label"] = _format_bytes(record["reclaimed_bytes"])
+        if record["status"] == "pending":
+            record["reclaimed_label"] = "预计回收 " + record["reclaimed_label"]
+        record["status_label"] = "清理中" if record["status"] == "pending" else "已完成"
+        record["displayed_at"] = record["completed_at"] or record["requested_at"]
+    active_bytes = sum(item["storage_bytes"] for item in sessions)
+    storage = {
+        "session_count": len(sessions),
+        "active_bytes": active_bytes,
+        "active_label": _format_bytes(active_bytes),
+        "reclaimed_bytes": cleanup["reclaimed_bytes"],
+        "reclaimed_label": _format_bytes(cleanup["reclaimed_bytes"]),
+        "cleanup_count": cleanup["cleanup_count"],
+        "pending_bytes": cleanup["pending_bytes"],
+        "pending_label": _format_bytes(cleanup["pending_bytes"]),
+        "pending_count": cleanup["pending_count"],
+    }
+    return {
+        "sessions": sessions[:max(1, min(int(limit), 100))],
+        "storage": storage,
+        "cleanup_records": records,
+    }
+
+
+def _finish_session_deletion(session_id, tombstone):
+    review_key = f"skill-lab:{session_id}"
+    review_ids = store.skill_review_ids_if_idle(review_key)
+    if review_ids is None or not skill_review.cleanup_review_workspaces(review_ids):
+        return "blocked"
+    if not store.delete_skill_reviews_if_idle(review_key):
+        return "blocked"
+    shutil.rmtree(tombstone, ignore_errors=True)
+    if tombstone.exists():
+        return "files_pending"
+    store.complete_skill_lab_cleanup(session_id)
+    return "completed"
+
+
+def _restore_session_after_delete_failure(directory, tombstone, session_id):
+    if tombstone.exists() and not directory.exists():
+        try:
+            tombstone.rename(directory)
+        except OSError:
+            return False
+    if directory.is_dir() and not directory.is_symlink():
+        store.cancel_skill_lab_cleanup(session_id)
+        return True
+    return False
+
+
+def _load_tombstone_metadata(tombstone, session_id):
+    metadata_path = tombstone / "session.json"
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        return None
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(metadata, dict) or metadata.get("session_id") != session_id:
+        return None
+    return metadata
+
+
 def delete_session(session_id):
-    """Delete one idle Skill Lab session and its associated files and review history."""
+    """Delete one idle Skill Lab session and persist its reclaimed-space record."""
     with _LOCK:
         metadata = _load_session(session_id)
         optimizer = metadata.get("optimization") or {}
@@ -339,51 +474,101 @@ def delete_session(session_id):
         review_key = f"skill-lab:{session_id}"
         review_ids = store.skill_review_ids_if_idle(review_key)
         if review_ids is None:
-            raise ValueError("AI Review 正在运行，请等待审查完成后再删除会话。")
+            raise ValueError("AI Review 正在运行，请等待任务完成后再删除会话。")
 
         directory = _session_path(session_id)
         tombstone = _root() / f".deleting-{session_id}"
         if tombstone.exists():
             raise ValueError("该 Skill Lab 会话正在清理，请稍后重试。")
 
-        # Rename first so the session disappears atomically from the visible list.
-        # A tombstone is recoverable after a process crash.
-        directory.rename(tombstone)
+        cleanup_record = store.begin_skill_lab_cleanup(
+            session_id,
+            metadata["skill_name"],
+            metadata.get("source_filename", ""),
+            metadata.get("created_at", ""),
+            _directory_size(directory),
+            skill_review.review_workspace_size(review_ids),
+        )
+        if not cleanup_record or cleanup_record["status"] != "pending":
+            raise ValueError("该会话已有完成的清理记录，不能重复删除。")
         try:
-            if not skill_review.cleanup_review_workspaces(review_ids):
-                raise ValueError("AI Review 临时文件仍被占用，请稍后重试删除会话。")
-            if not store.delete_skill_reviews_if_idle(review_key):
-                raise ValueError("AI Review 正在运行，请等待审查完成后再删除会话。")
-        except Exception:
-            if tombstone.exists() and not directory.exists():
-                try:
-                    tombstone.rename(directory)
-                except OSError:
-                    pass
+            directory.rename(tombstone)
+        except OSError:
+            store.cancel_skill_lab_cleanup(session_id)
             raise
 
-        # If Windows temporarily holds a file open, startup recovery retries the
-        # tombstone cleanup. The original and working copies are already hidden.
-        shutil.rmtree(tombstone, ignore_errors=True)
-    return True
+        result = _finish_session_deletion(session_id, tombstone)
+        if result == "blocked":
+            if _restore_session_after_delete_failure(directory, tombstone, session_id):
+                raise ValueError("AI Review 临时文件仍被占用，请稍后重试删除会话。")
+        # If the session directory is still locked (notably on Windows), keep the
+        # pending cleanup record and tombstone for startup recovery.
+        return result == "completed"
+
+
+def _recover_session_deletions(root):
+    recovered = 0
+    pending_records = store.list_pending_skill_lab_cleanup_records()
+    pending_ids = {item["session_id"] for item in pending_records}
+
+    for record in pending_records:
+        session_id = record["session_id"]
+        tombstone = root / f".deleting-{session_id}"
+        directory = root / session_id
+        if tombstone.is_symlink() or directory.is_symlink():
+            continue
+        if tombstone.is_dir():
+            if _finish_session_deletion(session_id, tombstone) == "completed":
+                recovered += 1
+        elif tombstone.exists():
+            continue
+        elif directory.is_dir():
+            # The process stopped after writing the intent but before the rename.
+            store.cancel_skill_lab_cleanup(session_id)
+        elif directory.exists():
+            continue
+        else:
+            # The directory was removed before the completion marker was committed.
+            store.complete_skill_lab_cleanup(session_id)
+
+    for path in root.iterdir():
+        match = re.fullmatch(r"\.deleting-([0-9a-f]{32})", path.name)
+        if not match or path.is_symlink() or not path.is_dir():
+            continue
+        session_id = match.group(1)
+        if session_id in pending_ids:
+            continue
+        existing = store.get_skill_lab_cleanup_record(session_id)
+        if existing and existing["status"] == "completed":
+            shutil.rmtree(path, ignore_errors=True)
+            continue
+        metadata = _load_tombstone_metadata(path, session_id)
+        if not metadata:
+            continue
+        review_key = f"skill-lab:{session_id}"
+        review_ids = store.skill_review_ids_if_idle(review_key)
+        if review_ids is None:
+            continue
+        store.begin_skill_lab_cleanup(
+            session_id,
+            metadata.get("skill_name", "unknown"),
+            metadata.get("source_filename", ""),
+            metadata.get("created_at", ""),
+            _directory_size(path),
+            skill_review.review_workspace_size(review_ids),
+        )
+        if _finish_session_deletion(session_id, path) == "completed":
+            recovered += 1
+    return recovered
 
 
 def recover_interrupted_jobs():
-    """Recover interrupted jobs and finish any session deletions left by a crash."""
+    """Recover optimizer jobs and complete interrupted Skill Lab cleanups."""
     root = _root()
     recovered = 0
     with _LOCK:
+        recovered += _recover_session_deletions(root)
         for path in root.iterdir():
-            match = re.fullmatch(r"\.deleting-([0-9a-f]{32})", path.name)
-            if match and not path.is_symlink() and path.is_dir():
-                review_key = f"skill-lab:{match.group(1)}"
-                review_ids = store.skill_review_ids_if_idle(review_key)
-                if review_ids is None or not skill_review.cleanup_review_workspaces(review_ids):
-                    continue
-                if not store.delete_skill_reviews_if_idle(review_key):
-                    continue
-                shutil.rmtree(path, ignore_errors=True)
-                continue
             if path.is_symlink() or not path.is_dir() or not SESSION_ID_RE.fullmatch(path.name):
                 continue
             if not (path / "session.json").is_file():
@@ -839,6 +1024,7 @@ def get_session_detail(session_id):
     }
     return {
         "session": public_session,
+        "storage": _session_storage(session_id, directory),
         "validation": validation,
         "review": review,
         "review_is_current": review_is_current,

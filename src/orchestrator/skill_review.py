@@ -294,13 +294,12 @@ def _run_review(review_id, skill_name, skill_path):
             _ACTIVE.discard(review_id)
 
 
-def cleanup_review_workspaces(review_ids):
-    """Remove temporary workspaces for completed or interrupted review IDs."""
+def _review_workspace_directories(review_ids):
     root = Path(store.DATA) / "skill-reviews"
-    if not root.is_dir() or root.is_symlink():
-        return True
+    if root.is_symlink() or not root.is_dir():
+        return []
     root = root.resolve()
-    complete = True
+    workspaces = []
     for review_id in set(review_ids):
         if (
             not isinstance(review_id, str) or len(review_id) != 32
@@ -312,11 +311,50 @@ def cleanup_review_workspaces(review_ids):
                 continue
             try:
                 workspace.resolve(strict=True).relative_to(root)
-                shutil.rmtree(workspace)
-            except FileNotFoundError:
+            except (OSError, ValueError):
                 continue
-            except OSError:
-                complete = False
+            workspaces.append(workspace)
+    return workspaces
+
+
+def _directory_size(directory):
+    if directory.is_symlink() or not directory.is_dir():
+        return 0
+    total = 0
+    pending = [directory]
+    while pending:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def review_workspace_size(review_ids):
+    return sum(_directory_size(path) for path in _review_workspace_directories(review_ids))
+
+
+def cleanup_review_workspaces(review_ids):
+    """Remove temporary workspaces for completed or interrupted review IDs."""
+    complete = True
+    for workspace in _review_workspace_directories(review_ids):
+        try:
+            shutil.rmtree(workspace)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            complete = False
     return complete
 
 

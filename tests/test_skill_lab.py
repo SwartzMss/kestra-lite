@@ -70,6 +70,112 @@ class SkillLabTests(unittest.TestCase):
         self.assertEqual(detail["validation"]["status"], "passed")
         self.assertIsNone(detail["review"])
 
+    def test_session_storage_reports_directory_breakdown_and_review_workspace(self):
+        session = self.import_demo()
+        session_dir = self.root / "skill-lab" / session["session_id"]
+        export_dir = session_dir / "exports"
+        export_dir.mkdir()
+        (export_dir / "demo-skill.zip").write_bytes(b"exported-package")
+
+        review_id = "1234567890abcdef1234567890abcdef"
+        store.create_skill_review(
+            review_id, f"skill-lab:{session['session_id']}",
+            str(session_dir / "working" / "demo-skill" / "SKILL.md"),
+        )
+        review_workspace = self.root / "skill-reviews" / f"{review_id}-test"
+        review_workspace.mkdir(parents=True)
+        (review_workspace / "snapshot.txt").write_bytes(b"review-snapshot")
+
+        storage = skill_lab.get_session_detail(session["session_id"])["storage"]
+        expected_skill_bytes = len(SKILL.encode("utf-8")) + len(
+            b"# Guide\n\nReference content.\n"
+        )
+
+        self.assertEqual(storage["original_bytes"], expected_skill_bytes)
+        self.assertEqual(storage["working_bytes"], expected_skill_bytes)
+        self.assertEqual(storage["exports_bytes"], len(b"exported-package"))
+        self.assertEqual(storage["review_bytes"], len(b"review-snapshot"))
+        self.assertGreater(storage["other_bytes"], 0)
+        self.assertEqual(
+            storage["total_bytes"],
+            storage["session_bytes"] + storage["review_bytes"],
+        )
+        self.assertTrue(storage["total_label"])
+
+    def test_dashboard_summarizes_active_and_reclaimed_storage(self):
+        session = self.import_demo()
+        session_id = session["session_id"]
+        session_dir = self.root / "skill-lab" / session_id
+        review_id = "abcdef1234567890abcdef1234567890"
+        store.create_skill_review(
+            review_id, f"skill-lab:{session_id}",
+            str(session_dir / "working" / "demo-skill" / "SKILL.md"),
+        )
+        self.assertTrue(store.start_skill_review(review_id))
+        store.finish_skill_review(review_id, {
+            "summary": "completed", "rating": "good", "findings": [],
+        })
+        review_workspace = self.root / "skill-reviews" / f"{review_id}-test"
+        review_workspace.mkdir(parents=True)
+        (review_workspace / "snapshot.txt").write_bytes(b"review-snapshot")
+
+        before = skill_lab.get_session_detail(session_id)["storage"]
+        dashboard = skill_lab.get_dashboard()
+        self.assertEqual(dashboard["storage"]["session_count"], 1)
+        self.assertEqual(dashboard["storage"]["active_bytes"], before["total_bytes"])
+        self.assertEqual(dashboard["sessions"][0]["storage_bytes"], before["total_bytes"])
+
+        self.assertTrue(skill_lab.delete_session(session_id))
+        record = store.get_skill_lab_cleanup_record(session_id)
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(record["session_bytes"], before["session_bytes"])
+        self.assertEqual(record["review_bytes"], before["review_bytes"])
+        self.assertFalse(review_workspace.exists())
+
+        dashboard = skill_lab.get_dashboard()
+        self.assertEqual(dashboard["storage"]["session_count"], 0)
+        self.assertEqual(dashboard["storage"]["active_bytes"], 0)
+        self.assertEqual(dashboard["storage"]["cleanup_count"], 1)
+        self.assertEqual(dashboard["storage"]["reclaimed_bytes"], before["total_bytes"])
+        self.assertEqual(dashboard["cleanup_records"][0]["session_id"], session_id)
+        self.assertEqual(dashboard["cleanup_records"][0]["status_label"], "已完成")
+
+    def test_startup_completes_pending_cleanup_record_after_session_rename(self):
+        session = self.import_demo()
+        session_id = session["session_id"]
+        directory = self.root / "skill-lab" / session_id
+        tombstone = directory.parent / f".deleting-{session_id}"
+        storage = skill_lab.get_session_detail(session_id)["storage"]
+        store.begin_skill_lab_cleanup(
+            session_id, session["skill_name"], session["source_filename"],
+            session["created_at"], storage["session_bytes"], storage["review_bytes"],
+        )
+        directory.rename(tombstone)
+
+        store.recover_interrupted_skill_reviews()
+        skill_lab.recover_interrupted_jobs()
+
+        record = store.get_skill_lab_cleanup_record(session_id)
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(record["session_bytes"], storage["session_bytes"])
+        self.assertEqual(record["review_bytes"], storage["review_bytes"])
+        self.assertFalse(tombstone.exists())
+
+    def test_startup_cancels_cleanup_intent_when_session_was_not_renamed(self):
+        session = self.import_demo()
+        session_id = session["session_id"]
+        directory = self.root / "skill-lab" / session_id
+        storage = skill_lab.get_session_detail(session_id)["storage"]
+        store.begin_skill_lab_cleanup(
+            session_id, session["skill_name"], session["source_filename"],
+            session["created_at"], storage["session_bytes"], storage["review_bytes"],
+        )
+
+        skill_lab.recover_interrupted_jobs()
+
+        self.assertTrue(directory.is_dir())
+        self.assertIsNone(store.get_skill_lab_cleanup_record(session_id))
+
     def test_import_rejects_zip_slip_paths_without_writing_outside_session(self):
         archive = make_zip({
             "../outside.txt": "must not escape",
@@ -402,6 +508,9 @@ class SkillLabTests(unittest.TestCase):
         self.assertFalse(tombstone.exists())
         self.assertFalse(review_workspace.exists())
         self.assertIsNone(store.get_skill_review(review_id))
+        cleanup_record = store.get_skill_lab_cleanup_record(session_id)
+        self.assertEqual(cleanup_record["status"], "completed")
+        self.assertGreater(cleanup_record["reclaimed_bytes"], 0)
 
     def test_startup_recovers_optimizer_jobs_interrupted_by_restart(self):
         session = self.import_demo()
@@ -425,6 +534,10 @@ class SkillLabTests(unittest.TestCase):
         listing = web.skill_lab_page(request)
         self.assertIn("Skill Lab", listing.body.decode("utf-8"))
         self.assertIn("导入 Skill 安装包", listing.body.decode("utf-8"))
+        self.assertIn("存储统计", listing.body.decode("utf-8"))
+        self.assertIn("当前占用", listing.body.decode("utf-8"))
+        self.assertIn("累计已回收", listing.body.decode("utf-8"))
+        self.assertIn("清理记录", listing.body.decode("utf-8"))
 
         session = self.import_demo()
         detail_request = Request({
@@ -438,6 +551,9 @@ class SkillLabTests(unittest.TestCase):
         self.assertIn("一键检查（静态 + AI）", rendered)
         self.assertIn("删除会话", rendered)
         self.assertIn("确认永久删除", rendered)
+        self.assertIn("空间占用", rendered)
+        self.assertIn("原始副本", rendered)
+        self.assertIn("AI Review 临时文件", rendered)
 
     def test_skill_lab_routes_are_registered(self):
         paths = {route.path for route in web.app.routes}

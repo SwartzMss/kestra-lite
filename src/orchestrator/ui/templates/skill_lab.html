@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Skill Lab · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=2">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=4">{% endblock %}
 {% block actions %}
 {% if session %}
 <a class="button ghost" href="/skill-lab">{{ icon('folder') }} 全部会话</a>
@@ -64,6 +64,23 @@
       {% else %}
       <span class="muted lab-delete-unavailable">任务进行中，暂不可删除</span>
       {% endif %}
+    </div>
+  </section>
+
+  <section class="surface lab-storage-detail">
+    <div class="lab-panel-heading">
+      <div>
+        <h2>空间占用</h2>
+        <p class="muted">按当前文件大小实时统计，不包含文件系统元数据。</p>
+      </div>
+      <strong class="lab-storage-total">{{ storage.total_label }}</strong>
+    </div>
+    <div class="lab-storage-breakdown">
+      <div><span>原始副本</span><strong>{{ storage.original_label }}</strong></div>
+      <div><span>工作副本</span><strong>{{ storage.working_label }}</strong></div>
+      <div><span>导出 ZIP</span><strong>{{ storage.exports_label }}</strong></div>
+      <div><span>AI Review 临时文件</span><strong>{{ storage.review_label }}</strong></div>
+      <div><span>其他文件与元数据</span><strong>{{ storage.other_label }}</strong></div>
     </div>
   </section>
 
@@ -265,6 +282,33 @@
     </section>
   </div>
 
+  <section class="lab-storage-dashboard" aria-label="Skill Lab 存储统计">
+    <div class="lab-panel-heading">
+      <div>
+        <h2>存储统计</h2>
+        <p class="muted">统计当前会话目录及关联的 AI Review 临时文件。</p>
+      </div>
+    </div>
+    <div class="lab-storage-overview">
+      <div class="surface lab-storage-stat">
+        <span>当前会话</span>
+        <strong>{{ storage.session_count }}</strong>
+      </div>
+      <div class="surface lab-storage-stat">
+        <span>当前占用</span>
+        <strong>{{ storage.active_label }}</strong>
+      </div>
+      <div class="surface lab-storage-stat">
+        <span>累计已回收</span>
+        <strong>{{ storage.reclaimed_label }}</strong>
+      </div>
+      <div class="surface lab-storage-stat">
+        <span>待清理 · {{ storage.pending_count }} 条</span>
+        <strong>{{ storage.pending_label }}</strong>
+      </div>
+    </div>
+  </section>
+
   <section class="lab-session-list">
     <div class="lab-panel-heading"><div><h2>最近导入</h2><p class="muted">会话不会自动过期；可在详情页删除，并一并清理相关文件和审查历史。</p></div></div>
     {% if sessions %}
@@ -272,13 +316,45 @@
       {% for item in sessions %}
       <a class="surface lab-session-item" href="/skill-lab/{{ item.session_id }}">
         <span class="inspector-skill-icon">{{ icon('terminal') }}</span>
-        <span class="lab-session-item-main"><strong>{{ item.skill_name }}</strong><small class="muted">{{ item.source_filename }} · {{ item.created_at|beijing_time }}</small></span>
+        <span class="lab-session-item-main"><strong>{{ item.skill_name }}</strong><small class="muted">{{ item.source_filename }} · {{ item.created_at|beijing_time }} · 占用 {{ item.storage_label }}</small></span>
         <span class="lab-session-item-status">{{ {'queued':'优化排队中','running':'正在优化','succeeded':'已有优化方案','failed':'优化失败'}.get(item.optimization_status, '已导入') }}</span>
       </a>
       {% endfor %}
     </div>
     {% else %}
     <div class="surface lab-empty"><strong>还没有导入记录</strong><p>上传一个 Skill ZIP 包，开始第一次检查。</p></div>
+    {% endif %}
+  </section>
+
+  <section class="lab-cleanup-list">
+    <div class="lab-panel-heading">
+      <div>
+        <h2>清理记录</h2>
+        <p class="muted">保留已删除会话的基本信息和回收空间，不保留 Skill 文件内容。</p>
+      </div>
+      <span class="muted">累计 {{ storage.cleanup_count }} 次完成清理</span>
+    </div>
+    {% if cleanup_records %}
+    <div class="lab-cleanup-grid">
+      {% for item in cleanup_records %}
+      <div class="surface lab-cleanup-item">
+        <span class="lab-cleanup-icon">{{ icon('trash') }}</span>
+        <span class="lab-cleanup-item-main">
+          <strong>{{ item.skill_name }}</strong>
+          <small class="muted">{{ item.source_filename }} · {{ item.displayed_at|beijing_time }}</small>
+        </span>
+        <strong class="lab-cleanup-size">{{ item.reclaimed_label }}</strong>
+        <span class="state {{ 'waiting' if item.status == 'pending' else 'succeeded' }}">
+          <span class="state-dot"></span>{{ item.status_label }}
+        </span>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="surface lab-empty">
+      <strong>暂无清理记录</strong>
+      <p>删除 Skill Lab 会话后，回收空间和清理时间会显示在这里。</p>
+    </div>
     {% endif %}
   </section>
   {% endif %}

@@ -119,6 +119,19 @@ CREATE TABLE IF NOT EXISTS skill_reviews (
     ended_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_skill_reviews_created ON skill_reviews(created_at DESC);
+CREATE TABLE IF NOT EXISTS skill_lab_cleanup_records (
+    session_id TEXT PRIMARY KEY,
+    skill_name TEXT NOT NULL,
+    source_filename TEXT NOT NULL DEFAULT '',
+    session_created_at TEXT NOT NULL DEFAULT '',
+    session_bytes INTEGER NOT NULL DEFAULT 0,
+    review_bytes INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    requested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skill_lab_cleanup_status_completed
+    ON skill_lab_cleanup_records(status, completed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_executions_status_created
     ON executions(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_runs_execution
@@ -2544,6 +2557,138 @@ def delete_skill_reviews_if_idle(skill_name):
             return False
         db.execute("DELETE FROM skill_reviews WHERE skill_name = ?", (skill_name,))
     return True
+
+
+def list_skill_review_ids(skill_name):
+    with connection() as db:
+        rows = db.execute(
+            "SELECT id FROM skill_reviews WHERE skill_name = ?",
+            (skill_name,),
+        ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def begin_skill_lab_cleanup(
+    session_id, skill_name, source_filename, session_created_at, session_bytes, review_bytes,
+):
+    """Persist a cleanup intent before moving a session into its deletion tombstone."""
+    with connection(write=True) as db:
+        db.execute(
+            """INSERT OR IGNORE INTO skill_lab_cleanup_records
+               (session_id, skill_name, source_filename, session_created_at,
+                session_bytes, review_bytes, status)
+               VALUES (?, ?, ?, ?, ?, ?, 'pending')""",
+            (
+                session_id, skill_name, source_filename or "", session_created_at or "",
+                max(0, int(session_bytes)), max(0, int(review_bytes)),
+            ),
+        )
+        db.execute(
+            """UPDATE skill_lab_cleanup_records
+               SET skill_name = ?, source_filename = ?, session_created_at = ?,
+                   session_bytes = ?, review_bytes = ?
+               WHERE session_id = ? AND status = 'pending'""",
+            (
+                skill_name, source_filename or "", session_created_at or "",
+                max(0, int(session_bytes)), max(0, int(review_bytes)), session_id,
+            ),
+        )
+        row = db.execute(
+            "SELECT * FROM skill_lab_cleanup_records WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_skill_lab_cleanup_record(session_id):
+    with connection() as db:
+        row = db.execute(
+            "SELECT * FROM skill_lab_cleanup_records WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+    if not row:
+        return None
+    result = dict(row)
+    result["reclaimed_bytes"] = result["session_bytes"] + result["review_bytes"]
+    return result
+
+
+def complete_skill_lab_cleanup(session_id):
+    with connection(write=True) as db:
+        db.execute(
+            """UPDATE skill_lab_cleanup_records
+               SET status = 'completed',
+                   completed_at = STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now')
+               WHERE session_id = ? AND status = 'pending'""",
+            (session_id,),
+        )
+        row = db.execute(
+            "SELECT status FROM skill_lab_cleanup_records WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+    return bool(row and row["status"] == "completed")
+
+
+def cancel_skill_lab_cleanup(session_id):
+    with connection(write=True) as db:
+        db.execute(
+            "DELETE FROM skill_lab_cleanup_records WHERE session_id = ? AND status = 'pending'",
+            (session_id,),
+        )
+
+
+def list_pending_skill_lab_cleanup_records():
+    with connection() as db:
+        rows = db.execute(
+            """SELECT * FROM skill_lab_cleanup_records
+               WHERE status = 'pending' ORDER BY requested_at ASC"""
+        ).fetchall()
+    results = []
+    for row in rows:
+        item = dict(row)
+        item["reclaimed_bytes"] = item["session_bytes"] + item["review_bytes"]
+        results.append(item)
+    return results
+
+
+def list_skill_lab_cleanup_records(limit=10):
+    with connection() as db:
+        rows = db.execute(
+            """SELECT * FROM skill_lab_cleanup_records
+               ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END,
+                        COALESCE(completed_at, requested_at) DESC
+               LIMIT ?""",
+            (max(1, min(int(limit), 100)),),
+        ).fetchall()
+    results = []
+    for row in rows:
+        item = dict(row)
+        item["reclaimed_bytes"] = item["session_bytes"] + item["review_bytes"]
+        results.append(item)
+    return results
+
+
+def skill_lab_cleanup_summary():
+    summary = {
+        "cleanup_count": 0,
+        "reclaimed_bytes": 0,
+        "pending_count": 0,
+        "pending_bytes": 0,
+    }
+    with connection() as db:
+        rows = db.execute(
+            """SELECT status, COUNT(*) AS item_count,
+                      COALESCE(SUM(session_bytes + review_bytes), 0) AS total_bytes
+               FROM skill_lab_cleanup_records GROUP BY status"""
+        ).fetchall()
+    for row in rows:
+        if row["status"] == "completed":
+            summary["cleanup_count"] = row["item_count"]
+            summary["reclaimed_bytes"] = row["total_bytes"]
+        elif row["status"] == "pending":
+            summary["pending_count"] = row["item_count"]
+            summary["pending_bytes"] = row["total_bytes"]
+    return summary
 
 
 def recover_interrupted_skill_reviews():
