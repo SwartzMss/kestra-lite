@@ -538,6 +538,8 @@ def _collect_sessions():
                 ]
                 if any(status in {"queued", "running"} for status in statuses):
                     optimization_status = "running"
+                elif "succeeded" in statuses and "failed" in statuses:
+                    optimization_status = "partial"
                 elif "succeeded" in statuses:
                     optimization_status = "succeeded"
                 elif "failed" in statuses:
@@ -763,6 +765,23 @@ def recover_interrupted_jobs():
             except (OSError, ValueError, KeyError):
                 continue
             interrupted = False
+            skill_name = metadata.get("skill_name")
+            if (
+                not isinstance(skill_name, str)
+                or not SKILL_NAME_RE.fullmatch(skill_name)
+                or is_windows_reserved_component(skill_name)
+            ):
+                continue
+            working = path / "working" / skill_name
+            try:
+                if _recover_apply_transaction(metadata, working):
+                    recovered += 1
+                if _recover_orphaned_apply_directories(metadata, working):
+                    recovered += 1
+            except (OSError, RuntimeError, ValueError, KeyError):
+                # Leave the transaction journal and backup untouched for a later retry.
+                continue
+
             optimizer = metadata.get("optimization") or {}
             if optimizer.get("status") in {"queued", "running"}:
                 optimizer.update({
@@ -869,6 +888,10 @@ def _validate_proposal_targets(proposal, working, context, *, excluded_paths=())
         relative_text = relative.as_posix()
         if _is_excluded_skill_path(relative_text, excluded_paths):
             raise ValueError(f"Optimizer 不能修改套件中的其他 Skill：{relative_text}")
+        if relative.name.casefold() == "skill.md" and relative_text != "SKILL.md":
+            raise ValueError(
+                "Optimizer 不能创建新的 Skill 入口（SKILL.md），只能修改当前 Skill 根目录的 SKILL.md。"
+            )
         key = relative_text.casefold()
         proposal_paths.append(key)
 
@@ -1159,6 +1182,163 @@ def start_optimization(session_id, skill_id=None):
         return job_id
 
 
+def _remove_apply_path(path):
+    """Remove an apply transaction path without following symlinks."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _apply_skill_root_for_recovery(metadata, working, skill_id):
+    """Resolve an apply target without requiring its directory to exist."""
+    if metadata.get("package_type") == "suite":
+        item = _suite_skill_for_id(metadata, skill_id)
+        relative_path = item.get("path", ".")
+        parts = () if relative_path == "." else _safe_relative_path(relative_path).parts
+    else:
+        if skill_id is not None:
+            raise ValueError("单 Skill 会话不能包含 suite Skill 标识。")
+        parts = ()
+
+    if working.parent.is_symlink() or not working.parent.is_dir():
+        raise ValueError("Skill Lab 工作目录父路径无效。")
+    cursor = working
+    if cursor.is_symlink():
+        raise ValueError("Skill Lab 工作目录不能是符号链接。")
+    for part in parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError("Skill 目录不能包含符号链接。")
+    return cursor
+
+
+def _recover_apply_transaction(metadata, working):
+    """Roll back an uncommitted apply or finish cleanup for a committed apply."""
+    transaction = metadata.get("apply_transaction")
+    if transaction is None:
+        return False
+    if not isinstance(transaction, dict):
+        raise ValueError("Skill Lab 应用事务记录无效。")
+
+    token = transaction.get("token")
+    state = transaction.get("state")
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise ValueError("Skill Lab 应用事务标识无效。")
+    if state not in {"pending", "committed"}:
+        raise ValueError("Skill Lab 应用事务状态无效。")
+
+    skill_id = transaction.get("skill_id")
+    skill_root = _apply_skill_root_for_recovery(metadata, working, skill_id)
+    parent = skill_root.parent
+    if parent.is_symlink() or not parent.is_dir():
+        raise ValueError("Skill Lab 应用事务目录不存在。")
+    candidate = parent / f".{skill_root.name}.candidate-{token}"
+    backup = parent / f".{skill_root.name}.backup-{token}"
+    if candidate.is_symlink() or backup.is_symlink():
+        raise ValueError("Skill Lab 应用事务临时路径不能是符号链接。")
+
+    if state == "pending":
+        if backup.exists():
+            if not backup.is_dir():
+                raise ValueError("Skill Lab 应用事务备份不是目录。")
+            _remove_apply_path(skill_root)
+            backup.rename(skill_root)
+        elif not skill_root.is_dir() or skill_root.is_symlink():
+            raise RuntimeError("Skill Lab 应用事务缺少可恢复的原始目录。")
+        _remove_apply_path(candidate)
+    else:
+        if skill_root.is_dir() and not skill_root.is_symlink():
+            _remove_apply_path(backup)
+        elif backup.is_dir():
+            _remove_apply_path(skill_root)
+            backup.rename(skill_root)
+            optimizer = _optimizer_record(metadata, skill_id)
+            optimizer["applied"] = False
+            optimizer.pop("applied_at", None)
+            optimizer["error"] = "应用恢复时发现正式目录缺失，已回滚到原始工作副本。"
+            if working.is_dir():
+                metadata["working_digest"] = _tree_digest(working)
+        else:
+            raise RuntimeError("已提交的 Skill Lab 应用事务缺少正式目录和备份。")
+        _remove_apply_path(candidate)
+
+    if working.is_dir():
+        metadata["working_digest"] = _tree_digest(working)
+    metadata.pop("apply_transaction", None)
+    _save_session(metadata)
+    return True
+
+
+def _recover_orphaned_apply_directories(metadata, working):
+    """Clean candidate directories and recover legacy backups without a journal."""
+    if metadata.get("package_type") == "suite":
+        targets = [
+            (
+                _apply_skill_root_for_recovery(metadata, working, _suite_skill_id(item)),
+                _optimizer_record(metadata, _suite_skill_id(item)),
+            )
+            for item in metadata.get("skills", [])
+        ]
+    else:
+        targets = [(working, _optimizer_record(metadata))]
+
+    changed = False
+    visited = set()
+    for skill_root, optimizer in targets:
+        parent = skill_root.parent
+        key = (str(parent), skill_root.name)
+        if key in visited:
+            continue
+        visited.add(key)
+        if parent.is_symlink() or not parent.is_dir():
+            continue
+
+        pattern = re.compile(
+            rf"\.{re.escape(skill_root.name)}\.(candidate|backup)-[0-9a-f]{{32}}"
+        )
+        candidates = []
+        backups = []
+        for temporary in parent.iterdir():
+            match = pattern.fullmatch(temporary.name)
+            if not match or not (temporary.is_dir() or temporary.is_symlink()):
+                continue
+            (candidates if match.group(1) == "candidate" else backups).append(temporary)
+
+        for candidate in candidates:
+            _remove_apply_path(candidate)
+            changed = True
+
+        if len(backups) > 1:
+            continue
+        if not backups:
+            continue
+
+        backup = backups[0]
+        if backup.is_symlink():
+            _remove_apply_path(backup)
+            changed = True
+            continue
+        if optimizer.get("applied") and skill_root.is_dir() and not skill_root.is_symlink():
+            _remove_apply_path(backup)
+        else:
+            if not backup.is_dir():
+                continue
+            _remove_apply_path(skill_root)
+            backup.rename(skill_root)
+            optimizer["applied"] = False
+            optimizer.pop("applied_at", None)
+            if working.is_dir():
+                metadata["working_digest"] = _tree_digest(working)
+        changed = True
+
+    if changed:
+        if working.is_dir():
+            metadata["working_digest"] = _tree_digest(working)
+        _save_session(metadata)
+    return changed
+
+
 def apply_optimization(session_id, skill_id=None):
     with _LOCK:
         metadata = _load_session(session_id)
@@ -1206,14 +1386,20 @@ def apply_optimization(session_id, skill_id=None):
         if not changes:
             raise ValueError("优化方案没有文件修改，无需应用。")
 
-        candidate = skill_root.parent / f".{skill_root.name}.candidate-{uuid.uuid4().hex}"
-        backup = skill_root.parent / f".{skill_root.name}.backup-{uuid.uuid4().hex}"
+        token = uuid.uuid4().hex
+        candidate = skill_root.parent / f".{skill_root.name}.candidate-{token}"
+        backup = skill_root.parent / f".{skill_root.name}.backup-{token}"
+        transaction_saved = False
         try:
             shutil.copytree(skill_root, candidate, symlinks=False)
             for change in changes:
                 relative = _safe_relative_path(change.get("path"))
                 if _is_excluded_skill_path(relative.as_posix(), excluded_paths):
                     raise ValueError(f"优化方案不能修改套件中的其他 Skill：{relative.as_posix()}")
+                if relative.name.casefold() == "skill.md" and relative.as_posix() != "SKILL.md":
+                    raise ValueError(
+                        "Optimizer 不能创建新的 Skill 入口（SKILL.md），只能修改当前 Skill 根目录的 SKILL.md。"
+                    )
                 target = candidate.joinpath(*relative.parts)
                 resolved_parent = target.parent.resolve()
                 if not resolved_parent.is_relative_to(candidate.resolve()):
@@ -1229,23 +1415,53 @@ def apply_optimization(session_id, skill_id=None):
                 target.write_text(change["content"], encoding="utf-8", newline="")
                 target.chmod(0o644)
             validation = validate_skill_directory(candidate, skill_name=item["name"])
+
+            metadata["apply_transaction"] = {
+                "token": token,
+                "skill_id": skill_id,
+                "state": "pending",
+            }
+            _save_session(metadata)
+            transaction_saved = True
+
             skill_root.rename(backup)
             try:
                 candidate.rename(skill_root)
             except Exception:
                 backup.rename(skill_root)
                 raise
-            shutil.rmtree(backup, ignore_errors=True)
-        finally:
-            shutil.rmtree(candidate, ignore_errors=True)
 
-        metadata["working_digest"] = _tree_digest(working)
-        optimizer["applied"] = True
-        optimizer["applied_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        optimizer["validation_status"] = validation["status"]
-        optimizer["validation"] = validation
-        _save_session(metadata)
-        return validation
+            optimizer["applied"] = True
+            optimizer["applied_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            optimizer["validation_status"] = validation["status"]
+            optimizer["validation"] = validation
+            metadata["apply_transaction"]["state"] = "committed"
+            _save_session(metadata)
+
+            try:
+                _remove_apply_path(backup)
+            except OSError:
+                # Keep the committed journal so startup recovery can retry cleanup.
+                return validation
+            metadata["working_digest"] = _tree_digest(working)
+            metadata.pop("apply_transaction", None)
+            _save_session(metadata)
+            return validation
+        except Exception:
+            if transaction_saved:
+                try:
+                    persisted = _load_session(session_id)
+                    _recover_apply_transaction(persisted, working)
+                except Exception:
+                    # Preserve the journal and backup for the next startup recovery.
+                    pass
+            raise
+        finally:
+            if candidate.exists() or candidate.is_symlink():
+                try:
+                    _remove_apply_path(candidate)
+                except OSError:
+                    pass
 
 
 def _change_diff(change, base_dir):
