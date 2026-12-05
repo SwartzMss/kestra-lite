@@ -62,7 +62,9 @@ def _session_path(session_id):
         raise FileNotFoundError("找不到这个 Skill Lab 会话。")
     root = _root()
     path = root / session_id
-    if path.parent != root:
+    if path.parent != root or path.is_symlink():
+        raise FileNotFoundError("找不到这个 Skill Lab 会话。")
+    if path.exists() and not path.resolve().is_relative_to(root):
         raise FileNotFoundError("找不到这个 Skill Lab 会话。")
     return path
 
@@ -70,7 +72,10 @@ def _session_path(session_id):
 def _load_session(session_id):
     directory = _session_path(session_id)
     metadata_path = directory / "session.json"
+    if directory.is_symlink() or metadata_path.is_symlink():
+        raise FileNotFoundError("找不到这个 Skill Lab 会话。")
     try:
+        metadata_path.resolve(strict=True).relative_to(directory.resolve(strict=True))
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise FileNotFoundError("找不到这个 Skill Lab 会话。") from error
@@ -290,6 +295,8 @@ def _session_dirs(metadata):
     original = directory / "original" / name
     working = directory / "working" / name
     for candidate in (original, working):
+        if candidate.is_symlink():
+            raise FileNotFoundError("Skill Lab 工作目录不存在。")
         resolved = candidate.resolve(strict=True)
         if not resolved.is_dir() or not resolved.is_relative_to(directory.resolve()):
             raise FileNotFoundError("Skill Lab 工作目录不存在。")
@@ -315,6 +322,31 @@ def list_sessions(limit=30):
             continue
     sessions.sort(key=lambda item: item["created_at"], reverse=True)
     return sessions[:max(1, min(int(limit), 100))]
+
+
+def recover_interrupted_jobs():
+    """Mark optimizer jobs interrupted by a process restart as failed."""
+    root = _root()
+    recovered = 0
+    with _LOCK:
+        for path in root.iterdir():
+            if not path.is_dir() or not SESSION_ID_RE.fullmatch(path.name):
+                continue
+            try:
+                metadata = _load_session(path.name)
+            except (OSError, ValueError, KeyError):
+                continue
+            optimizer = metadata.get("optimization") or {}
+            if optimizer.get("status") not in {"queued", "running"}:
+                continue
+            optimizer.update({
+                "status": "failed",
+                "error": "Kestra Lite 重启时，优化任务尚未完成。请重新生成优化方案。",
+                "ended_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            })
+            _save_session(metadata)
+            recovered += 1
+    return recovered
 
 
 def _safe_relative_path(value):
