@@ -163,6 +163,8 @@
     </div>
     {% if optimizer.applied %}
     <div class="lab-applied"><span class="state succeeded"><span class="state-dot"></span>已应用到工作副本</span><span class="muted">原始导入包保持不变。静态检查已重新执行。</span></div>
+    {% elif optimizer.review_id != session.review_id %}
+    <p class="muted">AI Review 已更新，这份优化方案对应旧审查记录。请根据最新审查重新生成优化方案。</p>
     {% elif review and review.status in ["queued", "running"] %}
     <p class="muted">AI Review 正在读取工作副本，完成后才能应用优化。</p>
     {% else %}
