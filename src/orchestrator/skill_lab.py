@@ -614,6 +614,7 @@ def start_optimization(session_id):
             "job_id": job_id,
             "status": "queued",
             "base_digest": base_digest,
+            "review_id": review_id,
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "proposal": None,
             "applied": False,
@@ -639,6 +640,8 @@ def apply_optimization(session_id):
         optimizer = metadata.get("optimization") or {}
         if optimizer.get("status") != "succeeded" or optimizer.get("applied"):
             raise ValueError("当前没有等待应用的优化方案。")
+        if optimizer.get("review_id") != metadata.get("review_id"):
+            raise ValueError("AI Review 已更新，当前优化方案已过期，请重新生成。")
         if _tree_digest(working) != optimizer.get("base_digest"):
             raise ValueError("工作副本已发生变化，当前优化方案已过期，请重新生成。")
         proposal = optimizer.get("proposal") or {}
