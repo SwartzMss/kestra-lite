@@ -1,0 +1,20 @@
+[
+  {
+    "id": "agent-poc",
+    "type": "agent",
+    "name": "自主 Skill 编排",
+    "agent": "trae",
+    "skills": [
+      "poc-repo-survey",
+      "poc-architecture-analysis",
+      "poc-final-report"
+    ],
+    "prompt": "请以当前 Workspace 对应的代码仓库为对象，依次使用 poc-repo-survey、poc-architecture-analysis、poc-final-report 三个 Skill。每个 Skill 完成后调用 skill-complete；后续 Skill 必须读取前序文件。最后确保 poc/agent-result.md 存在。",
+    "output_files": [
+      "poc/*.md"
+    ],
+    "depends_on": [],
+    "timeout_seconds": 1800,
+    "interactive": true
+  }
+]
