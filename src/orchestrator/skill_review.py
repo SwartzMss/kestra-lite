@@ -294,9 +294,9 @@ def _run_review(review_id, skill_name, skill_path):
             _ACTIVE.discard(review_id)
 
 
-def start_review(skill_name, skill_path):
+def start_review(skill_name, skill_path, *, review_key=None):
     review_id = uuid.uuid4().hex
-    store.create_skill_review(review_id, skill_name, skill_path)
+    store.create_skill_review(review_id, review_key or skill_name, skill_path)
     with _LOCK:
         _ACTIVE.add(review_id)
     try:
