@@ -248,6 +248,7 @@ class WorkbenchStoreTests(unittest.TestCase):
             "task_run_id": task["id"],
             "step_id": "reused-call-id",
             "name": "skill-a",
+            "input": {"sha256": "a" * 64},
         }
         store.record_agent_event(execution["id"], event)
         store.record_agent_event(execution["id"], {
