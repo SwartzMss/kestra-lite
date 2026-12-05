@@ -463,6 +463,18 @@ class SkillLabTests(unittest.TestCase):
         self.assertFalse(detail["suite_entries"][0]["review_is_current"])
         self.assertTrue(detail["suite_entries"][1]["review_is_current"])
 
+    def test_suite_root_skill_review_allows_package_directory_name(self):
+        archive = make_zip({
+            "SKILL.md": SKILL.replace("demo-skill", "root-skill"),
+            "nested/SKILL.md": SKILL.replace("demo-skill", "nested"),
+        })
+        session = skill_lab.import_skill_zip("suite.zip", archive)
+        with patch.object(skill_lab.skill_review, "start_review", side_effect=["root-review", "nested-review"]) as start:
+            self.assertEqual(skill_lab.start_review(session["session_id"], "root-skill"), "root-review")
+            self.assertEqual(skill_lab.start_review(session["session_id"], "nested"), "nested-review")
+        self.assertTrue(start.call_args_list[0].kwargs["allow_directory_name_mismatch"])
+        self.assertFalse(start.call_args_list[1].kwargs["allow_directory_name_mismatch"])
+
     def test_suite_review_rejects_unknown_skill_and_requires_explicit_selection(self):
         session = self.import_demo()
         suite = make_zip({

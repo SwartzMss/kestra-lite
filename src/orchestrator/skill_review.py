@@ -260,7 +260,7 @@ def _validate_result(payload):
     return result
 
 
-def _run_review(review_id, skill_name, skill_path):
+def _run_review(review_id, skill_name, skill_path, allow_directory_name_mismatch=False):
     if not store.start_skill_review(review_id):
         return
     workspace = None
@@ -270,7 +270,7 @@ def _run_review(review_id, skill_name, skill_path):
         if not executable:
             raise RuntimeError("找不到 traecli。请安装并登录 TRAE CLI 2.0。")
         source = Path(skill_path).resolve(strict=True).parent
-        if not source.is_dir() or source.name != skill_name:
+        if not source.is_dir() or (source.name != skill_name and not allow_directory_name_mismatch):
             raise ValueError("Skill 路径与 Skill 名称不匹配。")
         root = Path(store.DATA) / "skill-reviews"
         root.mkdir(parents=True, exist_ok=True)
@@ -386,13 +386,13 @@ def cleanup_review_workspaces(review_ids):
     return complete
 
 
-def start_review(skill_name, skill_path, *, review_key=None):
+def start_review(skill_name, skill_path, *, review_key=None, allow_directory_name_mismatch=False):
     review_id = uuid.uuid4().hex
     store.create_skill_review(review_id, review_key or skill_name, skill_path)
     with _LOCK:
         _ACTIVE.add(review_id)
     try:
-        _EXECUTOR.submit(_run_review, review_id, skill_name, skill_path)
+        _EXECUTOR.submit(_run_review, review_id, skill_name, skill_path, allow_directory_name_mismatch)
     except Exception:
         with _LOCK:
             _ACTIVE.discard(review_id)

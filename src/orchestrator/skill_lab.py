@@ -1170,6 +1170,7 @@ def start_review(session_id, skill_name=None):
                 return current_id
             review_id = skill_review.start_review(
                 skill_name, str(skill_root / "SKILL.md"), review_key=review_key,
+                allow_directory_name_mismatch=(relative_path == "."),
             )
             reviews[skill_name] = {
                 "review_id": review_id,
