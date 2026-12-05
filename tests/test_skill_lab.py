@@ -153,8 +153,10 @@ class SkillLabTests(unittest.TestCase):
         working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
         original = self.root / "skill-lab" / session["session_id"] / "original" / "demo-skill"
         updated = SKILL.replace("A small Skill", "An improved Skill")
+        metadata["review_id"] = "review-for-proposal"
         metadata["optimization"] = {
             "status": "succeeded",
+            "review_id": "review-for-proposal",
             "base_digest": skill_lab._tree_digest(working),
             "applied": False,
             "proposal": {
