@@ -215,6 +215,33 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertTrue(any(Path(item["name"]).name == "agent-result.md" for item in artifacts))
         self.assertEqual(store.get_execution(execution["id"])["status"], "succeeded")
 
+    def test_fail_execution_closes_retried_skill_calls(self):
+        execution = self.create_agent_execution(skills=["skill-a"])
+        task = store.claim_next_task(execution["id"])
+        event = {
+            "event": "skill_started",
+            "task_run_id": task["id"],
+            "step_id": "reused-call-id",
+            "name": "skill-a",
+        }
+        store.record_agent_event(execution["id"], event)
+        store.record_agent_event(execution["id"], {
+            "event": "skill_completed",
+            "task_run_id": task["id"],
+            "step_id": "reused-call-id",
+            "output": {"text": "first attempt"},
+        })
+        store.record_agent_event(execution["id"], event)
+        store.fail_execution(
+            execution["id"], execution["root_task_run_id"], "Unexpected scheduler failure."
+        )
+        calls = [
+            row for row in store.get_task_runs(execution["id"])
+            if row["task_type"] == "skill_call"
+        ]
+        self.assertEqual([row["attempt"] for row in calls], [1, 2])
+        self.assertEqual([row["status"] for row in calls], ["succeeded", "failed"])
+
     def test_terminal_task_closes_nested_agent_steps(self):
         for outcome, expected in (("complete", "cancelled"), ("fail", "failed")):
             with self.subTest(outcome=outcome):
