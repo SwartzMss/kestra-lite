@@ -746,7 +746,8 @@ def start_review(session_id):
         if current and current.get("status") in {"queued", "running"}:
             return current_id
         review_id = skill_review.start_review(
-            metadata["skill_name"], str(working / "SKILL.md")
+            metadata["skill_name"], str(working / "SKILL.md"),
+            review_key=f"skill-lab:{session_id}",
         )
         metadata["review_id"] = review_id
         metadata["review_digest"] = _tree_digest(working)
