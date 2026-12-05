@@ -393,6 +393,9 @@ class SkillLabTests(unittest.TestCase):
         review_workspace.mkdir(parents=True)
         (review_workspace / "snapshot.txt").write_text("temporary", encoding="utf-8")
         session_dir.rename(tombstone)
+        # The application marks interrupted AI Reviews failed before recovering
+        # Skill Lab session deletions during startup.
+        store.recover_interrupted_skill_reviews()
 
         skill_lab.recover_interrupted_jobs()
 
