@@ -1410,10 +1410,23 @@ def get_session_status(session_id):
                     "applied": bool(optimizer.get("applied")),
                 },
             })
+        legacy_optimizer = metadata.get("optimization") or {}
+        legacy_review = (
+            store.get_skill_review(metadata.get("review_id"))
+            if metadata.get("review_id") else None
+        )
+        if legacy_review and legacy_review.get("skill_name") != review_key:
+            legacy_review = None
         return {
             "session_id": session_id,
+            "review_status": legacy_review.get("status") if legacy_review else "",
             "suite_reviews": suite_reviews,
             "suite_skills": suite_skills,
+            "optimization": {
+                "job_id": legacy_optimizer.get("job_id", ""),
+                "status": legacy_optimizer.get("status", ""),
+                "applied": bool(legacy_optimizer.get("applied")),
+            },
         }
 
     optimizer = metadata.get("optimization") or {}
