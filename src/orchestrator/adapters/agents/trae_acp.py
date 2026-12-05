@@ -47,8 +47,13 @@ class TraeAcpAdapter(AgentAdapter):
         env.pop("KESTRA_SCRATCH", None)
         env.pop("KESTRA_INPUTS", None)
         env.pop("KESTRA_INPUT_MANIFEST", None)
+        env.pop("KESTRA_ALLOWED_SKILLS", None)
         if scratch:
             env["KESTRA_SCRATCH"] = scratch
+        if execution.get("allowed_skills"):
+            env["KESTRA_ALLOWED_SKILLS"] = json.dumps(
+                execution["allowed_skills"], ensure_ascii=False
+            )
         if execution.get("inputs_path"):
             env["KESTRA_INPUTS"] = execution["inputs_path"]
         if execution.get("input_manifest_path"):
