@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Skill Lab · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=1">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=2">{% endblock %}
 {% block actions %}
 {% if session %}
 <a class="button ghost" href="/skill-lab">{{ icon('folder') }} 全部会话</a>
@@ -49,6 +49,20 @@
         <input type="hidden" name="token" value="{{ csrf }}">
         <button type="submit" class="ghost">{{ icon('refresh') }} 生成优化方案</button>
       </form>
+      {% endif %}
+      {% if not (optimizer and optimizer.status in ["queued", "running"]) and not (review and review.status in ["queued", "running"]) %}
+      <details class="lab-delete-control">
+        <summary class="button danger">删除会话</summary>
+        <div class="lab-delete-panel">
+          <p>将永久删除本次导入的原始包、工作副本、导出 ZIP 和 AI Review 历史。不会影响已安装 Skill 或其他会话。</p>
+          <form method="post" action="/skill-lab/{{ session.session_id }}/delete">
+            <input type="hidden" name="token" value="{{ csrf }}">
+            <button type="submit" class="danger">确认永久删除</button>
+          </form>
+        </div>
+      </details>
+      {% else %}
+      <span class="muted lab-delete-unavailable">任务进行中，暂不可删除</span>
       {% endif %}
     </div>
   </section>
@@ -252,7 +266,7 @@
   </div>
 
   <section class="lab-session-list">
-    <div class="lab-panel-heading"><div><h2>最近导入</h2><p class="muted">每次导入都会创建独立会话。</p></div></div>
+    <div class="lab-panel-heading"><div><h2>最近导入</h2><p class="muted">会话不会自动过期；可在详情页删除，并一并清理相关文件和审查历史。</p></div></div>
     {% if sessions %}
     <div class="lab-session-grid">
       {% for item in sessions %}
