@@ -414,11 +414,11 @@ summary { cursor: pointer; }
 .agent-skill-chip { display: inline-flex; align-items: center; gap: .25rem; max-width: 100%; padding: .15rem .35rem .15rem .55rem; overflow-wrap: anywhere; background: var(--accent-soft); border: 1px solid var(--input-line); border-radius: 999px; font-size: .82rem; }
 .agent-skill-remove { width: 1.35rem !important; min-height: 1.35rem !important; padding: 0 !important; border: 0 !important; border-radius: 50% !important; background: transparent !important; color: var(--muted) !important; font-size: 1rem !important; line-height: 1 !important; }
 .agent-skill-list { max-height: 17rem; overflow: auto; min-width: 0; background: var(--canvas); border: 1px solid var(--input-line); border-radius: var(--radius); }
-.agent-skill-option { display: flex; align-items: flex-start; gap: .65rem; min-width: 0; padding: .55rem .65rem; border-bottom: 1px solid var(--line); cursor: pointer; font-weight: normal; }
+.agent-skill-option { display: flex; align-items: flex-start; gap: .65rem; min-width: 0; margin-inline-end: 0; padding: .55rem .65rem; border-bottom: 1px solid var(--line); cursor: pointer; font-weight: normal; }
 .agent-skill-option:last-child { border-bottom: 0; }
 .agent-skill-option:hover { background: var(--surface-hover); }
 .agent-skill-option[hidden], .agent-skill-empty[hidden] { display: none; }
-.agent-skill-option input { flex: 0 0 auto; width: 1rem !important; height: 1rem; min-height: 0 !important; margin: .2rem 0 0; accent-color: var(--accent); }
+.agent-skill-option input { flex: 0 0 auto; width: 1rem !important; height: 1rem; min-height: 0 !important; margin: .2rem 0 0; padding: 0 !important; border: 0; border-radius: 0; background: transparent; accent-color: var(--accent); }
 .agent-skill-option-copy { display: grid; gap: .12rem; min-width: 0; }
 .agent-skill-option-name { font-size: .86rem; overflow-wrap: anywhere; }
 .agent-skill-option-description { color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
@@ -529,4 +529,3 @@ summary { cursor: pointer; }
   .skill-review-footer { align-items: flex-start; flex-direction: column; }
 }
 
-@media (max-width: 600px) { .agent-skill-picker-toolbar { grid-template-columns: minmax(0, 1fr); } }

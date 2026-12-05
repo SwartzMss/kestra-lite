@@ -436,7 +436,7 @@ def run_test():
                 search.fill("")
                 picker.locator(".agent-skill-clear").click()
                 expect(picker).to_contain_text("已选择 0 / 10")
-                page.get_by_role("button", name="全选当前结果").click()
+                picker.locator(".agent-skill-select-all").click()
                 expect(collect_checkbox).to_be_checked()
                 expect(write_checkbox).to_be_checked()
                 expect(picker).to_contain_text("已选择 2 / 10")
