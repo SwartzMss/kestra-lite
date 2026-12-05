@@ -583,7 +583,7 @@ class SkillLabTests(unittest.TestCase):
         selected_original = original / "skills" / "wiki-query"
         sibling_before = (working / "SKILL.md").read_text(encoding="utf-8")
         shared_before = (working / "shared" / "CONTRACT.md").read_text(encoding="utf-8")
-        updated = SKILL.replace("A small Skill", "A better Skill")
+        updated = SKILL.replace("demo-skill", "wiki-query").replace("A small Skill", "A better Skill")
         review_id = "suite-review-for-apply"
         metadata = skill_lab._load_session(session["session_id"])
         metadata["suite_state"] = {
@@ -614,7 +614,10 @@ class SkillLabTests(unittest.TestCase):
             validation = skill_lab.apply_optimization(session["session_id"], selected["id"])
         self.assertEqual(validation["status"], "passed")
         self.assertEqual((selected_working / "SKILL.md").read_text(encoding="utf-8"), updated)
-        self.assertEqual((selected_original / "SKILL.md").read_text(encoding="utf-8"), SKILL)
+        self.assertEqual(
+            (selected_original / "SKILL.md").read_text(encoding="utf-8"),
+            SKILL.replace("demo-skill", "wiki-query"),
+        )
         self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), sibling_before)
         self.assertEqual((working / "shared" / "CONTRACT.md").read_text(encoding="utf-8"), shared_before)
         refreshed = skill_lab._load_session(session["session_id"])
@@ -630,7 +633,7 @@ class SkillLabTests(unittest.TestCase):
         original = session_root / "original" / session["skill_name"]
         nested_before = (working / "skills" / "wiki-query" / "SKILL.md").read_text(encoding="utf-8")
         shared_before = (working / "shared" / "CONTRACT.md").read_text(encoding="utf-8")
-        updated = SKILL.replace("A small Skill", "An improved root Skill")
+        updated = SKILL.replace("demo-skill", "root-skill").replace("A small Skill", "An improved root Skill")
         metadata = skill_lab._load_session(session["session_id"])
         excluded = skill_lab._suite_skill_exclusions(
             metadata, next(item for item in metadata["skills"] if item["name"] == "root-skill"),
