@@ -1306,6 +1306,10 @@ def _recover_orphaned_apply_directories(metadata, working):
             continue
 
         backup = backups[0]
+        if backup.is_symlink():
+            _remove_apply_path(backup)
+            changed = True
+            continue
         if optimizer.get("applied") and skill_root.is_dir() and not skill_root.is_symlink():
             _remove_apply_path(backup)
         else:
