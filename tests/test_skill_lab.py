@@ -256,6 +256,15 @@ class SkillLabTests(unittest.TestCase):
             {item["path"] for item in session["skills"]},
             {"skills/wiki-ingest", "skills/wiki-query"},
         )
+        self.assertFalse(any(item["entrypoint"] for item in session["skills"]))
+
+    def test_import_rejects_duplicate_skill_names_inside_a_suite(self):
+        archive = make_zip({
+            "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+            "plugins/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+        })
+        with self.assertRaisesRegex(ValueError, "重复 Skill name"):
+            skill_lab.import_skill_zip("duplicate-suite.zip", archive)
 
     def test_import_suite_strips_one_common_archive_wrapper(self):
         archive = make_zip({

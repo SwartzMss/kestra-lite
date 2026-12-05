@@ -287,6 +287,7 @@ def import_skill_zip(filename, data):
                     skill_name = _safe_package_name(None, filename, markdown)
             package_type = "suite"
             skill_entries = []
+            seen_skill_names = set()
             for path in entries:
                 relative = path.parent.relative_to(package_root).as_posix()
                 if relative == ".":
@@ -307,6 +308,10 @@ def import_skill_zip(filename, data):
                     child_name = path.parent.name
                 if not SKILL_NAME_RE.fullmatch(child_name) or is_windows_reserved_component(child_name):
                     raise ValueError(f"Skill 目录名称不合法：{relative}")
+                name_key = child_name.casefold()
+                if name_key in seen_skill_names:
+                    raise ValueError(f"Skill 套件内存在重复 Skill name：{child_name}")
+                seen_skill_names.add(name_key)
                 skill_entries.append({
                     "path": relative,
                     "name": child_name,
@@ -321,13 +326,14 @@ def import_skill_zip(filename, data):
                 and item["path"].split("/", 1)[0].casefold() != "skills"
             ]
             if root_entries:
-                entry_skill_path = "."
+                entrypoint_path = "."
             elif len(outside_skills) == 1:
-                entry_skill_path = outside_skills[0]["path"]
+                entrypoint_path = outside_skills[0]["path"]
             else:
-                entry_skill_path = skill_entries[0]["path"]
+                entrypoint_path = None
+            entry_skill_path = entrypoint_path or skill_entries[0]["path"]
             for item in skill_entries:
-                item["entrypoint"] = item["path"] == entry_skill_path
+                item["entrypoint"] = item["path"] == entrypoint_path
 
         original_dir = session_dir / "original" / skill_name
         working_dir = session_dir / "working" / skill_name
@@ -1294,8 +1300,15 @@ def get_session_detail(session_id, skill_path=None):
         review = None
     if review:
         review.pop("skill_path", None)
-    review_is_current = bool(review and state.get("review_digest") == _tree_digest(working))
     optimizer = state.get("optimization")
+    current_digest = _tree_digest(working) if review or optimizer else ""
+    review_is_current = bool(review and state.get("review_digest") == current_digest)
+    optimizer_is_current = bool(
+        optimizer
+        and optimizer.get("base_digest") == current_digest
+        and optimizer.get("review_id") == state.get("review_id")
+        and review_is_current
+    )
     diffs = []
     if optimizer and optimizer.get("proposal"):
         base_dir = original if optimizer.get("applied") else working
@@ -1330,6 +1343,7 @@ def get_session_detail(session_id, skill_path=None):
         "validation": validation,
         "review": review,
         "review_is_current": review_is_current,
+        "optimizer_is_current": optimizer_is_current,
         "optimizer": optimizer,
         "optimizer_diffs": diffs,
         "csrf": None,
