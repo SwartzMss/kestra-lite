@@ -167,6 +167,9 @@ def _extract_zip(data, destination):
         if any(
             any(path.startswith(parent + "/") for parent in file_paths)
             for path in file_paths
+        ) or any(
+            directory.startswith(file + "/")
+            for file in file_paths for directory in directory_paths
         ):
             raise ValueError("ZIP 中存在文件与目录路径冲突。")
         if file_paths & directory_paths:
@@ -182,15 +185,18 @@ def _extract_zip(data, destination):
                 raise ValueError("ZIP 文件路径超出导入目录。") from error
             target.parent.mkdir(parents=True, exist_ok=True)
             written = 0
-            with archive.open(info, "r") as source, target.open("xb") as output:
-                while True:
-                    chunk = source.read(64 * 1024)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > info.file_size or written > MAX_FILE_BYTES:
-                        raise ValueError(f"ZIP 文件实际内容超过声明大小：{relative.as_posix()}")
-                    output.write(chunk)
+            try:
+                with archive.open(info, "r") as source, target.open("xb") as output:
+                    while True:
+                        chunk = source.read(64 * 1024)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > info.file_size or written > MAX_FILE_BYTES:
+                            raise ValueError(f"ZIP 文件实际内容超过声明大小：{relative.as_posix()}")
+                        output.write(chunk)
+            except (NotImplementedError, RuntimeError, zipfile.BadZipFile, OSError, EOFError) as error:
+                raise ValueError("ZIP 文件损坏或使用了不支持的压缩算法。") from error
             if written != info.file_size:
                 raise ValueError(f"ZIP 文件内容不完整：{relative.as_posix()}")
             target.chmod(0o644)
