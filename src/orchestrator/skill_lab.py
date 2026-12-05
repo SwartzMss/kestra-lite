@@ -590,7 +590,12 @@ def start_optimization(session_id):
         review_id = metadata.get("review_id")
         review = store.get_skill_review(review_id) if review_id else None
         current_digest = _tree_digest(working)
-        if not review or review.get("status") != "succeeded" or metadata.get("review_digest") != current_digest:
+        if (
+            not review
+            or review.get("skill_name") != f"skill-lab:{session_id}"
+            or review.get("status") != "succeeded"
+            or metadata.get("review_digest") != current_digest
+        ):
             raise ValueError("请先对当前工作副本完成 AI Review，再生成优化方案。")
         current = metadata.get("optimization") or {}
         if current.get("status") in {"queued", "running"}:
@@ -693,6 +698,8 @@ def get_session_detail(session_id):
     validation = validate_skill_directory(working, skill_name=metadata["skill_name"])
     review_id = metadata.get("review_id")
     review = store.get_skill_review(review_id) if review_id else None
+    if review and review.get("skill_name") != f"skill-lab:{session_id}":
+        review = None
     if review:
         review.pop("skill_path", None)
     review_is_current = bool(review and metadata.get("review_digest") == _tree_digest(working))
@@ -726,6 +733,8 @@ def get_session_status(session_id):
     metadata = _load_session(session_id)
     optimizer = metadata.get("optimization") or {}
     review = store.get_skill_review(metadata.get("review_id")) if metadata.get("review_id") else None
+    if review and review.get("skill_name") != f"skill-lab:{session_id}":
+        review = None
     return {
         "session_id": session_id,
         "review_status": review.get("status") if review else "",
@@ -762,7 +771,7 @@ def start_review(session_id):
         _directory, _original, working = _session_dirs(metadata)
         current_id = metadata.get("review_id")
         current = store.get_skill_review(current_id) if current_id else None
-        if current and current.get("status") in {"queued", "running"}:
+        if current and current.get("skill_name") == f"skill-lab:{session_id}" and current.get("status") in {"queued", "running"}:
             return current_id
         review_id = skill_review.start_review(
             metadata["skill_name"], str(working / "SKILL.md"),
