@@ -280,6 +280,34 @@ class AcpAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "旧 CLI Session"):
                 TraeAcpAdapter().run(execution, lambda line: None)
 
+    def test_agent_task_passes_scoped_skill_registry_to_acp(self):
+        allowed = [{
+            "name": "code-analysis",
+            "description": "Analyze the main code path.",
+            "path": "/skills/code-analysis/SKILL.md",
+            "sha256": "a" * 64,
+        }]
+        with tempfile.TemporaryDirectory() as workspace, patch(
+            "orchestrator.adapters.agents.trae_acp.shutil.which", return_value="traecli"
+        ), patch("orchestrator.adapters.agents.trae_acp.run_turn") as turn:
+            execution = {
+                "workspace": workspace, "id": 1, "event_token": "test",
+                "task_run_id": 2, "task_name": "Agent analysis",
+                "task_type": "agent", "skill_name": "Agent Task",
+                "allowed_skills": allowed, "prompt": "Analyze this module.",
+                "interactive": True, "sandbox_mode": "workspace-write",
+            }
+            turn.return_value = ('{"status":"completed","message":"done"}', "session-123")
+            result = TraeAcpAdapter().run(execution, lambda line: None)
+            self.assertEqual(result.message, "done")
+            env = turn.call_args.kwargs["env"]
+            self.assertEqual(json.loads(env["KESTRA_ALLOWED_SKILLS"]), allowed)
+            prompt = turn.call_args.kwargs["prompt"]
+            for text in ("code-analysis", "skill-list", "skill-start", "skill-resource",
+                         "skill-complete", "skill-fail", "同一个 ACP Session"):
+                self.assertIn(text, prompt)
+            self.assertNotIn("SKILL.md 的完整内容", prompt)
+
     def test_adapter_passes_effective_policy_to_transport(self):
         with tempfile.TemporaryDirectory() as workspace, patch(
             "orchestrator.adapters.agents.trae_acp.shutil.which", return_value="traecli"
