@@ -2086,6 +2086,14 @@ def fail_execution(execution_id, root_task_run_id, error):
                AND status IN ('queued', 'blocked', 'running')""",
             (execution_id, root["attempt"], root_task_run_id),
         )
+        # Child event IDs can be retried independently of the Workflow attempt.
+        db.execute(
+            """UPDATE task_runs SET status = 'failed', error = ?,
+               ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+               WHERE execution_id = ? AND task_type IN ('agent_step', 'skill_call')
+               AND status = 'running'""",
+            (error, execution_id),
+        )
         db.execute(
             """UPDATE executions SET status = 'failed', error = ?,
                event_token_hash = '', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
