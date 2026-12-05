@@ -88,7 +88,7 @@ def _task_io(raw, *, is_output=False):
         visible = {
             "skills": value.get("skills"),
             "prompt": value.get("prompt") or "未填写",
-            "输出文件": "\\n".join(value.get("output_files", [])),
+            "输出文件": "\n".join(value.get("output_files", [])),
             "depends_on": value.get("depends_on") or "无",
             "timeout_seconds": value.get("timeout_seconds") or "不限时",
         }
