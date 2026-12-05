@@ -2515,6 +2515,23 @@ def list_skill_reviews(skill_name, limit=5, *, offset=0):
     return results
 
 
+def skill_review_ids_if_idle(skill_name):
+    """Return review IDs for an idle Skill scope, or None while a job is active."""
+    with connection() as db:
+        active = db.execute(
+            """SELECT 1 FROM skill_reviews
+               WHERE skill_name = ? AND status IN ('queued', 'running') LIMIT 1""",
+            (skill_name,),
+        ).fetchone()
+        if active:
+            return None
+        rows = db.execute(
+            "SELECT id FROM skill_reviews WHERE skill_name = ?",
+            (skill_name,),
+        ).fetchall()
+    return [row["id"] for row in rows]
+
+
 def delete_skill_reviews_if_idle(skill_name):
     """Delete a Skill Review scope only when it has no queued or running jobs."""
     with connection(write=True) as db:
@@ -2527,12 +2544,6 @@ def delete_skill_reviews_if_idle(skill_name):
             return False
         db.execute("DELETE FROM skill_reviews WHERE skill_name = ?", (skill_name,))
     return True
-
-
-def delete_skill_reviews(skill_name):
-    """Delete all persisted review history for one exact Skill Review scope."""
-    with connection(write=True) as db:
-        db.execute("DELETE FROM skill_reviews WHERE skill_name = ?", (skill_name,))
 
 
 def recover_interrupted_skill_reviews():
