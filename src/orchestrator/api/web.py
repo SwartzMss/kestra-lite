@@ -308,7 +308,7 @@ async def import_skill_lab(
 def skill_lab_session_page(request: Request, session_id: str):
     try:
         detail = skill_lab.get_session_detail(session_id)
-    except FileNotFoundError as error:
+    except (FileNotFoundError, ValueError) as error:
         raise HTTPException(404, str(error)) from error
     detail["csrf"] = CSRF
     detail["sessions"] = []
@@ -368,7 +368,7 @@ def export_skill_lab_package(session_id: str):
 def get_skill_lab_status(session_id: str):
     try:
         return skill_lab.get_session_status(session_id)
-    except FileNotFoundError as error:
+    except (FileNotFoundError, ValueError) as error:
         raise HTTPException(404, str(error)) from error
 
 
