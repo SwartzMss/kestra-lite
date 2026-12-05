@@ -328,12 +328,53 @@ def list_sessions(limit=30):
     return sessions[:max(1, min(int(limit), 100))]
 
 
+def delete_session(session_id):
+    """Delete one idle Skill Lab session and its associated AI Review history."""
+    with _LOCK:
+        metadata = _load_session(session_id)
+        optimizer = metadata.get("optimization") or {}
+        if optimizer.get("status") in {"queued", "running"}:
+            raise ValueError("Optimizer 正在运行，请等待任务完成后再删除会话。")
+
+        directory = _session_path(session_id)
+        tombstone = _root() / f".deleting-{session_id}"
+        if tombstone.exists():
+            raise ValueError("该 Skill Lab 会话正在清理，请稍后重试。")
+
+        # Rename first so the session disappears atomically from the visible list.
+        # A tombstone is recoverable after a process crash.
+        directory.rename(tombstone)
+        try:
+            if not store.delete_skill_reviews_if_idle(f"skill-lab:{session_id}"):
+                raise ValueError("AI Review 正在运行，请等待审查完成后再删除会话。")
+        except Exception:
+            if tombstone.exists() and not directory.exists():
+                try:
+                    tombstone.rename(directory)
+                except OSError:
+                    pass
+            raise
+
+        # If Windows temporarily holds a file open, startup recovery retries the
+        # tombstone cleanup. The original and working copies are already hidden.
+        shutil.rmtree(tombstone, ignore_errors=True)
+    return True
+
+
 def recover_interrupted_jobs():
-    """Mark optimizer jobs interrupted by a process restart as failed."""
+    """Recover interrupted jobs and finish any session deletions left by a crash."""
     root = _root()
     recovered = 0
     with _LOCK:
         for path in root.iterdir():
+            match = re.fullmatch(r"\.deleting-([0-9a-f]{32})", path.name)
+            if match and not path.is_symlink() and path.is_dir():
+                try:
+                    store.delete_skill_reviews(f"skill-lab:{match.group(1)}")
+                except Exception:
+                    continue
+                shutil.rmtree(path, ignore_errors=True)
+                continue
             if path.is_symlink() or not path.is_dir() or not SESSION_ID_RE.fullmatch(path.name):
                 continue
             if not (path / "session.json").is_file():
@@ -344,6 +385,11 @@ def recover_interrupted_jobs():
                     temporary.name == ".extract" or temporary.name.startswith(".optimizer-")
                 ):
                     shutil.rmtree(temporary, ignore_errors=True)
+                elif temporary.is_file() and temporary.name.startswith(".session-") and temporary.name.endswith(".tmp"):
+                    try:
+                        temporary.unlink()
+                    except OSError:
+                        pass
             try:
                 metadata = _load_session(path.name)
             except (OSError, ValueError, KeyError):
