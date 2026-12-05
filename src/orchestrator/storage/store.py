@@ -2184,7 +2184,7 @@ def recover_worker():
                 )
                 db.execute(
                     """UPDATE task_runs SET status = 'failed',
-                       error = 'Worker stopped during this Agent step.',
+                       error = 'Worker stopped during this Agent step or Skill call.',
                        ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE execution_id = ?
                        AND task_type IN ('agent_step', 'skill_call') AND status = 'running'""",
                     (execution["id"],),
