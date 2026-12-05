@@ -633,15 +633,21 @@ def apply_optimization(session_id):
     with _LOCK:
         metadata = _load_session(session_id)
         directory, _original, working = _session_dirs(metadata)
-        review_id = metadata.get("review_id")
-        review = store.get_skill_review(review_id) if review_id else None
-        if review and review.get("status") in {"queued", "running"}:
-            raise ValueError("AI Review 正在读取工作副本，请等待审查完成后再应用优化。")
         optimizer = metadata.get("optimization") or {}
         if optimizer.get("status") != "succeeded" or optimizer.get("applied"):
             raise ValueError("当前没有等待应用的优化方案。")
         if optimizer.get("review_id") != metadata.get("review_id"):
             raise ValueError("AI Review 已更新，当前优化方案已过期，请重新生成。")
+        review_id = metadata.get("review_id")
+        review = store.get_skill_review(review_id) if review_id else None
+        if review and review.get("status") in {"queued", "running"}:
+            raise ValueError("AI Review 正在读取工作副本，请等待审查完成后再应用优化。")
+        if (
+            not review
+            or review.get("skill_name") != f"skill-lab:{session_id}"
+            or review.get("status") != "succeeded"
+        ):
+            raise ValueError("当前 AI Review 未成功完成，请重新审查后再应用优化。")
         if _tree_digest(working) != optimizer.get("base_digest"):
             raise ValueError("工作副本已发生变化，当前优化方案已过期，请重新生成。")
         proposal = optimizer.get("proposal") or {}
