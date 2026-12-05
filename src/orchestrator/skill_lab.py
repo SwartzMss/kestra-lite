@@ -334,8 +334,16 @@ def recover_interrupted_jobs():
     recovered = 0
     with _LOCK:
         for path in root.iterdir():
-            if not path.is_dir() or not SESSION_ID_RE.fullmatch(path.name):
+            if path.is_symlink() or not path.is_dir() or not SESSION_ID_RE.fullmatch(path.name):
                 continue
+            if not (path / "session.json").is_file():
+                shutil.rmtree(path, ignore_errors=True)
+                continue
+            for temporary in path.iterdir():
+                if temporary.is_dir() and not temporary.is_symlink() and (
+                    temporary.name == ".extract" or temporary.name.startswith(".optimizer-")
+                ):
+                    shutil.rmtree(temporary, ignore_errors=True)
             try:
                 metadata = _load_session(path.name)
             except (OSError, ValueError, KeyError):
@@ -624,6 +632,10 @@ def apply_optimization(session_id):
     with _LOCK:
         metadata = _load_session(session_id)
         directory, _original, working = _session_dirs(metadata)
+        review_id = metadata.get("review_id")
+        review = store.get_skill_review(review_id) if review_id else None
+        if review and review.get("status") in {"queued", "running"}:
+            raise ValueError("AI Review 正在读取工作副本，请等待审查完成后再应用优化。")
         optimizer = metadata.get("optimization") or {}
         if optimizer.get("status") != "succeeded" or optimizer.get("applied"):
             raise ValueError("当前没有等待应用的优化方案。")
@@ -769,6 +781,9 @@ def start_review(session_id):
     with _LOCK:
         metadata = _load_session(session_id)
         _directory, _original, working = _session_dirs(metadata)
+        optimizer = metadata.get("optimization") or {}
+        if optimizer.get("status") in {"queued", "running"}:
+            raise ValueError("Optimizer 正在读取工作副本，请等待优化方案生成完成后再发起 AI Review。")
         current_id = metadata.get("review_id")
         current = store.get_skill_review(current_id) if current_id else None
         if current and current.get("skill_name") == f"skill-lab:{session_id}" and current.get("status") in {"queued", "running"}:
