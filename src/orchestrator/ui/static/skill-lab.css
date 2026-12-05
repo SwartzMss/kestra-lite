@@ -133,3 +133,15 @@
   .lab-storage-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lab-storage-breakdown { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+
+/* Multi-Skill package overview */
+.lab-suite-overview { margin-block: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.lab-suite-overview > h3 { margin: 0 0 .35rem; }
+.lab-suite-list { display: grid; gap: .65rem; margin-block: .85rem; }
+.lab-suite-item { min-width: 0; padding: .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas); }
+.lab-suite-item-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.lab-suite-item-heading > div { display: grid; gap: .2rem; min-width: 0; }
+.lab-suite-item-heading small { overflow-wrap: anywhere; }
+.lab-suite-contract { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-top: .55rem; color: var(--muted); font-size: .82rem; }
+.lab-suite-item .lab-findings { margin-top: .6rem; }
