@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from orchestrator import skill_review
 from orchestrator.adapters.agents.acp_client import run_turn
 from orchestrator.adapters.agents.acp_launch import build_acp_command
+from orchestrator.output_files import is_windows_reserved_component
 from orchestrator.skills import SKILL_NAME_RE, _parse_frontmatter, validate_skill_directory
 from orchestrator.storage import store
 
@@ -103,7 +104,7 @@ def _zip_member_path(info):
     if (
         not trimmed or len(trimmed) > 512
         or any(part in {"", ".", ".."} for part in parts)
-        or any(part.endswith((" ", ".")) for part in parts)
+        or any(part.endswith((" ", ".")) or is_windows_reserved_component(part) for part in parts)
         or any(any(ord(char) < 32 or char in '<>:"|?*' for char in part) for part in parts)
     ):
         raise ValueError("ZIP 中包含不安全或不兼容的文件路径。")
@@ -196,17 +197,17 @@ def _extract_zip(data, destination):
 
 
 def _safe_package_name(candidate, upload_filename, skill_markdown):
-    if isinstance(candidate, str) and SKILL_NAME_RE.fullmatch(candidate):
+    if isinstance(candidate, str) and SKILL_NAME_RE.fullmatch(candidate) and not is_windows_reserved_component(candidate):
         return candidate
     try:
         declared = _parse_frontmatter(skill_markdown, "imported-skill").get("name")
     except ValueError:
         declared = None
-    if isinstance(declared, str) and SKILL_NAME_RE.fullmatch(declared):
+    if isinstance(declared, str) and SKILL_NAME_RE.fullmatch(declared) and not is_windows_reserved_component(declared):
         return declared
     stem = Path(upload_filename or "imported-skill").name.rsplit(".", 1)[0]
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip(" .-_")[:80]
-    if SKILL_NAME_RE.fullmatch(stem):
+    if SKILL_NAME_RE.fullmatch(stem) and not is_windows_reserved_component(stem):
         return stem
     raise ValueError("无法确定 Skill 目录名称，请确保 ZIP 中的 SKILL.md 声明了合法 name。")
 
@@ -309,14 +310,15 @@ def list_sessions(limit=30):
 def _safe_relative_path(value):
     if not isinstance(value, str) or not value or len(value) > 512 or "\\" in value or "\x00" in value:
         raise ValueError("优化建议包含无效文件路径。")
+    raw_parts = value.split("/")
     path = PurePosixPath(value)
     parts = path.parts
     if (
         path.is_absolute() or PureWindowsPath(value).drive or ":" in value
-        or any(part in {"", ".", ".."} for part in parts)
+        or any(part in {"", ".", ".."} for part in raw_parts)
         or any(part.casefold() in {".git", ".kestra", "__pycache__"} for part in parts)
-        or any(part.endswith((" ", ".")) for part in parts)
-        or any(is_control for part in parts for is_control in [any(ord(char) < 32 or char in '<>:"|?*' for char in part)])
+        or any(part.endswith((" ", ".")) or is_windows_reserved_component(part) for part in parts)
+        or any(any(ord(char) < 32 or char in '<>:"|?*' for char in part) for part in parts)
         or any(
             fnmatch.fnmatch(part.casefold(), pattern)
             for part in parts for pattern in SENSITIVE_PATTERNS
