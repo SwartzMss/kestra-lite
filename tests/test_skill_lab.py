@@ -910,7 +910,6 @@ class SkillLabTests(unittest.TestCase):
         session = self.import_nested_optimizer_suite()
         metadata = skill_lab._load_session(session["session_id"])
         parent = next(item for item in metadata["skills"] if item["name"] == "parent")
-        nested = next(item for item in metadata["skills"] if item["name"] == "nested")
         working = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
         parent_root = working / "skills" / "parent"
         nested_file = parent_root / "nested" / "SKILL.md"
