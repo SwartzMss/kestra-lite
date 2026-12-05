@@ -1567,6 +1567,10 @@ def record_agent_event(execution_id, event):
                 output = event.get("output", {})
                 if not isinstance(output, dict):
                     raise ValueError("Skill completion output must be an object.")
+                _finish_agent_steps(
+                    db, task_run_id, "cancelled",
+                    "Skill completed before reporting this nested step as complete.",
+                )
                 db.execute(
                     """UPDATE task_runs SET status = 'succeeded', output_json = ?,
                        ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
@@ -1574,6 +1578,7 @@ def record_agent_event(execution_id, event):
                 )
             else:
                 error = (event.get("error") or "Agent reported Skill failure.")[:4000]
+                _finish_agent_steps(db, task_run_id, "failed", error)
                 db.execute(
                     """UPDATE task_runs SET status = 'failed', error = ?,
                        ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
@@ -1587,11 +1592,13 @@ def record_agent_event(execution_id, event):
             parent_id = parent_task_id
             parent_external_id = (event.get("parent_step_id") or "").strip()
             if parent_external_id:
-                parent_key = f"agent:{parent_task_id}:{parent_external_id}"
+                parent_keys = [f"agent:{parent_task_id}:{parent_external_id}"]
+                if definition.get("type") == "agent":
+                    parent_keys.insert(0, f"skill:{parent_task_id}:{parent_external_id}")
                 parent = db.execute(
-                    """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
-                       AND task_type = 'agent_step' ORDER BY attempt DESC LIMIT 1""",
-                    (execution_id, parent_key),
+                    """SELECT id FROM task_runs WHERE execution_id = ? AND external_id IN (?, ?)
+                       AND task_type IN ('agent_step', 'skill_call') ORDER BY attempt DESC LIMIT 1""",
+                    (execution_id, parent_keys[0], parent_keys[-1]),
                 ).fetchone()
                 if parent is None:
                     raise Conflict(f"Parent step '{parent_external_id}' does not exist.")
