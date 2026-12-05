@@ -341,6 +341,37 @@ class SkillLabTests(unittest.TestCase):
                 proposal, working, {"sources": {}, "truncated": []},
             )
 
+    def test_optimizer_rejects_new_nested_skill_entrypoints(self):
+        session = self.import_demo()
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        context = {"sources": {"SKILL.md": SKILL}, "truncated": []}
+
+        with self.assertRaisesRegex(ValueError, "不能创建新的 Skill 入口"):
+            skill_lab._validate_proposal_targets(
+                {
+                    "changes": [{
+                        "path": "new-skill/SKILL.md",
+                        "reason": "attempt to add an untracked Skill",
+                        "content": SKILL,
+                    }],
+                },
+                working,
+                context,
+            )
+
+        # Updating the selected Skill's own entry point remains supported.
+        skill_lab._validate_proposal_targets(
+            {
+                "changes": [{
+                    "path": "SKILL.md",
+                    "reason": "update the current Skill",
+                    "content": SKILL,
+                }],
+            },
+            working,
+            context,
+        )
+
     def test_apply_optimization_changes_working_copy_but_preserves_original(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
@@ -635,6 +666,95 @@ class SkillLabTests(unittest.TestCase):
         cleanup_record = store.get_skill_lab_cleanup_record(session_id)
         self.assertEqual(cleanup_record["status"], "completed")
         self.assertGreater(cleanup_record["reclaimed_bytes"], 0)
+
+    def test_startup_rolls_back_an_uncommitted_apply_transaction(self):
+        session = self.import_demo()
+        session_id = session["session_id"]
+        session_dir = self.root / "skill-lab" / session_id
+        working = session_dir / "working" / "demo-skill"
+        token = "a" * 32
+        candidate = working.parent / f".{working.name}.candidate-{token}"
+        backup = working.parent / f".{working.name}.backup-{token}"
+        updated = SKILL.replace("A small Skill", "An uncommitted update")
+
+        # Simulate a process exit after the candidate replaced the working directory,
+        # but before the apply transaction was committed to session metadata.
+        working.rename(backup)
+        candidate.mkdir()
+        (candidate / "SKILL.md").write_text(updated, encoding="utf-8")
+        candidate.rename(working)
+        metadata = skill_lab._load_session(session_id)
+        metadata["optimization"] = {"status": "succeeded", "applied": False}
+        metadata["apply_transaction"] = {
+            "token": token, "skill_id": None, "state": "pending",
+        }
+        skill_lab._save_session(metadata)
+
+        self.assertEqual(skill_lab.recover_interrupted_jobs(), 1)
+
+        self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), SKILL)
+        self.assertFalse(backup.exists())
+        self.assertFalse(candidate.exists())
+        recovered = skill_lab._load_session(session_id)
+        self.assertNotIn("apply_transaction", recovered)
+
+    def test_startup_keeps_a_committed_apply_and_removes_its_backup(self):
+        session = self.import_demo()
+        session_id = session["session_id"]
+        session_dir = self.root / "skill-lab" / session_id
+        working = session_dir / "working" / "demo-skill"
+        token = "b" * 32
+        candidate = working.parent / f".{working.name}.candidate-{token}"
+        backup = working.parent / f".{working.name}.backup-{token}"
+        updated = SKILL.replace("A small Skill", "A committed update")
+
+        working.rename(backup)
+        candidate.mkdir()
+        (candidate / "SKILL.md").write_text(updated, encoding="utf-8")
+        candidate.rename(working)
+        metadata = skill_lab._load_session(session_id)
+        metadata["optimization"] = {"status": "succeeded", "applied": True}
+        metadata["apply_transaction"] = {
+            "token": token, "skill_id": None, "state": "committed",
+        }
+        skill_lab._save_session(metadata)
+
+        self.assertEqual(skill_lab.recover_interrupted_jobs(), 1)
+
+        self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), updated)
+        self.assertFalse(backup.exists())
+        recovered = skill_lab._load_session(session_id)
+        self.assertNotIn("apply_transaction", recovered)
+
+    def test_startup_rolls_back_an_interrupted_suite_skill_apply(self):
+        session = self.import_optimizer_suite()
+        session_id = session["session_id"]
+        selected = next(
+            item for item in skill_lab.get_session_detail(session_id)["suite_entries"]
+            if item["name"] == "wiki-query"
+        )
+        working = self.root / "skill-lab" / session_id / "working" / session["skill_name"]
+        skill_root = working / "skills" / "wiki-query"
+        token = "c" * 32
+        candidate = skill_root.parent / f".{skill_root.name}.candidate-{token}"
+        backup = skill_root.parent / f".{skill_root.name}.backup-{token}"
+        original = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+
+        skill_root.rename(backup)
+        candidate.mkdir()
+        (candidate / "SKILL.md").write_text("uncommitted replacement", encoding="utf-8")
+        candidate.rename(skill_root)
+        metadata = skill_lab._load_session(session_id)
+        metadata["apply_transaction"] = {
+            "token": token, "skill_id": selected["id"], "state": "pending",
+        }
+        skill_lab._save_session(metadata)
+
+        self.assertEqual(skill_lab.recover_interrupted_jobs(), 1)
+
+        self.assertEqual((skill_root / "SKILL.md").read_text(encoding="utf-8"), original)
+        self.assertFalse(backup.exists())
+        self.assertNotIn("apply_transaction", skill_lab._load_session(session_id))
 
     def test_startup_recovers_optimizer_jobs_interrupted_by_restart(self):
         session = self.import_demo()
@@ -951,6 +1071,40 @@ class SkillLabTests(unittest.TestCase):
         self.assertEqual(nested_file.read_text(encoding="utf-8"), nested_before)
         self.assertEqual((parent_root / "SKILL.md").read_text(encoding="utf-8"), parent_before)
 
+    def test_apply_rejects_tampered_proposal_creating_nested_skill(self):
+        session = self.import_demo()
+        session_id = session["session_id"]
+        working = self.root / "skill-lab" / session_id / "working" / "demo-skill"
+        review_id = "88888888888888888888888888888888"
+        self.finish_review(session_id, working, review_id)
+        digest = skill_lab._tree_digest(working)
+        metadata = skill_lab._load_session(session_id)
+        metadata["review_id"] = review_id
+        metadata["review_digest"] = digest
+        metadata["optimization"] = {
+            "job_id": "tampered-new-skill",
+            "status": "succeeded",
+            "review_id": review_id,
+            "base_digest": digest,
+            "applied": False,
+            "proposal": {
+                "summary": "Attempt to add an unregistered Skill.",
+                "changes": [{
+                    "path": "new-skill/SKILL.md",
+                    "reason": "This must be rejected at apply time too.",
+                    "content": SKILL.replace("demo-skill", "new-skill"),
+                }],
+                "checks_not_performed": [],
+            },
+        }
+        skill_lab._save_session(metadata)
+
+        with self.assertRaisesRegex(ValueError, "不能创建新的 Skill 入口"):
+            skill_lab.apply_optimization(session_id)
+
+        self.assertFalse((working / "new-skill" / "SKILL.md").exists())
+        self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), SKILL)
+
     def test_delete_session_rejects_running_suite_optimizer(self):
         session = self.import_optimizer_suite()
         detail = skill_lab.get_session_detail(session["session_id"])
@@ -1021,6 +1175,25 @@ class SkillLabTests(unittest.TestCase):
         self.assertIn("生成此 Skill 的优化方案", rendered)
         self.assertIn("优化方案", rendered)
         self.assertIn("确认应用此 Skill 的修改", rendered)
+
+    def test_suite_dashboard_marks_mixed_optimizer_results_partial(self):
+        session = self.import_optimizer_suite()
+        metadata = skill_lab._load_session(session["session_id"])
+        first, second = metadata["skills"][:2]
+        metadata["suite_optimizations"] = {
+            skill_lab._suite_skill_id(first): {"status": "succeeded"},
+            skill_lab._suite_skill_id(second): {"status": "failed"},
+        }
+        skill_lab._save_session(metadata)
+
+        dashboard = skill_lab.get_dashboard()
+        self.assertEqual(dashboard["sessions"][0]["optimization_status"], "partial")
+
+        request = Request({
+            "type": "http", "method": "GET", "path": "/skill-lab", "headers": [],
+        })
+        rendered = web.skill_lab_page(request).body.decode("utf-8")
+        self.assertIn("部分完成", rendered)
 
     def test_skill_lab_routes_are_registered(self):
         paths = {route.path for route in web.app.routes}
