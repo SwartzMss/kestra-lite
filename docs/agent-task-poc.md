@@ -41,7 +41,7 @@ Agent 先根据名称和简介选择 Skill，再调用 `skill-start` 获取完�
 Worker 在 Agent Task 首次启动时，将每个授权 Skill 的完整目录复制到当前 Workspace 的保留目录 `.kestra/skill-snapshots/<task-id>/`，包括 `SKILL.md`、`scripts/`、`references/` 和其他资源；仅排除 Git 元数据目录 `.git/`。
 
 - 每个 Skill 最多 1024 个文件，单文件最多 10 MiB，整个 Skill 目录最多 50 MiB。
-- 拒绝符号链接和特殊文件，避免快照越界读取。
+- 拒绝 Skill 内容树中的符号链接和特殊文件；`SKILL.md` 入口文件也必须是普通文件。用户级 Skill 安装目录本身若为符号链接，会先解析实际目录再制作快照。
 - 对相对路径、文件内容和可执行位生成目录 SHA-256；同时保存 `SKILL.md` 独立摘要。
 - 快照清单持久化在当前 Task Run 定义中；人工等待恢复和同一 Workflow 内的重试继续使用同一份快照，不会悄悄切换到用户目录中的新版本。
 - 每次 Registry 加载或读取资源时重新校验目录摘要；发现快照内容变化就拒绝继续加载。

@@ -266,6 +266,7 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_agent_task_can_pause_and_resume_acp_interaction(self):
         execution = self.create_agent_execution(skills=["skill-a"])
         task = store.claim_next_task(execution["id"])
+        skill_snapshot = self.prepare_agent_task_snapshot(execution, task)
         store.pause_skill_interaction(
             execution["id"], task["id"], "agent-session", "需要用户确认后继续。",
             1, protocol="acp",
@@ -287,6 +288,8 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(resumed_task["id"], task["id"])
         self.assertEqual(resumed_task["definition"]["interaction"]["session_id"], "agent-session")
         self.assertEqual(resumed_task["definition"]["interaction"]["reply"], "确认，继续。")
+        self.assertEqual(resumed_task["definition"]["skill_snapshot"]["skills"][0]["tree_sha256"],
+                         skill_snapshot["skill-a"]["tree_sha256"])
 
     def test_fail_execution_closes_retried_skill_calls(self):
         execution = self.create_agent_execution(skills=["skill-a"])

@@ -94,6 +94,18 @@ class AgentTaskSkillTests(unittest.TestCase):
         self.assertIn("skill-start", prompt)
         self.assertIn("不要扫描或调用其他用户目录中的 Skill", prompt)
 
+    def test_skill_registry_rejects_a_symlinked_skill_entry_file(self):
+        outside = self.root / "external" / "SKILL.md"
+        outside.parent.mkdir(parents=True)
+        outside.write_text("# External Skill\\n", encoding="utf-8")
+        self.skill_file.unlink()
+        try:
+            self.skill_file.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symbolic links are unavailable in this environment.")
+        with self.assertRaisesRegex(ValueError, "cannot be a symbolic link"):
+            resolve_skill("skill-a")
+
     def test_skill_registry_checks_allowlist_and_skill_snapshot(self):
         manifest = [self.allowed_skill]
         with patch.dict("os.environ", {"KESTRA_ALLOWED_SKILLS": json.dumps(manifest)}):
@@ -212,6 +224,14 @@ class AgentTaskSkillTests(unittest.TestCase):
                 "name": "skill-a",
                 "input": metadata,
             })
+
+    def test_agent_task_cannot_replace_its_persisted_skill_snapshot(self):
+        changed = json.loads(json.dumps(self.skill_snapshot))
+        changed["skills"][0]["tree_sha256"] = "0" * 64
+        with self.assertRaisesRegex(store.Conflict, "already been fixed"):
+            store.set_task_skill_snapshot(
+                self.execution_id, self.task["id"], changed
+            )
 
     def test_agent_task_cannot_report_a_skill_outside_its_allowlist(self):
         with self.assertRaisesRegex(ValueError, "not in this Agent Task"):
