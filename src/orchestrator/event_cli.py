@@ -109,11 +109,11 @@ def _resolve_allowed_skill(name):
     path = Path(skill["path"]).resolve(strict=True)
     expected_path = Path(entry["path"]).resolve(strict=True)
     if path != expected_path:
-        raise ValueError(f"Skill '{name}' path changed after this Agent Task started.")
+        raise ValueError(f"Skill '{name}' path changed after this ACP turn was prepared.")
     content = path.read_bytes()
     digest = hashlib.sha256(content).hexdigest()
     if digest != entry["sha256"]:
-        raise ValueError(f"Skill '{name}' SKILL.md changed after this Agent Task started.")
+        raise ValueError(f"Skill '{name}' SKILL.md changed after this ACP turn was prepared.")
     if len(content) > MAX_SKILL_TEXT:
         raise ValueError(f"Skill '{name}' SKILL.md exceeds the 2 MiB loading limit.")
     return entry, path, content.decode("utf-8-sig")
