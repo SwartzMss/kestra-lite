@@ -472,6 +472,10 @@ class SkillLabTests(unittest.TestCase):
         nested = next(item for item in metadata["skills"] if item["name"] == "nested")
         working = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
         parent_root = working / "skills" / "parent"
+        other = next(item for item in metadata["skills"] if item["name"] == "other")
+        nested_item = next(item for item in metadata["skills"] if item["name"] == "nested")
+        self.assertTrue(skill_lab._suite_skill_paths_overlap(parent, nested_item))
+        self.assertFalse(skill_lab._suite_skill_paths_overlap(parent, other))
         excluded = skill_lab._suite_skill_exclusions(metadata, parent)
         self.assertEqual(excluded, ["nested"])
         snapshot = Path(tempfile.mkdtemp())

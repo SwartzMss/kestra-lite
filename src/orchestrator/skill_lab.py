@@ -410,9 +410,11 @@ def _suite_skill_paths_overlap(left, right):
     right_path = right.get("path", ".")
     left_parts = () if left_path == "." else _safe_relative_path(left_path).parts
     right_parts = () if right_path == "." else _safe_relative_path(right_path).parts
-    common = min(len(left_parts), len(right_parts))
-    return tuple(part.casefold() for part in left_parts[:common]) == tuple(
-        part.casefold() for part in right_parts[:common]
+    left_key = tuple(part.casefold() for part in left_parts)
+    right_key = tuple(part.casefold() for part in right_parts)
+    return (
+        left_key[:len(right_key)] == right_key
+        or right_key[:len(left_key)] == left_key
     )
 
 
