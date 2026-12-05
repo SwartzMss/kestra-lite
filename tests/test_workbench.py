@@ -276,6 +276,34 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 422)
         self.assertEqual(store.list_executions(), [])
 
+    def test_agent_task_rejects_missing_skill_on_save_and_execution(self):
+        from fastapi import HTTPException
+        from orchestrator.skills import SkillNotFound
+
+        tasks = [{
+            "id": "agent",
+            "type": "agent",
+            "skills": ["missing-skill"],
+            "prompt": "Run the selected Skill.",
+        }]
+        with patch(
+            "orchestrator.api.web.resolve_skill",
+            side_effect=SkillNotFound("Skill was not found."),
+        ):
+            with self.assertRaises(HTTPException) as save_error:
+                web_module._save_workflow("Missing Agent Skill", json.dumps(tasks))
+        self.assertEqual(save_error.exception.status_code, 422)
+
+        workflow_id = store.create_workflow("Missing Agent Skill", tasks)
+        with patch(
+            "orchestrator.api.web.resolve_skill",
+            side_effect=SkillNotFound("Skill was not found."),
+        ):
+            with self.assertRaises(HTTPException) as launch_error:
+                web_module.create_workflow_execution(workflow_id, web_module.CSRF)
+        self.assertEqual(launch_error.exception.status_code, 422)
+        self.assertEqual(store.list_executions(), [])
+
     def test_snapshot_paginates_events_after_execution_is_terminal(self):
         execution_id = self.create_single_task_execution(
             "code-review", "Generate a long event stream.", str(self.data_dir), "trae"
