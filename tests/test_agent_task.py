@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from orchestrator.adapters.agents.prompt import _build_prompt
 from orchestrator.event_cli import _resolve_allowed_skill
+from orchestrator.skills import resolve_skill
+from orchestrator.skill_snapshots import create_skill_snapshot
 from orchestrator.storage import store
 from orchestrator.api.execution_view import flow_view
 
@@ -53,6 +55,18 @@ class AgentTaskSkillTests(unittest.TestCase):
         self.assertEqual(self.execution["id"], self.execution_id)
         self.task = store.claim_next_task(self.execution_id)
         self.assertIsNotNone(self.task)
+        self.skill_snapshot = create_skill_snapshot(
+            self.workspace, "agent", [resolve_skill("skill-a")]
+        )
+        store.set_task_skill_snapshot(
+            self.execution_id, self.task["id"], self.skill_snapshot
+        )
+        self.allowed_skill = self.skill_snapshot["skills"][0]
+        self.skill_metadata = {
+            "description": self.allowed_skill["description"],
+            "sha256": self.allowed_skill["sha256"],
+            "tree_sha256": self.allowed_skill["tree_sha256"],
+        }
 
     def tearDown(self):
         for item in reversed(self.patches):
@@ -81,23 +95,24 @@ class AgentTaskSkillTests(unittest.TestCase):
         self.assertIn("不要扫描或调用其他用户目录中的 Skill", prompt)
 
     def test_skill_registry_checks_allowlist_and_skill_snapshot(self):
-        digest = hashlib.sha256(self.skill_file.read_bytes()).hexdigest()
-        manifest = [{
-            "name": "skill-a",
-            "description": "Analyze a module",
-            "path": str(self.skill_file),
-            "sha256": digest,
-        }]
+        manifest = [self.allowed_skill]
         with patch.dict("os.environ", {"KESTRA_ALLOWED_SKILLS": json.dumps(manifest)}):
             entry, path, markdown = _resolve_allowed_skill("skill-a")
-            self.assertEqual(entry["sha256"], digest)
-            self.assertEqual(path, self.skill_file.resolve())
+            self.assertEqual(entry["sha256"], self.allowed_skill["sha256"])
+            self.assertEqual(path, Path(self.allowed_skill["path"]))
             self.assertIn("# Skill A", markdown)
             with self.assertRaisesRegex(ValueError, "not allowed"):
                 _resolve_allowed_skill("skill-b")
 
-            self.skill_file.write_text("# changed\n", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "changed after"):
+            # The source installation may change while a task is paused; the snapshot stays fixed.
+            self.skill_file.write_text("# changed source\\n", encoding="utf-8")
+            _, _, stable_markdown = _resolve_allowed_skill("skill-a")
+            self.assertIn("# Skill A", stable_markdown)
+
+            snapshot_file = Path(self.allowed_skill["directory"]) / "references" / "guide.md"
+            snapshot_file.parent.mkdir(parents=True, exist_ok=True)
+            snapshot_file.write_text("tampered", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "snapshot changed"):
                 _resolve_allowed_skill("skill-a")
 
     def test_skill_invocation_events_are_scoped_and_visible_in_execution_tree(self):
@@ -108,7 +123,7 @@ class AgentTaskSkillTests(unittest.TestCase):
             "name": "skill-a",
             "input": {
                 "description": "Analyze a module",
-                "sha256": hashlib.sha256(self.skill_file.read_bytes()).hexdigest(),
+                **self.skill_metadata,
             },
         })
         store.record_agent_event(self.execution_id, {
@@ -134,7 +149,7 @@ class AgentTaskSkillTests(unittest.TestCase):
             "task_run_id": self.task["id"],
             "step_id": "call-nested",
             "name": "skill-a",
-            "input": {"description": "Analyze a module", "sha256": "a" * 64},
+            "input": self.skill_metadata,
         })
         nested_id = store.record_agent_event(self.execution_id, {
             "event": "step_started",
@@ -160,7 +175,7 @@ class AgentTaskSkillTests(unittest.TestCase):
             "task_run_id": self.task["id"],
             "step_id": "cancel-me",
             "name": "skill-a",
-            "input": {"sha256": "a" * 64},
+            "input": self.skill_metadata,
         })
         with store.connection(write=True) as db:
             db.execute(
@@ -180,7 +195,7 @@ class AgentTaskSkillTests(unittest.TestCase):
             "task_run_id": self.task["id"],
             "step_id": "duplicate",
             "name": "skill-a",
-            "input": {"sha256": "a" * 64},
+            "input": self.skill_metadata,
         }
         store.record_agent_event(self.execution_id, event)
         with self.assertRaisesRegex(store.Conflict, "already running"):
