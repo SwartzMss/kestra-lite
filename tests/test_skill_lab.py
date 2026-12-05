@@ -326,7 +326,7 @@ class SkillLabTests(unittest.TestCase):
         export_dir.mkdir()
         (export_dir / "demo-skill.zip").write_bytes(b"exported skill")
 
-        review_id = "review-delete-test"
+        review_id = "0123456789abcdef0123456789abcdef"
         review_key = f"skill-lab:{session['session_id']}"
         store.create_skill_review(
             review_id, review_key,
@@ -336,8 +336,12 @@ class SkillLabTests(unittest.TestCase):
         store.finish_skill_review(review_id, {
             "summary": "completed", "rating": "good", "findings": [],
         })
+        review_workspace = self.root / "skill-reviews" / f"{review_id}-stale"
+        review_workspace.mkdir(parents=True)
+        (review_workspace / "snapshot.txt").write_text("temporary", encoding="utf-8")
 
         self.assertTrue(skill_lab.delete_session(session["session_id"]))
+        self.assertFalse(review_workspace.exists())
         self.assertFalse(session_dir.exists())
         self.assertIsNone(store.get_skill_review(review_id))
         self.assertEqual(skill_lab.list_sessions(), [])
@@ -380,16 +384,20 @@ class SkillLabTests(unittest.TestCase):
         session_id = session["session_id"]
         session_dir = self.root / "skill-lab" / session_id
         tombstone = session_dir.parent / f".deleting-{session_id}"
-        review_id = "review-tombstone-test"
+        review_id = "fedcba9876543210fedcba9876543210"
         store.create_skill_review(
             review_id, f"skill-lab:{session_id}",
             str(session_dir / "working" / "demo-skill" / "SKILL.md"),
         )
+        review_workspace = self.root / "skill-reviews" / f"{review_id}-stale"
+        review_workspace.mkdir(parents=True)
+        (review_workspace / "snapshot.txt").write_text("temporary", encoding="utf-8")
         session_dir.rename(tombstone)
 
         skill_lab.recover_interrupted_jobs()
 
         self.assertFalse(tombstone.exists())
+        self.assertFalse(review_workspace.exists())
         self.assertIsNone(store.get_skill_review(review_id))
 
     def test_startup_recovers_optimizer_jobs_interrupted_by_restart(self):
