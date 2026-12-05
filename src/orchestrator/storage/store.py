@@ -469,7 +469,7 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
         if producer_id not in ancestors:
             continue
         producer = by_id[producer_id]
-        if producer["type"] != "skill":
+        if producer["type"] not in {"skill", "agent"}:
             continue
         for output in producer.get("skill_outputs", []):
             approvals = [
@@ -498,7 +498,7 @@ def validate_workflow_tasks(tasks):
         unknown_fields = set(raw) - {
             "id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds",
             "output_files", "type", "message", "interactive", "skill_inputs",
-            "skill_outputs", "input_bindings",
+            "skill_outputs", "input_bindings", "skills",
         }
         if unknown_fields:
             raise ValueError(
@@ -515,13 +515,13 @@ def validate_workflow_tasks(tasks):
         ids.add(task_id)
 
         kind = raw.get("type", "skill")
-        if kind not in ("skill", "approval"):
-            raise ValueError(f"Task '{task_id}' 的 type 必须是 skill 或 approval。")
+        if kind not in ("skill", "agent", "approval"):
+            raise ValueError(f"Task '{task_id}' 的 type 必须是 skill、agent 或 approval。")
         raw_name = raw.get("name") or task_id
         if kind == "approval":
             if set(raw) & {
                 "skill", "agent", "prompt", "timeout_seconds", "output_files", "interactive",
-                "skill_inputs", "skill_outputs", "input_bindings",
+                "skill_inputs", "skill_outputs", "input_bindings", "skills",
             }:
                 raise ValueError(f"Approval '{task_id}' 不接受 Agent 执行字段。")
             dependencies = raw.get("depends_on")
@@ -533,6 +533,61 @@ def validate_workflow_tasks(tasks):
                 raise ValueError(f"Approval '{task_id}' 必须依赖一个 Skill Task，名称和确认消息须有效。")
             normalized.append({"id": task_id, "name": raw_name.strip(), "type": "approval",
                                "depends_on": dependencies, "message": message})
+            continue
+        if kind == "agent":
+            if set(raw) & {"skill", "skill_inputs", "skill_outputs", "input_bindings"}:
+                raise ValueError(f"Agent Task '{task_id}' 不接受单 Skill 或 Skill I/O 绑定字段。")
+            raw_skills = raw.get("skills")
+            raw_agent = raw.get("agent", "trae")
+            raw_prompt = raw.get("prompt", "")
+            if not isinstance(raw_name, str) or not isinstance(raw_agent, str) or not isinstance(raw_prompt, str):
+                raise ValueError(f"Agent Task '{task_id}' 的 name、agent 和 prompt 必须是字符串。")
+            name = raw_name.strip()
+            agent = raw_agent.strip().lower()
+            prompt = raw_prompt.strip()
+            if not name or len(name) > 120:
+                raise ValueError(f"Agent Task '{task_id}' 的 name 长度必须为 1 到 120。")
+            if agent != "trae":
+                raise ValueError(f"当前仅支持 trae Agent，Task '{task_id}' 使用了 {agent}。")
+            if not isinstance(raw_skills, list) or not 1 <= len(raw_skills) <= 10:
+                raise ValueError(f"Agent Task '{task_id}' 必须选择 1 到 10 个可用 Skill。")
+            if any(not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", item.strip())
+                   for item in raw_skills):
+                raise ValueError(f"Agent Task '{task_id}' 包含无效的 Skill 名称。")
+            skills = [item.strip() for item in raw_skills]
+            if len(skills) != len(set(skills)):
+                raise ValueError(f"Agent Task '{task_id}' 不能重复选择同一个 Skill。")
+            if len(prompt) > 20000:
+                raise ValueError(f"Agent Task '{task_id}' 的 prompt 长度不能超过 20000。")
+            depends_on = raw.get("depends_on", [])
+            if (
+                not isinstance(depends_on, list)
+                or any(not isinstance(item, str) for item in depends_on)
+                or len(depends_on) != len(set(depends_on))
+            ):
+                raise ValueError(f"Agent Task '{task_id}' 的 depends_on 必须是无重复的字符串数组。")
+            if task_id in depends_on:
+                raise ValueError(f"Agent Task '{task_id}' 不能依赖自身。")
+            timeout_seconds = raw.get("timeout_seconds")
+            if timeout_seconds is not None and (
+                isinstance(timeout_seconds, bool)
+                or not isinstance(timeout_seconds, int)
+                or not 1 <= timeout_seconds <= 86400
+            ):
+                raise ValueError(f"Agent Task '{task_id}' 的 timeout_seconds 必须是 1 到 86400 的整数。")
+            output_files = validate_patterns(raw.get("output_files", []))
+            normalized.append({
+                "id": task_id,
+                "name": name,
+                "type": "agent",
+                "agent": agent,
+                "skills": skills,
+                "prompt": prompt,
+                "interactive": True,
+                **({"output_files": output_files} if output_files else {}),
+                "depends_on": depends_on,
+                "timeout_seconds": timeout_seconds,
+            })
             continue
         if "message" in raw:
             raise ValueError(f"Task '{task_id}' 的 message 仅用于 approval。")
@@ -621,8 +676,8 @@ def validate_workflow_tasks(tasks):
             )
 
     for task in normalized:
-        if task.get("type") == "approval" and by_id[task["depends_on"][0]].get("type") != "skill":
-            raise ValueError("Approval 必须直接依赖一个 Skill Task。")
+        if task.get("type") == "approval" and by_id[task["depends_on"][0]].get("type") not in {"skill", "agent"}:
+            raise ValueError("Approval 必须直接依赖一个 Skill Task 或 Agent Task。")
 
     completed = set()
     pending = set(by_id)
@@ -1346,10 +1401,10 @@ def resume_execution(execution_id, decision, response="", *, gate_task_run_id):
 def _finish_agent_steps(db, task_run_id, status, error):
     db.execute(
         """WITH RECURSIVE descendants(id) AS (
-               SELECT id FROM task_runs WHERE parent_id = ? AND task_type = 'agent_step'
+               SELECT id FROM task_runs WHERE parent_id = ? AND task_type IN ('agent_step', 'skill_call')
                UNION ALL
                SELECT child.id FROM task_runs child JOIN descendants ON child.parent_id = descendants.id
-               WHERE child.task_type = 'agent_step'
+               WHERE child.task_type IN ('agent_step', 'skill_call')
            )
            UPDATE task_runs SET status = ?, error = ?,
            ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
@@ -1425,10 +1480,12 @@ def record_agent_event(execution_id, event):
     event_type = event.get("event")
     supported = {
         "step_started", "step_completed", "step_failed",
+        "skill_started", "skill_completed", "skill_failed",
         "log", "message",
     }
     if event_type not in supported:
         raise ValueError("Unsupported Agent event.")
+    is_skill_event = event_type.startswith("skill_")
     with connection(write=True) as db:
         execution = db.execute(
             "SELECT status, pending_input_json FROM executions WHERE id = ?",
@@ -1449,14 +1506,81 @@ def record_agent_event(execution_id, event):
         ).fetchone()
         if parent_task is None:
             raise Conflict("The referenced Workflow Task is not running.")
-        if json.loads(parent_task["input_json"]).get("type") == "approval":
+        definition = json.loads(parent_task["input_json"])
+        if definition.get("type") == "approval":
             raise Conflict("Approval does not accept Agent events.")
+        if is_skill_event and definition.get("type") != "agent":
+            raise Conflict("Skill invocation events are only accepted from an Agent Task.")
         parent_task_id = parent_task["id"]
         task_run_id = parent_task_id
         external_id = (event.get("step_id") or "").strip()
-        scoped_external_id = f"agent:{parent_task_id}:{external_id}"
+        scoped_external_id = (
+            f"skill:{parent_task_id}:{external_id}" if is_skill_event
+            else f"agent:{parent_task_id}:{external_id}"
+        )
 
-        if event_type == "step_started":
+        if event_type == "skill_started":
+            if not external_id or not TASK_ID_PATTERN.fullmatch(external_id):
+                raise ValueError("skill call id must contain 1 to 80 valid characters.")
+            skill_name = (event.get("name") or "").strip()
+            if skill_name not in definition.get("skills", []):
+                raise ValueError(f"Skill '{skill_name}' is not in this Agent Task's allowed Skill list.")
+            details = event.get("input", {})
+            if not isinstance(details, dict):
+                raise ValueError("Skill invocation metadata must be an object.")
+            description = details.get("description", "")
+            digest = details.get("sha256", "")
+            if not isinstance(description, str) or len(description) > 2000:
+                raise ValueError("Skill description is invalid.")
+            if not isinstance(digest, str) or (digest and not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise ValueError("Skill digest is invalid.")
+            attempt = db.execute(
+                """SELECT COALESCE(MAX(attempt), 0) + 1 AS next_attempt FROM task_runs
+                   WHERE execution_id = ? AND external_id = ?""",
+                (execution_id, scoped_external_id),
+            ).fetchone()["next_attempt"]
+            task_run_id = db.execute(
+                """INSERT INTO task_runs
+                   (execution_id, external_id, name, parent_id, task_type, attempt,
+                    status, input_json, started_at)
+                   VALUES (?, ?, ?, ?, 'skill_call', ?, 'running', ?, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))""",
+                (
+                    execution_id, scoped_external_id, f"Skill · {skill_name}", parent_task_id, attempt,
+                    json.dumps({"skill": skill_name, "description": description, "sha256": digest},
+                               ensure_ascii=False),
+                ),
+            ).lastrowid
+
+        elif event_type in {"skill_completed", "skill_failed"}:
+            if not external_id or not TASK_ID_PATTERN.fullmatch(external_id):
+                raise ValueError("skill call id must contain 1 to 80 valid characters.")
+            task = db.execute(
+                """SELECT * FROM task_runs WHERE execution_id = ? AND external_id = ?
+                   AND task_type = 'skill_call' AND status = 'running'
+                   ORDER BY attempt DESC LIMIT 1""",
+                (execution_id, scoped_external_id),
+            ).fetchone()
+            if task is None:
+                raise Conflict(f"Running Skill call '{external_id}' was not found.")
+            task_run_id = task["id"]
+            if event_type == "skill_completed":
+                output = event.get("output", {})
+                if not isinstance(output, dict):
+                    raise ValueError("Skill completion output must be an object.")
+                db.execute(
+                    """UPDATE task_runs SET status = 'succeeded', output_json = ?,
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
+                    (json.dumps(output, ensure_ascii=False), task_run_id),
+                )
+            else:
+                error = (event.get("error") or "Agent reported Skill failure.")[:4000]
+                db.execute(
+                    """UPDATE task_runs SET status = 'failed', error = ?,
+                       ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?""",
+                    (error, task_run_id),
+                )
+
+        elif event_type == "step_started":
             if not external_id or len(external_id) > 120:
                 raise ValueError("step_id must contain 1 to 120 characters.")
             name = (event.get("name") or external_id).strip()[:160]
@@ -1516,18 +1640,20 @@ def record_agent_event(execution_id, event):
 
         elif event_type == "log":
             if external_id:
+                candidates = [scoped_external_id]
+                if definition.get("type") == "agent":
+                    candidates.insert(0, f"skill:{parent_task_id}:{external_id}")
                 task = db.execute(
-                    """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
-                       AND task_type = 'agent_step' ORDER BY attempt DESC LIMIT 1""",
-                    (execution_id, scoped_external_id),
+                    """SELECT id FROM task_runs WHERE execution_id = ? AND external_id IN (?, ?)
+                       AND task_type IN ('agent_step', 'skill_call')
+                       ORDER BY attempt DESC LIMIT 1""",
+                    (execution_id, candidates[0], candidates[-1]),
                 ).fetchone()
                 task_run_id = task["id"] if task else parent_task_id
 
         payload = dict(event)
         _event(db, execution_id, event_type, payload, task_run_id)
         return task_run_id
-
-
 
 
 def _bounded_output_line(line):
