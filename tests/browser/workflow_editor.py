@@ -31,10 +31,17 @@ def run_test():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         workspace = root / "skill source"
-        for skill in ("collect-docs", "write-docs"):
+        descriptions = {
+            "collect-docs": "Collect source documents for review.",
+            "write-docs": "Write structured documentation from collected evidence.",
+        }
+        for skill, description in descriptions.items():
             target = workspace / ".trae" / "skills" / skill
             target.mkdir(parents=True)
-            (target / "SKILL.md").write_text("# Test Skill\n", encoding="utf-8")
+            (target / "SKILL.md").write_text(
+                f"---\ndescription: {description}\n---\n\n# Test Skill\n",
+                encoding="utf-8",
+            )
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -92,6 +99,17 @@ def run_test():
                 expect(page.locator("#builder-validation")).to_contain_text("请至少添加一个任务。")
                 page.locator("#builder-add-skill").click()
                 page.locator("#task-1-name").fill("收集资料")
+                page.locator("#task-1-skill").select_option("collect-docs")
+                expect(page.locator("#task-1-skill option[value=collect-docs]")).to_have_text(
+                    "collect-docs — Collect source documents for review."
+                )
+                expect(page.locator("#task-1-skill-description")).to_contain_text(
+                    "Collect source documents for review."
+                )
+                page.locator("#task-1-skill").select_option("write-docs")
+                expect(page.locator("#task-1-skill-description")).to_contain_text(
+                    "Write structured documentation from collected evidence."
+                )
                 page.locator("#task-1-skill").select_option("collect-docs")
                 page.locator("#task-1-prompt").fill("收集")
                 page.locator("#task-1-outputs").fill("*.xlsx\nreports/*.pdf")

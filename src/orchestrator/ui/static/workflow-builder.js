@@ -333,7 +333,16 @@
       if (task.type === "skill") {
         const select = element("select");
         select.append(new Option("选择 Skill", ""));
-        skills.forEach(skill => select.append(new Option(skill, skill)));
+        skills.forEach(skill => {
+          const definition = skillDefinitions.get(skill) || {};
+          const description = typeof definition.description === "string" ? definition.description.trim() : "";
+          const compact = description.replace(/\s+/g, " ");
+          const chars = Array.from(compact);
+          const summary = chars.length > 100 ? chars.slice(0, 99).join("") + "…" : compact;
+          const option = new Option(summary ? skill + " — " + summary : skill + " — 暂无简介", skill);
+          option.title = description || "暂无简介";
+          select.append(option);
+        });
         if (task.skill && !skills.includes(task.skill)) select.append(new Option(task.skill + "（不可用）", task.skill));
         select.value = task.skill;
         select.addEventListener("change", () => {
@@ -344,6 +353,20 @@
         });
         field(card, "Skill", select, task.id + "-skill");
         const contract = skillDefinitions.get(task.skill) || {};
+        if (task.skill) {
+          const description = typeof contract.description === "string" ? contract.description.trim() : "";
+          const descriptionBox = element("div", undefined, "builder-skill-description");
+          descriptionBox.id = task.id + "-skill-description";
+          descriptionBox.append(element("strong", "Skill 说明", "builder-skill-description-title"));
+          const descriptionText = description
+            || (contract.error
+              ? "SKILL.md 元数据解析失败，无法读取简介。"
+              : skills.includes(task.skill)
+                ? "该 Skill 暂未提供简介。"
+                : "该 Skill 当前不可用，无法读取简介。");
+          descriptionBox.append(element("p", descriptionText, description ? "builder-skill-description-text" : "muted"));
+          card.append(descriptionBox);
+        }
         const inputs = contract.inputs || task.skill_inputs || [];
         if (contract.error) {
           card.append(element("small", "Skill I/O 声明无效：" + contract.error, "error-text"));
