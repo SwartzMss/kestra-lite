@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from starlette.requests import Request
 from unittest.mock import patch
 
 from orchestrator import skill_lab
@@ -209,6 +210,25 @@ class SkillLabTests(unittest.TestCase):
         recovered = skill_lab._load_session(session["session_id"])
         self.assertEqual(recovered["optimization"]["status"], "failed")
         self.assertIn("重启", recovered["optimization"]["error"])
+
+    def test_skill_lab_list_and_session_pages_render(self):
+        request = Request({
+            "type": "http", "method": "GET", "path": "/skill-lab", "headers": [],
+        })
+        listing = web.skill_lab_page(request)
+        self.assertIn("Skill Lab", listing.body.decode("utf-8"))
+        self.assertIn("导入 Skill 安装包", listing.body.decode("utf-8"))
+
+        session = self.import_demo()
+        detail_request = Request({
+            "type": "http", "method": "GET",
+            "path": f"/skill-lab/{session['session_id']}", "headers": [],
+        })
+        detail = web.skill_lab_session_page(detail_request, session["session_id"])
+        rendered = detail.body.decode("utf-8")
+        self.assertIn("demo-skill", rendered)
+        self.assertIn("静态检查", rendered)
+        self.assertIn("一键检查（静态 + AI）", rendered)
 
     def test_skill_lab_routes_are_registered(self):
         paths = {route.path for route in web.app.routes}
