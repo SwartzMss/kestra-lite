@@ -205,8 +205,10 @@ class SkillLabTests(unittest.TestCase):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
         working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        metadata["review_id"] = "review-for-proposal"
         metadata["optimization"] = {
             "status": "succeeded",
+            "review_id": "review-for-proposal",
             "base_digest": skill_lab._tree_digest(working),
             "applied": False,
             "proposal": {
