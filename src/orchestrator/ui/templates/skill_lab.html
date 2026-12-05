@@ -452,7 +452,7 @@
       <a class="surface lab-session-item" href="/skill-lab/{{ item.session_id }}">
         <span class="inspector-skill-icon">{{ icon('terminal') }}</span>
         <span class="lab-session-item-main"><strong>{{ item.skill_name }}</strong><small class="muted">{{ item.source_filename }} · {{ item.created_at|beijing_time }} · 占用 {{ item.storage_label }}</small></span>
-        <span class="lab-session-item-status">{{ {'queued':'优化排队中','running':'正在优化','succeeded':'已有优化方案','failed':'优化失败'}.get(item.optimization_status, '已导入') }}</span>
+        <span class="lab-session-item-status">{{ {'queued':'优化排队中','running':'正在优化','succeeded':'已有优化方案','partial':'部分完成','failed':'优化失败'}.get(item.optimization_status, '已导入') }}</span>
       </a>
       {% endfor %}
     </div>
