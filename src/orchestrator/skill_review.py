@@ -109,11 +109,19 @@ SENSITIVE_PATTERNS = (
 )
 
 
-def _snapshot_skill(source, destination):
+def _snapshot_skill(source, destination, *, exclude_paths=()):
     count = 0
     total = 0
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
+        relative_text = relative.as_posix()
+        relative_key = relative_text.casefold()
+        if any(
+            relative_key == excluded.casefold()
+            or relative_key.startswith(excluded.casefold() + "/")
+            for excluded in exclude_paths
+        ):
+            continue
         if any(part in SKIP_DIRS for part in relative.parts):
             continue
         if any(fnmatch.fnmatch(part.casefold(), pattern) for part in relative.parts
@@ -260,7 +268,7 @@ def _validate_result(payload):
     return result
 
 
-def _run_review(review_id, skill_name, skill_path, allow_directory_name_mismatch=False):
+def _run_review(review_id, skill_name, skill_path, allow_directory_name_mismatch=False, exclude_paths=()):
     if not store.start_skill_review(review_id):
         return
     workspace = None
@@ -275,7 +283,7 @@ def _run_review(review_id, skill_name, skill_path, allow_directory_name_mismatch
         root = Path(store.DATA) / "skill-reviews"
         root.mkdir(parents=True, exist_ok=True)
         workspace = Path(tempfile.mkdtemp(prefix=f"{review_id}-", dir=root))
-        _snapshot_skill(source, workspace)
+        _snapshot_skill(source, workspace, exclude_paths=exclude_paths)
         prompt = (
             f"目标 Skill：{skill_name}\n"
             + REVIEW_PROMPT
@@ -386,13 +394,13 @@ def cleanup_review_workspaces(review_ids):
     return complete
 
 
-def start_review(skill_name, skill_path, *, review_key=None, allow_directory_name_mismatch=False):
+def start_review(skill_name, skill_path, *, review_key=None, allow_directory_name_mismatch=False, exclude_paths=()):
     review_id = uuid.uuid4().hex
     store.create_skill_review(review_id, review_key or skill_name, skill_path)
     with _LOCK:
         _ACTIVE.add(review_id)
     try:
-        _EXECUTOR.submit(_run_review, review_id, skill_name, skill_path, allow_directory_name_mismatch)
+        _EXECUTOR.submit(_run_review, review_id, skill_name, skill_path, allow_directory_name_mismatch, exclude_paths)
     except Exception:
         with _LOCK:
             _ACTIVE.discard(review_id)
