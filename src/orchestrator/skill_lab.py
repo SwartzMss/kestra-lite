@@ -4,6 +4,7 @@ import asyncio
 import difflib
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import re
@@ -117,7 +118,7 @@ def _extract_zip(data, destination):
     if len(data) > MAX_ARCHIVE_BYTES:
         raise ValueError("ZIP 文件过大，最大支持 20 MiB。")
     try:
-        archive = zipfile.ZipFile(__import__("io").BytesIO(data))
+        archive = zipfile.ZipFile(io.BytesIO(data))
     except (zipfile.BadZipFile, OSError) as error:
         raise ValueError("无法读取 ZIP 文件，请确认上传的是有效的 Skill 压缩包。") from error
 
