@@ -412,6 +412,29 @@ def run_test():
                     page.locator('a[href="?tab=overview"]').click()
                     expect(page.locator("#execution-status")).to_contain_text("成功")
                     expect(page.locator("#final-output")).to_have_text("最终完成")
+                # Agent Task editor smoke: multi-select an allowlist and render the saved node.
+                page.goto(url + "/workflows")
+                agent_create = page.locator(".top-actions").get_by_role("link", name="创建 Workflow")
+                agent_create.click()
+                agent_workflow_name = "自主 Skill 编排"
+                page.locator("#workflow-name").fill(agent_workflow_name)
+                page.locator("#builder-add-agent").click()
+                page.locator("#task-1-name").fill("Agent 分析")
+                page.locator("#task-1-skills").select_option(["collect-docs", "write-docs"])
+                page.locator("#task-1-prompt").fill("依次调用两个 Skill 并生成架构报告。")
+                page.locator("#task-1-outputs").fill("poc/*.md")
+                expect(page.locator("#builder-save")).to_be_enabled()
+                page.locator("#builder-save").click()
+                agent_row = page.get_by_role("row").filter(has_text=agent_workflow_name)
+                expect(agent_row).to_be_visible()
+                with page.expect_response(lambda response: "/executions/" in response.url and response.request.method == "GET" and response.request.is_navigation_request()) as agent_navigation:
+                    agent_row.get_by_role("button", name="运行").click()
+                assert agent_navigation.value.status == 200
+                expect(page.locator("#execution-flow")).to_be_visible()
+                agent_node = page.locator(".flow-node").filter(
+                    has=page.locator(".flow-node-name", has_text="Agent 分析")
+                )
+                expect(agent_node.locator(".flow-node-heading > .flow-node-kind")).to_have_text("Agent")
                 assert not errors, errors
                 browser.close()
         finally:
