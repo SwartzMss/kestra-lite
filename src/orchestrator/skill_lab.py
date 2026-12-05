@@ -479,7 +479,7 @@ def delete_session(session_id):
         if tombstone.exists():
             raise ValueError("该 Skill Lab 会话正在清理，请稍后重试。")
 
-        store.begin_skill_lab_cleanup(
+        cleanup_record = store.begin_skill_lab_cleanup(
             session_id,
             metadata["skill_name"],
             metadata.get("source_filename", ""),
@@ -487,6 +487,8 @@ def delete_session(session_id):
             _directory_size(directory),
             skill_review.review_workspace_size(review_ids),
         )
+        if not cleanup_record or cleanup_record["status"] != "pending":
+            raise ValueError("该会话已有完成的清理记录，不能重复删除。")
         try:
             directory.rename(tombstone)
         except OSError:
@@ -511,14 +513,18 @@ def _recover_session_deletions(root):
         session_id = record["session_id"]
         tombstone = root / f".deleting-{session_id}"
         directory = root / session_id
-        if tombstone.is_symlink():
+        if tombstone.is_symlink() or directory.is_symlink():
             continue
         if tombstone.is_dir():
             if _finish_session_deletion(session_id, tombstone) == "completed":
                 recovered += 1
-        elif directory.is_dir() and not directory.is_symlink():
+        elif tombstone.exists():
+            continue
+        elif directory.is_dir():
             # The process stopped after writing the intent but before the rename.
             store.cancel_skill_lab_cleanup(session_id)
+        elif directory.exists():
+            continue
         else:
             # The directory was removed before the completion marker was committed.
             store.complete_skill_lab_cleanup(session_id)
