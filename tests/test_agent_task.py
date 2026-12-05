@@ -128,6 +128,43 @@ class AgentTaskSkillTests(unittest.TestCase):
         self.assertEqual(visible["name"], "Skill · skill-a")
         self.assertEqual(visible["status"], "succeeded")
 
+    def test_skill_calls_can_own_nested_progress_and_close_it_on_completion(self):
+        skill_call_id = store.record_agent_event(self.execution_id, {
+            "event": "skill_started",
+            "task_run_id": self.task["id"],
+            "step_id": "call-nested",
+            "name": "skill-a",
+            "input": {"description": "Analyze a module"},
+        })
+        nested_id = store.record_agent_event(self.execution_id, {
+            "event": "step_started",
+            "task_run_id": self.task["id"],
+            "step_id": "inspect",
+            "name": "检查关键文件",
+            "parent_step_id": "call-nested",
+        })
+        store.record_agent_event(self.execution_id, {
+            "event": "skill_completed",
+            "task_run_id": self.task["id"],
+            "step_id": "call-nested",
+            "output": {"text": "分析完成"},
+        })
+        rows = store.get_task_runs(self.execution_id)
+        nested = next(row for row in rows if row["id"] == nested_id)
+        self.assertEqual(nested["parent_id"], skill_call_id)
+        self.assertEqual(nested["status"], "cancelled")
+
+    def test_agent_task_rejects_duplicate_active_skill_call_ids(self):
+        event = {
+            "event": "skill_started",
+            "task_run_id": self.task["id"],
+            "step_id": "duplicate",
+            "name": "skill-a",
+        }
+        store.record_agent_event(self.execution_id, event)
+        with self.assertRaisesRegex(store.Conflict, "already running"):
+            store.record_agent_event(self.execution_id, event)
+
     def test_agent_task_cannot_report_a_skill_outside_its_allowlist(self):
         with self.assertRaisesRegex(ValueError, "not in this Agent Task"):
             store.record_agent_event(self.execution_id, {
