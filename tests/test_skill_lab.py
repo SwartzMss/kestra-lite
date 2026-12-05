@@ -437,7 +437,7 @@ class SkillLabTests(unittest.TestCase):
         self.assertEqual(metadata["suite_reviews"]["two"]["review_id"], "review-two")
         review_key = f"skill-lab:{session['session_id']}"
         for name, review_id in (("one", "11111111111111111111111111111111"), ("two", "22222222222222222222222222222222")):
-            skill_root = self.root / "skill-lab" / session["session_id"] / "working" / "suite" / name
+            skill_root = self.root / "skill-lab" / session["session_id"] / "working" / "suite" / "suite" / name
             store.create_skill_review(review_id, review_key, str(skill_root / "SKILL.md"))
             self.assertTrue(store.start_skill_review(review_id))
             store.finish_skill_review(review_id, {
