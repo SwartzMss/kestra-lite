@@ -109,3 +109,26 @@
 .lab-delete-panel form { display: flex; justify-content: flex-end; margin: 0; }
 .lab-delete-panel button { min-block-size: 2.4rem; }
 .lab-delete-unavailable { font-size: .82rem; }
+
+.lab-storage-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; }
+.lab-storage-stat { display: grid; align-content: center; gap: .25rem; min-inline-size: 0; padding: .9rem 1rem; box-shadow: var(--surface-shadow); }
+.lab-storage-stat span { color: var(--muted); font-size: .82rem; }
+.lab-storage-stat strong { overflow-wrap: anywhere; font-size: 1.2rem; font-variant-numeric: tabular-nums; }
+.lab-storage-detail { padding: 1rem 1.2rem; box-shadow: var(--surface-shadow); }
+.lab-storage-total { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.lab-storage-breakdown { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .6rem; }
+.lab-storage-breakdown > div { display: grid; gap: .25rem; min-inline-size: 0; padding: .7rem .8rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--canvas); }
+.lab-storage-breakdown span { color: var(--muted); font-size: .8rem; }
+.lab-storage-breakdown strong { overflow-wrap: anywhere; font-size: .95rem; font-variant-numeric: tabular-nums; }
+.lab-cleanup-list { display: grid; gap: .75rem; }
+.lab-cleanup-grid { display: grid; gap: .55rem; }
+.lab-cleanup-item { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; min-inline-size: 0; padding: .75rem 1rem; box-shadow: var(--surface-shadow); }
+.lab-cleanup-icon { display: grid; place-items: center; flex: 0 0 2rem; inline-size: 2rem; block-size: 2rem; border-radius: .65rem; background: var(--canvas); color: var(--muted); }
+.lab-cleanup-item-main { display: grid; flex: 1 1 12rem; min-inline-size: 0; gap: .15rem; }
+.lab-cleanup-item-main strong, .lab-cleanup-item-main small { overflow-wrap: anywhere; }
+.lab-cleanup-item-main small { font-size: .8rem; }
+.lab-cleanup-size { font-size: .9rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 58rem) {
+  .lab-storage-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lab-storage-breakdown { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
