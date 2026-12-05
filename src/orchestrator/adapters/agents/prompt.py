@@ -42,22 +42,32 @@ def _initial_context(execution):
         )
         remaining_chars -= len(text)
     dependency_context = "\n\n".join(dependency_sections) or "当前 Task 没有显式上游依赖。"
-    skill_path = str(execution.get("skill_path", "")).strip()
-    skill_source = (
-        f"平台已解析到本次执行使用的 Skill 文件：{skill_path}\n"
-        "开始工作前必须先读取这个 SKILL.md，并严格遵循其中的业务流程、约束和内容要求。"
-        "如果它引用 scripts/、references/ 或其他相对路径资源，必须以该 SKILL.md 所在目录为基准解析。运行脚本时保持本次 Execution 的工作目录，将任务输出写入工作区。"
-        "不要只根据 Skill 名称推测其内容，也不要改用其他目录中的同名 Skill。"
-        if skill_path else
-        "请按 TRAE CLI 当前加载的 Skill 说明执行；如果无法确认 Skill 内容，先明确报告。"
-    )
+    if execution.get("task_type") == "agent":
+        allowed = execution.get("allowed_skills", [])
+        skill_source = (
+            "这是一个 Agent Task。你需要根据用户目标自主决定是否调用、调用哪些 Skill 以及调用顺序。"
+            "可用 Skill 的名称和简介如下；不要假设列表外的 Skill 可用：\n"
+            + "\n".join(f"- {item['name']}：{item.get('description') or '无简介'}" for item in allowed)
+            + "\n不要在开始时一次性加载所有 SKILL.md；先根据简介判断，再按需调用 Skill Registry 工具。"
+        )
+    else:
+        skill_path = str(execution.get("skill_path", "")).strip()
+        skill_source = (
+            f"平台已解析到本次执行使用的 Skill 文件：{skill_path}\n"
+            "开始工作前必须先读取这个 SKILL.md，并严格遵循其中的业务流程、约束和内容要求。"
+            "如果它引用 scripts/、references/ 或其他相对路径资源，必须以该 SKILL.md 所在目录为基准解析。运行脚本时保持本次 Execution 的工作目录，将任务输出写入工作区。"
+            "不要只根据 Skill 名称推测其内容，也不要改用其他目录中的同名 Skill。"
+            if skill_path else
+            "请按 TRAE CLI 当前加载的 Skill 说明执行；如果无法确认 Skill 内容，先明确报告。"
+        )
     revision = str(execution.get("revision_feedback", ""))
     revision_context = revision[:30000] + ("\n[上一版输出已截断]" if len(revision) > 30000 else "")
     revision_files = "\n".join(f"归档文件：{file['name']} -> {file['path']}" for file in execution.get("revision_artifacts", []))
+    task_mode = "Agent Task（自主选择 Skill）" if execution.get("task_type") == "agent" else "Skill Task（指定 Skill）"
     return f"""你正在 Kestra Lite 中执行一个独立 Workflow Task。
 
-Task：{execution.get('task_name', execution['skill_name'])}
-Skill：{execution['skill_name']}
+Task：{execution.get('task_name', execution.get('skill_name', 'Agent Task'))}
+执行模式：{task_mode}
 {skill_source}
 用户任务：
 {execution['prompt']}
@@ -137,6 +147,29 @@ def _io_contract_context(execution):
     return "\n".join(sections)
 
 
+def _skill_registry_context(execution, helper_command):
+    skills = execution.get("allowed_skills", [])
+    if not skills:
+        return ""
+    return f"""\n\n### Agent Skill Registry（仅 Agent Task 可用）
+你可以在当前 TRAE ACP Session 中按需调用以下平台授权的 Skill。所有 Skill 调用共享当前 Workspace 和同一个 ACP Session；前一个 Skill 生成的文件可由后续 Skill 继续读取。
+工具命令前缀：{helper_command}
+- skill-list：重新查看本 Task 授权的 Skill 名称和简介
+- skill-start --id <唯一调用 ID> --name <Skill 名称>：登记一次 Skill 调用，并返回该版本的完整 SKILL.md 与 Skill 目录路径。必须先调用它，不能只凭简介执行 Skill
+- skill-resource --name <Skill 名称> --path <相对路径>：读取该 Skill 目录下的 references/、脚本说明或其他文本资源；路径必须相对 Skill 目录
+- skill-complete --id <调用 ID> --summary <完成摘要>：Skill 目标完成后登记成功；可附 --output-json '<JSON 对象>'
+- skill-fail --id <调用 ID> --error <失败原因>：Skill 无法完成时登记失败
+调用约束：
+1. 只能调用上面列出的 Skill；不要扫描或调用其他用户目录中的 Skill。
+2. 先根据简介和用户目标决定调用顺序，不要为了展示轨迹而调用无关 Skill。
+3. 每次调用使用独立且稳定的 ID；skill-start 成功后，严格遵循返回的 SKILL.md。需要引用资源时使用 skill-resource；需要运行 scripts/ 时，以返回的 Skill 目录为基准。
+4. Skill 工作完成后必须调用 skill-complete；失败必须调用 skill-fail。不要把“已加载”误报为“已完成”。
+5. Skill 之间通过当前 Workspace 文件和同一 Agent 上下文传递中间结果。不要创建新的 Workflow Task，不要启动新的 ACP Session，也不要自行修改 Workflow DAG。
+6. 只有 Agent Task 最终声明的输出文件会由平台按 output_files 规则归档；内部中间文件留在 Workspace。
+调用事件用于展示真实发生的 Skill 调用，不代表模型内部思考过程，也不代替最终结果校验。
+"""
+
+
 def _platform_context(execution, helper_command):
     interactive = execution.get("interactive", False)
     scope = (
@@ -148,7 +181,9 @@ def _platform_context(execution, helper_command):
         + "不要执行后续 Task。可以按 Skill 需要使用可用工具。"
     )
     return (scope + _directory_context(execution) + _io_contract_context(execution)
-            + _progress_tools(helper_command) + _result_contract(execution))
+            + _progress_tools(helper_command)
+            + _skill_registry_context(execution, helper_command)
+            + _result_contract(execution))
 
 
 def _build_prompt(execution, helper_command, *, resume=False):
