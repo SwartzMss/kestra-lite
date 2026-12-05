@@ -236,8 +236,8 @@ class WorkbenchStoreTests(unittest.TestCase):
             "skill-a", "skill-b", "skill-c",
         ])
         snapshot_root = Path(seen["skill_snapshot"]["root"])
-        snapshot_base = Path(seen["workspace"]) / ".kestra" / "skill-snapshots"
-        self.assertEqual(os.path.normcase(str(snapshot_root.parent)), os.path.normcase(str(snapshot_base)))
+        snapshot_base = (Path(seen["workspace"]) / ".kestra" / "skill-snapshots").resolve()
+        self.assertEqual(os.path.normcase(str(snapshot_root.parent.resolve())), os.path.normcase(str(snapshot_base)))
         self.assertTrue(all(
             Path(item["path"]).is_file()
             and _path_is_within(item["path"], snapshot_root)
