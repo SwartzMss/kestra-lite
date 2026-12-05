@@ -294,6 +294,32 @@ def _run_review(review_id, skill_name, skill_path):
             _ACTIVE.discard(review_id)
 
 
+def cleanup_review_workspaces(review_ids):
+    """Remove temporary workspaces for completed or interrupted review IDs."""
+    root = Path(store.DATA) / "skill-reviews"
+    if not root.is_dir() or root.is_symlink():
+        return True
+    root = root.resolve()
+    complete = True
+    for review_id in set(review_ids):
+        if (
+            not isinstance(review_id, str) or len(review_id) != 32
+            or any(char not in "0123456789abcdef" for char in review_id)
+        ):
+            continue
+        for workspace in root.glob(f"{review_id}-*"):
+            if workspace.is_symlink() or not workspace.is_dir():
+                continue
+            try:
+                workspace.resolve(strict=True).relative_to(root)
+                shutil.rmtree(workspace)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                complete = False
+    return complete
+
+
 def start_review(skill_name, skill_path, *, review_key=None):
     review_id = uuid.uuid4().hex
     store.create_skill_review(review_id, review_key or skill_name, skill_path)
