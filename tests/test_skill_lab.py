@@ -939,7 +939,7 @@ class SkillLabTests(unittest.TestCase):
         self.assertIn("AI Review 此 Skill", rendered)
         self.assertIn(f"/skill-lab/{session['session_id']}/skills/", rendered)
         self.assertIn("/review", rendered)
-        self.assertIn("/optimize", rendered)
+        self.assertNotIn("/optimize", rendered)  # Available after this Skill's Review succeeds.
         self.assertNotIn("逐项 AI Review 尚未开放", rendered)
 
     def test_skill_lab_routes_are_registered(self):

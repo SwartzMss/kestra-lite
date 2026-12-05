@@ -37,7 +37,7 @@
     {% if session.package_type == "suite" %}
     <div class="lab-suite-overview">
       <h3>Skill 套件 · {{ suite_entries|length }} 个 Skill</h3>
-      <p class="muted">每个 Skill 都有独立的 AI Review、优化提案和应用状态；修改只作用于当前 Skill，其他 Skill 与共享目录保持不变。</p>
+      <p class="muted">每个 Skill 都有独立的 AI Review、优化提案和应用状态；修改仅限当前 Skill 的目录范围，嵌套的其他 Skill 不会被纳入或修改。</p>
       <div class="lab-suite-list">
         {% for item in suite_entries %}
         <article class="lab-suite-item" id="lab-suite-skill-{{ item.id }}">
