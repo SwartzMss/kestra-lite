@@ -865,11 +865,9 @@ class SkillLabTests(unittest.TestCase):
         nested_before = nested_file.read_text(encoding="utf-8")
         shared_before = shared_file.read_text(encoding="utf-8")
         original_root_before = (original / "SKILL.md").read_text(encoding="utf-8")
-        excluded = skill_lab._suite_skill_exclusions(
-            skill_lab._load_session(session["session_id"]),
-            next(item for item in skill_lab._load_session(session["session_id"])["skills"]
-                 if item["name"] == "root-skill"),
-        )
+        metadata = skill_lab._load_session(session["session_id"])
+        root_metadata = next(item for item in metadata["skills"] if item["name"] == "root-skill")
+        excluded = skill_lab._suite_skill_exclusions(metadata, root_metadata)
         updated = SKILL.replace("demo-skill", "root-skill").replace(
             "A small Skill", "An improved root Skill",
         )
