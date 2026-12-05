@@ -93,6 +93,21 @@ Workflow 支持 1–20 个节点，通过依赖关系组织 Task；当前单 Wor
 
 多轮模式必须支持 ACP session/load。等待时不保留 Agent 进程，回复后加载原会话；失败不创建替代会话。两类人工确认不等同于工具权限授权。
 
+## Skill Lab：导入、检查和优化外部 Skill
+
+通过侧边栏的 **Skill Lab** 可以导入外部 Skill ZIP 包，在独立会话中完成检查和适配：
+
+1. 上传包含且仅包含一个 `SKILL.md` 的 ZIP 包。支持 ZIP 根目录直接放置 `SKILL.md`，或在 Skill 子目录中放置。
+2. 平台创建只读 `original` 和独立 `working` 副本，并执行静态检查。
+3. 使用 TRAE ACP 对工作副本执行只读 AI Review。
+4. 根据 Review 结果生成 Optimizer 修改提案，页面展示文件级 Diff。
+5. 用户确认后，将提案应用到 `working` 副本并重新执行静态检查。
+6. 导出新的 ZIP。导入包和用户已安装的 Skill 均不会被覆盖。
+
+ZIP 导入限制：压缩包最大 20 MiB；最多 500 个条目；解压总量最大 10 MiB；单文件最大 1 MiB。拒绝绝对路径、路径穿越、符号链接、特殊文件、重复路径和异常压缩率。`.git`、`__MACOSX` 等系统目录不会导入。目标 Skill 的脚本不会在检查或优化过程中执行。
+
+ZIP 解压、静态检查、Diff 和导出均在本地完成。AI Review 和优化提案需要已安装并登录的 TRAE CLI，以及当前配置的模型运行环境。Optimizer 使用只读 ACP 会话生成文本文件修改提案；文件写入由平台在用户确认后完成，不会自动执行目标 Skill。
+
 ## 适配现有 Skill
 
 仓库提供 [kestra-skill-optimizer](examples/skills/kestra-skill-optimizer)，用于检查并适配现有 Skill，使其符合 Kestra Lite 的执行约定。将整个目录复制到运行账号的用户级 Skill 目录后，即可通过 Agent 调用它来优化其他 Skill。
