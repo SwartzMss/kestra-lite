@@ -1182,7 +1182,7 @@ def task_file_versions(task_run_id):
 
 def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn, *,
                            active_artifact_ids=None, active_seconds=None, turn_artifact_id=None, protocol=None):
-    """Suspend a Skill Task between ACP prompt turns, not between Workflow nodes."""
+    """Suspend an interactive Skill or Agent Task between ACP prompt turns."""
     from orchestrator.adapters.agents.interaction import validate_session_id
 
     validate_session_id(session_id)
@@ -1193,10 +1193,10 @@ def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn
         task = db.execute("SELECT * FROM task_runs WHERE id = ? AND execution_id = ? AND status = 'running' AND task_type = 'workflow_task'",
                           (task_run_id, execution_id)).fetchone()
         if not execution or execution["status"] != "running" or not task:
-            raise Conflict("Skill Task is no longer running.")
+            raise Conflict("Interactive Task is no longer running.")
         definition = json.loads(task["input_json"])
-        if not definition.get("interactive") or definition.get("type") != "skill":
-            raise Conflict("Task is not interactive.")
+        if not definition.get("interactive") or definition.get("type") not in {"skill", "agent"}:
+            raise Conflict("Task is not allowed to pause for an interactive reply.")
         root = db.execute("SELECT * FROM task_runs WHERE id = ? AND status = 'running' AND task_type = 'workflow'",
                           (task["parent_id"],)).fetchone()
         if not root:
@@ -1211,6 +1211,7 @@ def pause_skill_interaction(execution_id, task_run_id, session_id, message, turn
         if active_seconds is not None:
             state["active_seconds"] = active_seconds
         pending = {"kind": "skill_interaction", "task_run_id": task_run_id,
+                   "task_type": definition.get("type", "skill"),
                    "phase_id": definition["id"], "phase_name": task["name"],
                    "request_id": secrets.token_urlsafe(24), "turn": turn, "message": message,
                    "artifacts": [{"id": item["id"], "name": item["name"]}
