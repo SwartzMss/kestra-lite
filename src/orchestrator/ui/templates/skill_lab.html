@@ -282,7 +282,14 @@
     </section>
   </div>
 
-  <section class="lab-storage-overview" aria-label="Skill Lab 存储统计">
+  <section class="lab-storage-dashboard" aria-label="Skill Lab 存储统计">
+    <div class="lab-panel-heading">
+      <div>
+        <h2>存储统计</h2>
+        <p class="muted">统计当前会话目录及关联的 AI Review 临时文件。</p>
+      </div>
+    </div>
+    <div class="lab-storage-overview">
     <div class="surface lab-storage-stat">
       <span>当前会话</span>
       <strong>{{ storage.session_count }}</strong>
@@ -298,6 +305,7 @@
     <div class="surface lab-storage-stat">
       <span>待清理 · {{ storage.pending_count }} 条</span>
       <strong>{{ storage.pending_label }}</strong>
+    </div>
     </div>
   </section>
 
