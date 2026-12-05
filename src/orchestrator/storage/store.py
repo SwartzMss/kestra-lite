@@ -557,6 +557,8 @@ def validate_workflow_tasks(tasks):
             skills = [item.strip() for item in raw_skills]
             if len(skills) != len(set(skills)):
                 raise ValueError(f"Agent Task '{task_id}' 不能重复选择同一个 Skill。")
+            if not prompt:
+                raise ValueError(f"Agent Task '{task_id}' 必须填写任务目标 Prompt。")
             if len(prompt) > 20000:
                 raise ValueError(f"Agent Task '{task_id}' 的 prompt 长度不能超过 20000。")
             depends_on = raw.get("depends_on", [])
