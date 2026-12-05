@@ -34,7 +34,9 @@
       </div>
     </div>
     <div class="lab-session-actions">
-      {% if review and review.status in ["queued", "running"] %}
+      {% if optimizer and optimizer.status in ["queued", "running"] %}
+      <span class="state waiting"><span class="state-dot"></span>Optimizer 正在生成方案</span>
+      {% elif review and review.status in ["queued", "running"] %}
       <span class="state waiting"><span class="state-dot"></span>AI Review 进行中</span>
       {% else %}
       <form method="post" action="/skill-lab/{{ session.session_id }}/review">
@@ -161,6 +163,8 @@
     </div>
     {% if optimizer.applied %}
     <div class="lab-applied"><span class="state succeeded"><span class="state-dot"></span>已应用到工作副本</span><span class="muted">原始导入包保持不变。静态检查已重新执行。</span></div>
+    {% elif review and review.status in ["queued", "running"] %}
+    <p class="muted">AI Review 正在读取工作副本，完成后才能应用优化。</p>
     {% else %}
     <form method="post" action="/skill-lab/{{ session.session_id }}/apply" class="lab-apply-form">
       <input type="hidden" name="token" value="{{ csrf }}">
