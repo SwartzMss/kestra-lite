@@ -1,0 +1,210 @@
+import io
+import json
+import stat
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from orchestrator import skill_lab
+from orchestrator.api import web
+from orchestrator.storage import store
+
+
+SKILL = """---
+name: demo-skill
+description: A small Skill used by Skill Lab tests.
+---
+# Demo Skill
+
+Read references/guide.md and produce a concise report.
+"""
+
+
+def make_zip(entries):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+class SkillLabTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.data_patch = patch.object(store, "DATA", self.root)
+        self.db_patch = patch.object(store, "DB", self.root / "workbench.sqlite3")
+        self.data_patch.start()
+        self.db_patch.start()
+        store.initialize()
+
+    def tearDown(self):
+        self.db_patch.stop()
+        self.data_patch.stop()
+        self.temp_dir.cleanup()
+
+    def import_demo(self):
+        return skill_lab.import_skill_zip(
+            "demo-skill.zip",
+            make_zip({
+                "demo-skill/SKILL.md": SKILL,
+                "demo-skill/references/guide.md": "# Guide\n\nReference content.\n",
+            }),
+        )
+
+    def test_import_creates_original_and_working_copies_and_runs_static_validation(self):
+        session = self.import_demo()
+        session_dir = self.root / "skill-lab" / session["session_id"]
+        original = session_dir / "original" / "demo-skill"
+        working = session_dir / "working" / "demo-skill"
+
+        self.assertEqual(session["skill_name"], "demo-skill")
+        self.assertTrue((original / "SKILL.md").is_file())
+        self.assertTrue((working / "references" / "guide.md").is_file())
+        self.assertEqual((original / "SKILL.md").read_text(encoding="utf-8"), SKILL)
+        self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), SKILL)
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertEqual(detail["validation"]["status"], "passed")
+        self.assertIsNone(detail["review"])
+
+    def test_import_rejects_zip_slip_paths_without_writing_outside_session(self):
+        archive = make_zip({
+            "../outside.txt": "must not escape",
+            "demo-skill/SKILL.md": SKILL,
+        })
+        with self.assertRaisesRegex(ValueError, "不安全"):
+            skill_lab.import_skill_zip("demo-skill.zip", archive)
+        self.assertFalse((self.root / "outside.txt").exists())
+        self.assertEqual(list((self.root / "skill-lab").iterdir()), [])
+
+    def test_import_rejects_symlink_entries(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            info = zipfile.ZipInfo("demo-skill/escape")
+            info.create_system = 3
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(info, "../../outside")
+            archive.writestr("demo-skill/SKILL.md", SKILL)
+        with self.assertRaisesRegex(ValueError, "符号链接"):
+            skill_lab.import_skill_zip("demo-skill.zip", buffer.getvalue())
+
+    def test_import_requires_exactly_one_skill_entry_point(self):
+        archive = make_zip({
+            "first/SKILL.md": SKILL,
+            "second/SKILL.md": SKILL.replace("demo-skill", "second"),
+        })
+        with self.assertRaisesRegex(ValueError, "只能包含一个"):
+            skill_lab.import_skill_zip("two-skills.zip", archive)
+
+    def test_import_accepts_a_root_skill_markdown(self):
+        archive = make_zip({
+            "SKILL.md": SKILL,
+            "references/guide.md": "# Guide\n",
+        })
+        session = skill_lab.import_skill_zip("demo-skill.zip", archive)
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertEqual(session["skill_name"], "demo-skill")
+        self.assertEqual(detail["validation"]["status"], "passed")
+
+    def test_import_rejects_file_directory_collisions(self):
+        archive = make_zip({
+            "demo-skill": "not a directory",
+            "demo-skill/SKILL.md": SKILL,
+        })
+        with self.assertRaisesRegex(ValueError, "路径冲突"):
+            skill_lab.import_skill_zip("demo-skill.zip", archive)
+
+    def test_optimizer_result_rejects_path_traversal_and_duplicate_paths(self):
+        with self.assertRaisesRegex(ValueError, "不安全文件路径"):
+            skill_lab._parse_optimizer_result(json.dumps({
+                "summary": "bad",
+                "changes": [{"path": "../outside.txt", "reason": "bad", "content": "x"}],
+            }))
+        with self.assertRaisesRegex(ValueError, "重复修改"):
+            skill_lab._parse_optimizer_result(json.dumps({
+                "summary": "bad",
+                "changes": [
+                    {"path": "SKILL.md", "reason": "first", "content": "one"},
+                    {"path": "skill.md", "reason": "second", "content": "two"},
+                ],
+            }))
+
+    def test_apply_optimization_changes_working_copy_but_preserves_original(self):
+        session = self.import_demo()
+        metadata = skill_lab._load_session(session["session_id"])
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        original = self.root / "skill-lab" / session["session_id"] / "original" / "demo-skill"
+        updated = SKILL.replace("A small Skill", "An improved Skill")
+        metadata["optimization"] = {
+            "status": "succeeded",
+            "base_digest": skill_lab._tree_digest(working),
+            "applied": False,
+            "proposal": {
+                "summary": "Clarify the Skill description.",
+                "changes": [{
+                    "path": "SKILL.md",
+                    "reason": "Make the description more precise.",
+                    "content": updated,
+                }],
+                "checks_not_performed": [],
+            },
+        }
+        skill_lab._save_session(metadata)
+
+        validation = skill_lab.apply_optimization(session["session_id"])
+
+        self.assertEqual(validation["status"], "passed")
+        self.assertEqual((original / "SKILL.md").read_text(encoding="utf-8"), SKILL)
+        self.assertEqual((working / "SKILL.md").read_text(encoding="utf-8"), updated)
+        refreshed = skill_lab._load_session(session["session_id"])
+        self.assertTrue(refreshed["optimization"]["applied"])
+        self.assertEqual(refreshed["working_digest"], skill_lab._tree_digest(working))
+
+    def test_apply_rejects_a_stale_optimization_proposal(self):
+        session = self.import_demo()
+        metadata = skill_lab._load_session(session["session_id"])
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        metadata["optimization"] = {
+            "status": "succeeded",
+            "base_digest": skill_lab._tree_digest(working),
+            "applied": False,
+            "proposal": {
+                "summary": "stale",
+                "changes": [{
+                    "path": "SKILL.md", "reason": "change", "content": SKILL + "\nChanged.\n",
+                }],
+                "checks_not_performed": [],
+            },
+        }
+        skill_lab._save_session(metadata)
+        (working / "SKILL.md").write_text(SKILL + "\nManual edit.\n", encoding="utf-8")
+
+        with self.assertRaisesRegex(ValueError, "已发生变化"):
+            skill_lab.apply_optimization(session["session_id"])
+
+    def test_export_contains_the_working_copy_under_skill_root(self):
+        session = self.import_demo()
+        archive_path, filename = skill_lab.export_skill_zip(session["session_id"])
+        self.assertEqual(filename, "demo-skill.zip")
+        with zipfile.ZipFile(archive_path) as archive:
+            self.assertEqual(
+                archive.read("demo-skill/SKILL.md").decode("utf-8"),
+                SKILL,
+            )
+            self.assertIn("demo-skill/references/guide.md", archive.namelist())
+
+    def test_skill_lab_routes_are_registered(self):
+        paths = {route.path for route in web.app.routes}
+        self.assertIn("/skill-lab", paths)
+        self.assertIn("/skill-lab/import", paths)
+        self.assertIn("/skill-lab/{session_id}/review", paths)
+        self.assertIn("/skill-lab/{session_id}/optimize", paths)
+        self.assertIn("/skill-lab/{session_id}/apply", paths)
+        self.assertIn("/skill-lab/{session_id}/export", paths)
+        self.assertIn("/api/skill-lab/{session_id}", paths)
+
+
+if __name__ == "__main__":
+    unittest.main()
