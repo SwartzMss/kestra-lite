@@ -134,7 +134,7 @@ class AgentTaskSkillTests(unittest.TestCase):
             "task_run_id": self.task["id"],
             "step_id": "call-nested",
             "name": "skill-a",
-            "input": {"description": "Analyze a module"},
+            "input": {"description": "Analyze a module", "sha256": "a" * 64},
         })
         nested_id = store.record_agent_event(self.execution_id, {
             "event": "step_started",
@@ -160,6 +160,7 @@ class AgentTaskSkillTests(unittest.TestCase):
             "task_run_id": self.task["id"],
             "step_id": "cancel-me",
             "name": "skill-a",
+            "input": {"sha256": "a" * 64},
         })
         with store.connection(write=True) as db:
             db.execute(
@@ -179,6 +180,7 @@ class AgentTaskSkillTests(unittest.TestCase):
             "task_run_id": self.task["id"],
             "step_id": "duplicate",
             "name": "skill-a",
+            "input": {"sha256": "a" * 64},
         }
         store.record_agent_event(self.execution_id, event)
         with self.assertRaisesRegex(store.Conflict, "already running"):
