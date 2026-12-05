@@ -112,7 +112,7 @@
   }
   function validate(tasks, name, skills, scanned, definitions = new Map()) {
     if (!name.trim() || name.trim().length > 120) return "请输入有效的 Workflow 名称。";
-    if (!tasks.length) return "请至少添加一个 Skill 任务。";
+    if (!tasks.length) return "请至少添加一个任务。";
     if (tasks.length > MAX_TASKS) return "一个 Workflow 最多可添加 20 个任务。";
     const graph = topology(tasks);
     if (graph.error) return graph.error;
