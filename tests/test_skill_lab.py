@@ -223,6 +223,34 @@ class SkillLabTests(unittest.TestCase):
         working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
         self.assertEqual(metadata["review_digest"], skill_lab._tree_digest(working))
 
+    def test_review_and_apply_do_not_race_with_optimizer_or_review(self):
+        session = self.import_demo()
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["optimization"] = {"status": "running", "job_id": "active"}
+        skill_lab._save_session(metadata)
+        with self.assertRaisesRegex(ValueError, "Optimizer 正在读取"):
+            skill_lab.start_review(session["session_id"])
+
+        metadata = skill_lab._load_session(session["session_id"])
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        metadata["optimization"] = {
+            "status": "succeeded",
+            "base_digest": skill_lab._tree_digest(working),
+            "applied": False,
+            "proposal": {
+                "summary": "update",
+                "changes": [{"path": "SKILL.md", "reason": "update", "content": SKILL + "\\nUpdated.\\n"}],
+                "checks_not_performed": [],
+            },
+        }
+        metadata["review_id"] = "active-review"
+        skill_lab._save_session(metadata)
+        with patch.object(store, "get_skill_review", return_value={
+            "skill_name": f"skill-lab:{session['session_id']}", "status": "running",
+        }):
+            with self.assertRaisesRegex(ValueError, "AI Review 正在读取"):
+                skill_lab.apply_optimization(session["session_id"])
+
     def test_startup_recovers_optimizer_jobs_interrupted_by_restart(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
