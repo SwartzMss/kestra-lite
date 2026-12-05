@@ -485,7 +485,7 @@ def execute(execution):
                     digest = hashlib.sha256(skill_path.read_bytes()).hexdigest()
                     allowed_skills.append({
                         "name": skill_name,
-                        "description": skill["description"],
+                        "description": skill["description"][:2000],
                         "path": str(skill_path),
                         "sha256": digest,
                     })
