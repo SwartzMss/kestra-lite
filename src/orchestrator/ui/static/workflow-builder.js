@@ -129,6 +129,7 @@
           return label + "：请选择 1 到 10 个可用 Skill。";
         if (new Set(task.skills).size !== task.skills.length)
           return label + "：不能重复选择同一个 Skill。";
+        if (!task.prompt.trim()) return label + "：请填写 Agent Task 的任务目标。";
         for (const skill of task.skills) {
           if (!skills.includes(skill)) return label + "：存在不可用的 Skill：" + skill;
           if (definitions.get(skill)?.error) return label + "：Skill " + skill + " 的 SKILL.md 无法解析。";
@@ -549,6 +550,8 @@
     get("builder-add-skill").classList.toggle("primary", tasks.length === 0);
     get("builder-add-skill").disabled = tasks.length >= MAX_TASKS;
     get("builder-add-skill").title = tasks.length >= MAX_TASKS ? "最多可添加 20 个任务" : "";
+    get("builder-add-agent").disabled = tasks.length >= MAX_TASKS || !scanned || skills.length === 0;
+    get("builder-add-agent").title = tasks.length >= MAX_TASKS ? "最多可添加 20 个任务" : !scanned ? "等待 Skill 列表加载" : !skills.length ? "暂无可用 Skill" : "";
     get("builder-add-approval").disabled = tasks.length >= MAX_TASKS || !tasks.some(t=>["skill", "agent"].includes(t.type));
     renderTopology();
   }
