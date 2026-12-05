@@ -319,6 +319,78 @@ class SkillLabTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "AI Review 正在读取"):
                 skill_lab.apply_optimization(session["session_id"])
 
+    def test_delete_session_removes_all_session_files_and_review_history(self):
+        session = self.import_demo()
+        session_dir = self.root / "skill-lab" / session["session_id"]
+        export_dir = session_dir / "exports"
+        export_dir.mkdir()
+        (export_dir / "demo-skill.zip").write_bytes(b"exported skill")
+
+        review_id = "review-delete-test"
+        review_key = f"skill-lab:{session['session_id']}"
+        store.create_skill_review(
+            review_id, review_key,
+            str(session_dir / "working" / "demo-skill" / "SKILL.md"),
+        )
+        store.finish_skill_review(review_id, {
+            "summary": "completed", "rating": "good", "findings": [],
+        })
+
+        self.assertTrue(skill_lab.delete_session(session["session_id"]))
+        self.assertFalse(session_dir.exists())
+        self.assertIsNone(store.get_skill_review(review_id))
+        self.assertEqual(skill_lab.list_sessions(), [])
+        with self.assertRaises(FileNotFoundError):
+            skill_lab.get_session_detail(session["session_id"])
+
+    def test_delete_session_rejects_running_optimizer(self):
+        session = self.import_demo()
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["optimization"] = {"status": "running", "job_id": "active"}
+        skill_lab._save_session(metadata)
+        session_dir = self.root / "skill-lab" / session["session_id"]
+
+        with self.assertRaisesRegex(ValueError, "Optimizer 正在运行"):
+            skill_lab.delete_session(session["session_id"])
+        self.assertTrue(session_dir.is_dir())
+        self.assertTrue((session_dir / "working" / "demo-skill" / "SKILL.md").is_file())
+
+    def test_delete_session_rejects_running_ai_review(self):
+        session = self.import_demo()
+        review_id = "review-active-delete-test"
+        review_key = f"skill-lab:{session['session_id']}"
+        session_dir = self.root / "skill-lab" / session["session_id"]
+        store.create_skill_review(
+            review_id, review_key,
+            str(session_dir / "working" / "demo-skill" / "SKILL.md"),
+        )
+        metadata = skill_lab._load_session(session["session_id"])
+        metadata["review_id"] = review_id
+        skill_lab._save_session(metadata)
+
+        with self.assertRaisesRegex(ValueError, "AI Review 正在运行"):
+            skill_lab.delete_session(session["session_id"])
+        self.assertTrue(session_dir.is_dir())
+        self.assertEqual(store.get_skill_review(review_id)["status"], "queued")
+        store.fail_skill_review(review_id, "test cleanup")
+
+    def test_startup_cleans_interrupted_session_deletions_and_review_history(self):
+        session = self.import_demo()
+        session_id = session["session_id"]
+        session_dir = self.root / "skill-lab" / session_id
+        tombstone = session_dir.parent / f".deleting-{session_id}"
+        review_id = "review-tombstone-test"
+        store.create_skill_review(
+            review_id, f"skill-lab:{session_id}",
+            str(session_dir / "working" / "demo-skill" / "SKILL.md"),
+        )
+        session_dir.rename(tombstone)
+
+        skill_lab.recover_interrupted_jobs()
+
+        self.assertFalse(tombstone.exists())
+        self.assertIsNone(store.get_skill_review(review_id))
+
     def test_startup_recovers_optimizer_jobs_interrupted_by_restart(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
@@ -352,11 +424,14 @@ class SkillLabTests(unittest.TestCase):
         self.assertIn("demo-skill", rendered)
         self.assertIn("静态检查", rendered)
         self.assertIn("一键检查（静态 + AI）", rendered)
+        self.assertIn("删除会话", rendered)
+        self.assertIn("确认永久删除", rendered)
 
     def test_skill_lab_routes_are_registered(self):
         paths = {route.path for route in web.app.routes}
         self.assertIn("/skill-lab", paths)
         self.assertIn("/skill-lab/import", paths)
+        self.assertIn("/skill-lab/{session_id}/delete", paths)
         self.assertIn("/skill-lab/{session_id}/review", paths)
         self.assertIn("/skill-lab/{session_id}/optimize", paths)
         self.assertIn("/skill-lab/{session_id}/apply", paths)
