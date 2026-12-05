@@ -428,9 +428,11 @@ class SkillLabTests(unittest.TestCase):
         first_args, first_kwargs = start.call_args_list[0]
         second_args, second_kwargs = start.call_args_list[1]
         self.assertEqual(first_args[0], "one")
-        self.assertTrue(first_args[1].endswith("/one/SKILL.md"))
+        self.assertEqual(Path(first_args[1]).name, "SKILL.md")
+        self.assertEqual(Path(first_args[1]).parent.name, "one")
         self.assertEqual(second_args[0], "two")
-        self.assertTrue(second_args[1].endswith("/two/SKILL.md"))
+        self.assertEqual(Path(second_args[1]).name, "SKILL.md")
+        self.assertEqual(Path(second_args[1]).parent.name, "two")
         self.assertEqual(first_kwargs["review_key"], second_kwargs["review_key"])
         metadata = skill_lab._load_session(session["session_id"])
         self.assertEqual(metadata["suite_reviews"]["one"]["review_id"], "review-one")
