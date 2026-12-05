@@ -36,7 +36,7 @@ MAX_OPTIMIZER_FILE_BYTES = 1024 * 1024
 MAX_OPTIMIZER_TOTAL_BYTES = 5 * 1024 * 1024
 MAX_OPTIMIZER_SOURCE_CHARS = 80_000
 SESSION_ID_RE = re.compile(r"[0-9a-f]{32}\Z")
-SKIP_PARTS = {".git", "__macosx", "__pycache__", ".ds_store", "thumbs.db"}
+SKIP_PARTS = {".git", "__macosx", "__pycache__", ".ds_store", "thumbs.db", ".venv", "venv", "node_modules", ".idea", ".vscode"}
 SENSITIVE_PATTERNS = (
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx",
     "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc",
@@ -152,6 +152,8 @@ def _extract_zip(data, destination):
             if info.flag_bits & 0x1:
                 raise ValueError("ZIP 中包含加密文件，请先解密后重新上传。")
             if info.is_dir():
+                if kind not in (0, stat.S_IFDIR):
+                    raise ValueError(f"ZIP 目录类型与路径不一致：{relative.as_posix()}")
                 directory_paths.add(key)
                 continue
             if kind == stat.S_IFDIR:
@@ -358,7 +360,7 @@ def _safe_relative_path(value):
     if (
         path.is_absolute() or PureWindowsPath(value).drive or ":" in value
         or any(part in {"", ".", ".."} for part in raw_parts)
-        or any(part.casefold() in {".git", ".kestra", "__pycache__"} for part in parts)
+        or any(part.casefold() in (SKIP_PARTS | {".kestra"}) for part in parts)
         or any(part.endswith((" ", ".")) or is_windows_reserved_component(part) for part in parts)
         or any(any(ord(char) < 32 or char in '<>:"|?*' for char in part) for part in parts)
         or any(
