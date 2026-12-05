@@ -95,3 +95,17 @@
   .lab-panel { padding: 1.2rem; }
   .lab-contract-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.lab-delete-control { position: relative; }
+.lab-delete-control > summary { list-style: none; }
+.lab-delete-control > summary::-webkit-details-marker { display: none; }
+.lab-delete-panel {
+  position: absolute; inset-block-start: calc(100% + .45rem); inset-inline-end: 0; z-index: 30;
+  display: grid; gap: .7rem; width: min(22rem, calc(100vw - 2.5rem));
+  padding: .9rem; border: 1px solid var(--line); border-radius: .8rem;
+  background: var(--surface); box-shadow: var(--surface-shadow);
+}
+.lab-delete-panel p { margin: 0; font-size: .86rem; line-height: 1.5; }
+.lab-delete-panel form { display: flex; justify-content: flex-end; margin: 0; }
+.lab-delete-panel button { min-block-size: 2.4rem; }
+.lab-delete-unavailable { font-size: .82rem; }

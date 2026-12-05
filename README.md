@@ -108,6 +108,8 @@ ZIP 导入限制：压缩包最大 20 MiB；最多 500 个条目；解压总量�
 
 ZIP 解压、静态检查、Diff 和导出均在本地完成。AI Review 和优化提案需要已安装并登录的 TRAE CLI，以及当前配置的模型运行环境。Optimizer 使用只读 ACP 会话生成文本文件修改提案；文件写入由平台在用户确认后完成，不会自动执行目标 Skill。
 
+会话保留策略：有效会话不会按时间或数量自动过期，避免平台擅自删除尚未导出的内容。可在会话详情页主动删除；删除会同时清理原始包、工作副本、导出 ZIP 和该会话的 AI Review 历史。AI Review 或 Optimizer 仍在运行时禁止删除。进程异常中断的删除会通过暂存目录在下次启动时继续清理。
+
 ## 适配现有 Skill
 
 仓库提供 [kestra-skill-optimizer](examples/skills/kestra-skill-optimizer)，用于检查并适配现有 Skill，使其符合 Kestra Lite 的执行约定。将整个目录复制到运行账号的用户级 Skill 目录后，即可通过 Agent 调用它来优化其他 Skill。
