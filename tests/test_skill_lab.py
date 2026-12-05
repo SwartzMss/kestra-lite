@@ -287,9 +287,9 @@ class SkillLabTests(unittest.TestCase):
         self.assertEqual(review_id, "suite-review-id")
         args, kwargs = start.call_args
         self.assertEqual(args[0], "wiki-query")
-        self.assertTrue(args[1].endswith("working/suite/skills/wiki-query/SKILL.md"))
+        self.assertTrue(Path(args[1]).as_posix().endswith("working/suite/skills/wiki-query/SKILL.md"))
         self.assertEqual(kwargs["review_key"], f"skill-lab:{session['session_id']}")
-        self.assertTrue(kwargs["context_root"].endswith("working/suite"))
+        self.assertTrue(Path(kwargs["context_root"]).as_posix().endswith("working/suite"))
         self.assertEqual(kwargs["entry_relative_path"], "skills/wiki-query/SKILL.md")
         metadata = skill_lab._load_session(session["session_id"])
         state = metadata["skill_states"]["skills/wiki-query"]
