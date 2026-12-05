@@ -5,10 +5,11 @@
   const MAX_JSON = 30000;
   function newTask(tasks, type, id) {
     const prior = tasks.at(-1);
-    const upstream = type === "approval" ? [...tasks].reverse().find(t => t.type === "skill") : prior;
+    const upstream = type === "approval" ? [...tasks].reverse().find(t => t.type !== "approval") : prior;
     const common = {id, type, name: type === "approval" ? "人工确认" : "", depends_on: upstream ? [upstream.id] : []};
-    return type === "approval" ? {...common, message: "请确认上游任务结果，是否继续？"} :
-      {...common, skill: "", prompt: "", timeout_seconds: null, interactive: true};
+    if (type === "approval") return {...common, message: "请确认上游任务结果，是否继续？"};
+    if (type === "agent") return {...common, skills: [], prompt: "", output_files: [], timeout_seconds: null, interactive: true};
+    return {...common, skill: "", prompt: "", timeout_seconds: null, interactive: true};
   }
   function moveTask(tasks, index, offset) {
     const next = index + offset;
@@ -111,7 +112,7 @@
   }
   function validate(tasks, name, skills, scanned, definitions = new Map()) {
     if (!name.trim() || name.trim().length > 120) return "请输入有效的 Workflow 名称。";
-    if (!tasks.length) return "请至少添加一个 Skill 任务。";
+    if (!tasks.length) return "请至少添加一个任务。";
     if (tasks.length > MAX_TASKS) return "一个 Workflow 最多可添加 20 个任务。";
     const graph = topology(tasks);
     if (graph.error) return graph.error;
@@ -120,9 +121,22 @@
       const label = task.name.trim() || task.id;
       if (task.name.trim().length > 120) return label + "：名称过长。";
       if (task.type === "approval") {
-        if (task.depends_on.length !== 1 || !tasks.some(t => t.id === task.depends_on[0] && t.type === "skill"))
-          return label + "：请选择一个前置 Skill Task。";
+        if (task.depends_on.length !== 1 || !tasks.some(t => t.id === task.depends_on[0] && ["skill", "agent"].includes(t.type)))
+          return label + "：请选择一个前置 Skill Task 或 Agent Task。";
         if (task.message.length > 1000) return label + "：确认消息过长。";
+      } else if (task.type === "agent") {
+        if (!Array.isArray(task.skills) || task.skills.length < 1 || task.skills.length > 10)
+          return label + "：请选择 1 到 10 个可用 Skill。";
+        if (new Set(task.skills).size !== task.skills.length)
+          return label + "：不能重复选择同一个 Skill。";
+        if (!task.prompt.trim()) return label + "：请填写 Agent Task 的任务目标。";
+        for (const skill of task.skills) {
+          if (!skills.includes(skill)) return label + "：存在不可用的 Skill：" + skill;
+          if (definitions.get(skill)?.error) return label + "：Skill " + skill + " 的 SKILL.md 无法解析。";
+        }
+        if (task.prompt.trim().length > 20000) return label + "：Prompt 不能超过 20000 个字符。";
+        if (task.timeout_seconds !== null && (!Number.isInteger(task.timeout_seconds) || task.timeout_seconds < 1 || task.timeout_seconds > 86400))
+          return label + "：超时须为 1–86400 秒的整数。";
       } else {
         if (!skills.includes(task.skill)) return label + "：请选择列表中可用的 Skill。";
         const contract = definitions.get(task.skill) || {};
@@ -154,7 +168,7 @@
     return "";
   }
   function taskName(task) {
-    return task.name.trim() || task.skill || task.id;
+    return task.name.trim() || (task.type === "agent" ? "Agent Task" : task.skill || task.id);
   }
   function dependencyLabel(task) {
     return taskName(task) + " (" + task.id + ")";
@@ -162,11 +176,15 @@
   function serialize(tasks, pretty = false) {
     return JSON.stringify(tasks.map(task => {
       const common = {id: task.id, type: task.type, name: taskName(task), depends_on: [...task.depends_on]};
-      return task.type === "approval" ? {...common, message: task.message} :
-        {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
-          ...(task.output_files?.length ? {output_files: task.output_files} : {}),
-          ...(task.input_bindings?.length ? {input_bindings: task.input_bindings} : {}),
-          interactive: true};
+      if (task.type === "approval") return {...common, message: task.message};
+      if (task.type === "agent") return {...common, skills: [...task.skills], agent: "trae",
+        prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
+        ...(task.output_files?.length ? {output_files: task.output_files} : {}),
+        interactive: true};
+      return {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
+        ...(task.output_files?.length ? {output_files: task.output_files} : {}),
+        ...(task.input_bindings?.length ? {input_bindings: task.input_bindings} : {}),
+        interactive: true};
     }), null, pretty ? 2 : 0);
   }
 
@@ -303,7 +321,7 @@
       const header = element("div", undefined, "builder-card-header");
       const title = element("strong", (index+1) + ". " + (taskName(task)));
       title.id = "title-" + task.id;
-      header.append(title, element("span", task.type === "approval" ? "Approval" : "Skill", "tag"));
+      header.append(title, element("span", task.type === "approval" ? "Approval" : task.type === "agent" ? "Agent" : "Skill", "tag"));
       header.append(button("↑", "上移 " + task.id, () => {moveTask(tasks, index, -1); refresh();}, index === 0),
         button("↓", "下移 " + task.id, () => {moveTask(tasks, index, 1); refresh();}, index === tasks.length - 1),
         button("删除", "删除 " + task.id, () => {
@@ -395,13 +413,47 @@
         const timeout = input(task, "timeout_seconds", "number");
         timeout.min = "1"; timeout.max = "86400"; timeout.step = "1"; timeout.placeholder = "不限制";
         field(card, "超时（秒，选填）", timeout, task.id + "-timeout");
+      } else if (task.type === "agent") {
+        const select = element("select");
+        select.multiple = true;
+        select.size = Math.min(Math.max(skills.length, 4), 8);
+        skills.forEach(skill => {
+          const definition = skillDefinitions.get(skill) || {};
+          const description = typeof definition.description === "string" ? definition.description.trim() : "";
+          select.append(new Option(description ? skill + " — " + description.slice(0, 100) : skill, skill));
+        });
+        for (const selected of task.skills || []) {
+          if (!skills.includes(selected)) select.append(new Option(selected + "（不可用）", selected));
+        }
+        [...select.options].forEach(option => { option.selected = (task.skills || []).includes(option.value); });
+        select.addEventListener("change", () => {
+          task.skills = [...select.selectedOptions].map(option => option.value);
+          refresh();
+        });
+        field(card, "允许 Agent 调用的 Skill（多选）", select, task.id + "-skills");
+        card.append(element("small", "Agent 只能调用这里选中的 Skill；最多 10 个。", "muted"));
+        const prompt = input(task, "prompt", "textarea", 20000);
+        prompt.placeholder = "描述目标，让 Agent 自主决定调用哪些 Skill 及其顺序";
+        field(card, "任务目标", prompt, task.id + "-prompt");
+        const outputFilesEditor = element("textarea");
+        outputFilesEditor.rows = 2;
+        outputFilesEditor.placeholder = "每行一个，例如 reports/agent-result.md 或 reports/*.md";
+        outputFilesEditor.value = (task.output_files || []).join("\n");
+        outputFilesEditor.addEventListener("input", () => {
+          task.output_files = [...new Set(outputFilesEditor.value.split("\n").map(line => line.trim()).filter(Boolean))];
+          updateViews();
+        });
+        field(card, "输出文件（选填）", outputFilesEditor, task.id + "-outputs");
+        const timeout = input(task, "timeout_seconds", "number");
+        timeout.min = "1"; timeout.max = "86400"; timeout.step = "1"; timeout.placeholder = "不限制";
+        field(card, "超时（秒，选填）", timeout, task.id + "-timeout");
       } else {
         field(card, "确认消息", input(task, "message", "textarea", 1000), task.id + "-message");
       }
-      const candidates = tasks.filter(other => other.id !== task.id && (task.type !== "approval" || other.type === "skill"));
+      const candidates = tasks.filter(other => other.id !== task.id && (task.type !== "approval" || ["skill", "agent"].includes(other.type)));
       if (task.type === "approval") {
         const select = element("select");
-        select.append(new Option("选择前置 Skill Task", ""));
+        select.append(new Option("选择前置任务", ""));
         candidates.forEach(other => {
           const option = new Option(dependencyLabel(other), other.id);
           option.dataset.dependencyOption = other.id;
@@ -413,7 +465,7 @@
           reconcileBindings(tasks, skillDefinitions);
           refresh();
         });
-        field(card, "前置 Skill Task", select, task.id + "-dependency");
+        field(card, "前置任务", select, task.id + "-dependency");
       } else if (candidates.length) {
         const group = element("fieldset", undefined, "builder-dependencies");
         group.append(element("legend", "前置依赖（可多选）"));
@@ -471,7 +523,7 @@
       const {x,y}=positions.get(task.id);
       const g=svgNode("g", {});
       const title=taskName(task);
-      const kind = task.type === "approval" ? "Approval" : task.skill || "Skill Task";
+      const kind = task.type === "approval" ? "Approval" : task.type === "agent" ? "Agent Task" : task.skill || "Skill Task";
       const subtitle = title === task.id ? kind : task.id;
       const nodeHeight = nodeHeights.get(task.id) || H;
       const lines = nameLines.get(task.id) || [title];
@@ -498,7 +550,9 @@
     get("builder-add-skill").classList.toggle("primary", tasks.length === 0);
     get("builder-add-skill").disabled = tasks.length >= MAX_TASKS;
     get("builder-add-skill").title = tasks.length >= MAX_TASKS ? "最多可添加 20 个任务" : "";
-    get("builder-add-approval").disabled = tasks.length >= MAX_TASKS || !tasks.some(t=>t.type==="skill");
+    get("builder-add-agent").disabled = tasks.length >= MAX_TASKS || !scanned || skills.length === 0;
+    get("builder-add-agent").title = tasks.length >= MAX_TASKS ? "最多可添加 20 个任务" : !scanned ? "等待 Skill 列表加载" : !skills.length ? "暂无可用 Skill" : "";
+    get("builder-add-approval").disabled = tasks.length >= MAX_TASKS || !tasks.some(t=>["skill", "agent"].includes(t.type));
     renderTopology();
   }
   function refresh() {
@@ -521,7 +575,7 @@
     }
   }
   function add(type) {
-    if (tasks.length >= MAX_TASKS || (type === "approval" && !tasks.some(t=>t.type==="skill"))) return;
+    if (tasks.length >= MAX_TASKS || (type === "approval" && !tasks.some(t=>["skill", "agent"].includes(t.type)))) return;
     let id;
     do {
       id = "task-" + (++serial);
@@ -549,6 +603,7 @@
   }
   name.addEventListener("input",updateViews);
   get("builder-add-skill").addEventListener("click",()=>add("skill"));
+  get("builder-add-agent").addEventListener("click",()=>add("agent"));
   get("builder-add-approval").addEventListener("click",()=>add("approval"));
   form.addEventListener("submit",async event=>{
     event.preventDefault();

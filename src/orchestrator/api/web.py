@@ -436,17 +436,28 @@ def update_workflow(
     return _save_workflow(name, tasks_json, workflow_id)
 
 
+def _resolve_workflow_skills(tasks, *, attach_contracts=False):
+    """Resolve every Skill referenced by a Workflow before saving or launching it."""
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        task_type = task.get("type", "skill")
+        if task_type == "skill":
+            skill = resolve_skill(task.get("skill"))
+            if attach_contracts:
+                # Skill contracts are authoritative; clients only submit explicit source bindings.
+                task["skill_inputs"] = skill["inputs"]
+                task["skill_outputs"] = skill["outputs"]
+        elif task_type == "agent" and isinstance(task.get("skills"), list):
+            for skill_name in task["skills"]:
+                resolve_skill(skill_name)
+
+
 def _save_workflow(name, tasks_json, workflow_id=None):
     try:
         raw_tasks = json.loads(tasks_json)
         if isinstance(raw_tasks, list):
-            for task in raw_tasks:
-                if not isinstance(task, dict) or task.get("type", "skill") != "skill":
-                    continue
-                skill = resolve_skill(task.get("skill"))
-                # Skill contracts are authoritative; clients only submit explicit source bindings.
-                task["skill_inputs"] = skill["inputs"]
-                task["skill_outputs"] = skill["outputs"]
+            _resolve_workflow_skills(raw_tasks, attach_contracts=True)
         tasks = store.validate_workflow_tasks(raw_tasks)
         if workflow_id is None:
             store.create_workflow(name, tasks)
@@ -497,8 +508,7 @@ def create_workflow_execution(
     try:
         definition = json.loads(workflow["definition_json"])
         tasks = store.validate_workflow_tasks(definition.get("tasks"))
-        for skill_name in {task["skill"] for task in tasks if task["type"] == "skill"}:
-            resolve_skill(skill_name)
+        _resolve_workflow_skills(tasks)
         root = workspace_root(store.DATA)
         root.mkdir(parents=True, exist_ok=True)
         if root.is_symlink():
@@ -632,6 +642,7 @@ def receive_agent_event(
             return {"accepted": True, "artifact_id": artifact_id}
         if event.event not in {
             "step_started", "step_completed", "step_failed",
+            "skill_started", "skill_completed", "skill_failed",
             "log", "message",
         }:
             raise HTTPException(422, "不支持的 Agent event 类型。")

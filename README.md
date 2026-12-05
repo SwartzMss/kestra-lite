@@ -1,11 +1,13 @@
 # Kestra Lite
 
-Kestra Lite 是一个在本机编排 TRAE Skill 的轻量 Web 工作台。通过 Workflow 定义任务依赖、人工确认和多轮交互，查看执行进度、日志及产物。Agent 通信统一使用 ACP v1，不需要额外的模型 API 服务。
+Kestra Lite 是一个在本机编排 TRAE Skill 和 Agent Task 的轻量 Web 工作台。通过 Workflow 定义任务依赖、人工确认和多轮交互，查看执行进度、日志及产物。Agent 通信统一使用 ACP v1，不需要额外的模型 API 服务。
 
 ```text
-Web UI → SQLite / Worker → TRAE ACP → Skill
+Web UI → SQLite / Worker → TRAE ACP → Skill / Agent Task
+                                  ↓
+                             Skill Registry
                  ↓
-        状态 / 人工确认 / 产物
+        状态 / 人工确认 / 调用轨迹 / 产物
 ```
 
 已有使用者报告真实 TRAE + lp-component-docs 的收集、人工确认、跨进程 Session 恢复、设计文档生成及归档端到端通过。此结果针对其实机配置；当前分支的收紧实现仍需复测。Windows 受限 Job Object 环境下的进程树清理稳定性、实际沙箱隔离仍未验收。请仅在可信内部隔离环境运行。
@@ -72,8 +74,18 @@ Workflow 支持 1–20 个节点，通过依赖关系组织 Task；当前单 Wor
 
 | 类型 | 行为 |
 | --- | --- |
-| Skill 执行 | 统一采用多轮交互；同一 Task Run 和 Session 可跨轮恢复，等待用户期间关闭 Agent 并释放 Worker |
+| Skill Task | 指定一个 Skill 执行；统一采用多轮交互，同一 Task Run 和 Session 可跨轮恢复 |
+| Agent Task | 在同一个 TRAE ACP Session 中自主选择并调用配置白名单内的多个 Skill；调用轨迹作为子 Task Run 展示 |
 | 人工确认 | 独立 Approval Task，不启动 Agent；确认后继续，退回则重跑相关上游 |
+
+### Agent Task：自主调用多个 Skill
+
+Agent Task 与指定 Skill 的 Skill Task 并存。创建 Agent Task 时选择允许调用的 Skill 白名单，Agent 在同一个 TRAE ACP Session 中根据任务目标决定调用顺序；多个 Skill 通过当前 Workspace 文件共享中间结果。
+
+Skill 调用会显示在执行轨迹中。当前 PoC 使用平台 CLI helper 和执行级 Skill Snapshot 加载资源，不依赖未验证的 MCP Server 注入能力。白名单仅约束 Registry helper，不构成 ACP 工具或操作系统级隔离；详见 [架构与验收说明](docs/agent-task-poc.md#授权边界)。
+
+- [Agent Task 架构与验收说明](docs/agent-task-poc.md)
+- [三个 Skill 的安装和运行示例](examples/agent-task-poc/README.md)
 
 ### 节点之间的人工确认
 

@@ -78,12 +78,21 @@ def _task_io(raw, *, is_output=False):
         return {"fields": fields} if fields else ({"text": text} if text else None)
 
     labels = {
-        "skill": "Skill", "prompt": "Prompt", "depends_on": "前置依赖",
+        "skill": "Skill", "skills": "可用 Skill", "sha256": "SKILL.md SHA-256",
+        "description": "Skill 简介", "output_files": "输出文件", "prompt": "Prompt", "depends_on": "前置依赖",
         "timeout_seconds": "超时", "message": "确认消息", "response": "确认意见",
         "skill_inputs": "Skill 输入声明", "skill_outputs": "Skill 输出声明",
         "input_bindings": "输入绑定",
     }
-    if not is_output and value.get("type") == "skill":
+    if not is_output and value.get("type") == "agent":
+        visible = {
+            "skills": value.get("skills"),
+            "prompt": value.get("prompt") or "未填写",
+            "输出文件": "\n".join(value.get("output_files", [])),
+            "depends_on": value.get("depends_on") or "无",
+            "timeout_seconds": value.get("timeout_seconds") or "不限时",
+        }
+    elif not is_output and value.get("type") == "skill":
         visible = {
             "skill": value.get("skill"),
             "prompt": value.get("prompt") or "未填写",
@@ -247,12 +256,20 @@ def _current_attempt(task_runs):
         task for task in task_runs
         if task["task_type"] == "skill_phase" and task["parent_id"] in parents
     ]
-    return tasks, phases
+    calls = [
+        task for task in task_runs
+        if task["task_type"] == "skill_call" and task["parent_id"] in parents
+    ]
+    return tasks, phases, calls
 
 
 def execution_overview(execution, task_runs):
-    tasks, phases = _current_attempt(task_runs)
-    steps = phases or tasks
+    tasks, phases, calls = _current_attempt(task_runs)
+    single_agent_task = (
+        len(tasks) == 1
+        and json.loads(tasks[0]["input_json"] or "{}").get("type") == "agent"
+    )
+    steps = phases or (calls if single_agent_task else []) or tasks
     start = _timestamp(execution["started_at"]) if execution["status"] != "queued" else None
     end = _timestamp(execution["ended_at"])
     if start is not None and end is None:
@@ -261,7 +278,7 @@ def execution_overview(execution, task_runs):
     return {
         "elapsed_seconds": round(elapsed) if elapsed is not None else None,
         "elapsed_label": _duration_text(elapsed) if elapsed is not None else "尚未开始",
-        "kind": "阶段" if phases else "任务",
+        "kind": "阶段" if phases else "Skill 调用" if single_agent_task and calls else "任务",
         "total": len(steps),
         "completed": sum(step["status"] == "succeeded" for step in steps),
         "unreported": sum(step["status"] == "not_reported" for step in steps),

@@ -61,6 +61,44 @@ test("reconcileBindings preserves multiple selected upstream sources for one inp
   assert.equal(consumer.input_bindings.length,2);
   assert.deepEqual(consumer.input_bindings.map(item=>item.from_task),["source-a","source-b"]);
 });
+test("Agent Task selects a bounded Skill allowlist and serializes independently from Skill Task",()=>{
+  const tasks=[];
+  const agent=newTask(tasks,"agent","agent-1");
+  Object.assign(agent,{
+    name:"自主分析",
+    skills:["collect","analyze","report"],
+    prompt:"依次调用需要的 Skill 并生成报告。",
+    output_files:["reports/*.md"],
+  });
+  tasks.push(agent);
+  assert.equal(validate(tasks,"agent-poc",["collect","analyze","report"],true),"");
+  const saved=JSON.parse(serialize(tasks))[0];
+  assert.equal(saved.type,"agent");
+  assert.deepEqual(saved.skills,["collect","analyze","report"]);
+  assert.equal(saved.skill,undefined);
+  assert.deepEqual(saved.output_files,["reports/*.md"]);
+  assert.equal(saved.agent,"trae");
+  assert.equal(saved.interactive,true);
+  const approval=newTask(tasks,"approval","gate");
+  assert.deepEqual(approval.depends_on,["agent-1"]);
+});
+
+test("Agent Task rejects an empty, duplicate or unavailable Skill allowlist",()=>{
+  const tasks=[];
+  const agent=newTask(tasks,"agent","agent-1");
+  Object.assign(agent,{skills:[],prompt:"Run"});
+  tasks.push(agent);
+  assert.match(validate(tasks,"agent-poc",["collect"],true),/1 到 10/);
+  agent.skills=["collect","collect"];
+  assert.match(validate(tasks,"agent-poc",["collect"],true),/重复/);
+  agent.skills=["missing"];
+  assert.match(validate(tasks,"agent-poc",["collect"],true),/不可用/);
+  agent.skills=["collect"];
+  assert.match(validate(tasks,"agent-poc",["collect"],true,new Map([["collect",{error:"invalid frontmatter"}]])),/无法解析/);
+  agent.prompt="";
+  assert.match(validate(tasks,"agent-poc",["collect"],true),/任务目标/);
+});
+
 test("new tasks link by stable id and approval has no agent fields",()=>{
   const tasks=example();
   assert.deepEqual(tasks.map(t=>t.depends_on),[[],["task-1"],["task-2"]]);

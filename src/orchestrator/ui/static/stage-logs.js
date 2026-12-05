@@ -61,7 +61,12 @@ function createStageLogs(container) {
         const candidates = active.get(owner);
         if (candidates?.size === 1) phase = byId.get([...candidates][0]);
       }
-      const line = type === "agent.stream" ? formatAgentLine(p.line) : "[" + type + "] " + JSON.stringify(p);
+      let line;
+      if (type === "agent.stream") line = formatAgentLine(p.line);
+      else if (type === "skill_started") line = "[Skill 开始] " + (p.name || "") + " · 调用 " + (p.step_id || "");
+      else if (type === "skill_completed") line = "[Skill 完成] 调用 " + (p.step_id || "") + " · " + (p.output?.text || "已完成");
+      else if (type === "skill_failed") line = "[Skill 失败] 调用 " + (p.step_id || "") + " · " + (p.error || "执行失败");
+      else line = "[" + type + "] " + JSON.stringify(p);
       if (type.startsWith("task.") && type !== "task.started") active.delete(owner);
       if (!phase) {
         let task = runsById.get(owner);

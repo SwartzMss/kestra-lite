@@ -164,7 +164,11 @@ def list_skill_names(*, home=None):
         try:
             names.update(
                 child.name for child in root.iterdir()
-                if SKILL_NAME_RE.fullmatch(child.name) and (child / "SKILL.md").is_file()
+                if (
+                    SKILL_NAME_RE.fullmatch(child.name)
+                    and (child / "SKILL.md").is_file()
+                    and not (child / "SKILL.md").is_symlink()
+                )
             )
         except OSError:
             continue
@@ -179,12 +183,20 @@ def resolve_skill(skill_name, *, home=None):
     for root in _skill_roots(home):
         candidate = root / skill_name / "SKILL.md"
         attempted.append(str(candidate))
+        # A Skill's entry document must be a regular file in its own directory.
+        # The Skill directory itself may be a deliberate user-level symlink; it is
+        # resolved below and its contents are snapshotted into the Execution Workspace.
+        if candidate.is_symlink():
+            raise ValueError(f"Skill '{skill_name}' SKILL.md cannot be a symbolic link.")
         try:
+            skill_root = candidate.parent.resolve(strict=True)
             path = candidate.resolve(strict=True)
         except (OSError, RuntimeError):
             continue
         if not path.is_file():
             continue
+        if path.parent != skill_root:
+            raise ValueError(f"Skill '{skill_name}' SKILL.md must be inside its Skill directory.")
         try:
             markdown = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError) as error:

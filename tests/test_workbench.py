@@ -25,6 +25,17 @@ from orchestrator.api import web as web_module
 from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
 from orchestrator.storage import store
 from orchestrator.worker import _materialize_inputs, _verify_materialized_inputs, execute, main as worker_main
+from orchestrator.skills import resolve_skill
+from orchestrator.skill_snapshots import create_skill_snapshot
+
+
+def _path_is_within(path, parent):
+    path = os.path.normcase(os.path.abspath(path))
+    parent = os.path.normcase(os.path.abspath(parent))
+    try:
+        return os.path.commonpath((path, parent)) == parent
+    except ValueError:
+        return False
 
 
 def completed_turn(message, session_id="test-session"):
@@ -99,6 +110,220 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIsNotNone(task)
         return execution, task
 
+    def create_agent_execution(self, workspace=None, skills=None):
+        skills = skills or ["skill-a", "skill-b", "skill-c"]
+        workflow_id = store.create_workflow("agent-skill-poc", [{
+            "id": "agent",
+            "type": "agent",
+            "name": "自主 Skill 编排",
+            "agent": "trae",
+            "skills": skills,
+            "prompt": "依次调用需要的 Skill 并生成最终报告。",
+            "output_files": ["poc/*.md"],
+        }])
+        execution_id = store.create_workflow_execution(
+            workflow_id, str(workspace or self.data_dir)
+        )
+        execution = store.claim()
+        self.assertEqual(execution["id"], execution_id)
+        return execution
+
+    def prepare_agent_task_snapshot(self, execution, task):
+        skills = [resolve_skill(name) for name in task["definition"]["skills"]]
+        snapshot = create_skill_snapshot(
+            execution["workspace"], task["definition"]["id"], skills
+        )
+        store.set_task_skill_snapshot(execution["id"], task["id"], snapshot)
+        return {item["name"]: item for item in snapshot["skills"]}
+
+    def test_agent_task_validates_selected_skill_allowlist(self):
+        normalized = store.validate_workflow_tasks([{
+            "id": "agent",
+            "type": "agent",
+            "name": "Agent",
+            "skills": ["skill-a", "skill-b"],
+            "prompt": "Produce a report.",
+            "output_files": ["reports/*.md"],
+        }])
+        self.assertEqual(normalized[0]["type"], "agent")
+        self.assertEqual(normalized[0]["skills"], ["skill-a", "skill-b"])
+        self.assertTrue(normalized[0]["interactive"])
+        with self.assertRaisesRegex(ValueError, "任务目标 Prompt"):
+            store.validate_workflow_tasks([{
+                "id": "agent", "type": "agent", "skills": ["skill-a"], "prompt": "  ",
+            }])
+        for skills in ([], ["skill-a", "skill-a"], ["../outside"], ["skill-a"] * 11):
+            with self.subTest(skills=skills), self.assertRaises(ValueError):
+                store.validate_workflow_tasks([{
+                    "id": "agent", "type": "agent", "skills": skills, "prompt": "Run",
+                }])
+
+    def test_agent_skill_invocations_are_persisted_and_visible(self):
+        execution = self.create_agent_execution()
+        task = store.claim_next_task(execution["id"])
+        self.assertEqual(task["definition"]["type"], "agent")
+        skill_snapshots = self.prepare_agent_task_snapshot(execution, task)
+        call_ids = []
+        for call_id, skill_name in (
+            ("survey", "skill-a"), ("architecture", "skill-b"), ("report", "skill-c"),
+        ):
+            call_id_value = store.record_agent_event(execution["id"], {
+                "event": "skill_started", "task_run_id": task["id"],
+                "step_id": call_id, "name": skill_name,
+                "input": {
+                    "description": skill_snapshots[skill_name]["description"],
+                    "sha256": skill_snapshots[skill_name]["sha256"],
+                    "tree_sha256": skill_snapshots[skill_name]["tree_sha256"],
+                },
+            })
+            call_ids.append(call_id_value)
+            store.record_agent_event(execution["id"], {
+                "event": "skill_completed", "task_run_id": task["id"],
+                "step_id": call_id, "output": {"text": f"{skill_name} completed"},
+            })
+        runs = store.get_task_runs(execution["id"])
+        calls = [run for run in runs if run["task_type"] == "skill_call"]
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([run["status"] for run in calls], ["succeeded"] * 3)
+        self.assertEqual([run["parent_id"] for run in calls], [task["id"]] * 3)
+        self.assertEqual([run["name"] for run in calls], [
+            "Skill · skill-a", "Skill · skill-b", "Skill · skill-c",
+        ])
+        overview = execution_overview(store.get_execution(execution["id"]), runs)
+        self.assertEqual(overview["kind"], "Skill 调用")
+        self.assertEqual((overview["completed"], overview["total"]), (3, 3))
+        store.complete_task_run(execution["id"], task["id"], "Agent report complete.")
+        store.complete_execution(execution["id"], execution["root_task_run_id"], "Agent report complete.")
+        request = Request({"type": "http", "path": f"/executions/{execution['id']}", "headers": []})
+        flow_html = web_module.execution_detail(request, execution["id"], tab="flow").body.decode("utf-8")
+        self.assertEqual(flow_html.count('<span class="flow-node-kind">Skill 调用</span>'), 3)
+        self.assertIn("自主 Skill 编排", flow_html)
+
+    def test_agent_task_cannot_invoke_a_skill_outside_its_allowlist(self):
+        execution = self.create_agent_execution(skills=["skill-a"])
+        task = store.claim_next_task(execution["id"])
+        with self.assertRaisesRegex(ValueError, "not in this Agent Task"):
+            store.record_agent_event(execution["id"], {
+                "event": "skill_started", "task_run_id": task["id"],
+                "step_id": "outside", "name": "skill-b",
+            })
+
+    def test_skill_invocation_events_are_rejected_for_regular_skill_tasks(self):
+        execution, task = self.create_and_claim()
+        with self.assertRaisesRegex(store.Conflict, "only accepted from an Agent Task"):
+            store.record_agent_event(execution["id"], {
+                "event": "skill_started", "task_run_id": task["id"],
+                "step_id": "not-agent", "name": "skill-a",
+            })
+
+    def test_agent_task_worker_resolves_allowlist_and_archives_declared_files(self):
+        execution = self.create_agent_execution()
+        seen = {}
+
+        class FakeAdapter:
+            def run(self, task_execution, on_output):
+                seen.update(task_execution)
+                output = Path(task_execution["workspace"]) / "poc" / "agent-result.md"
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text("# Agent result\\n", encoding="utf-8")
+                return completed_turn("Three Skills completed.")
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(execution)
+
+        self.assertEqual(seen["task_type"], "agent")
+        self.assertEqual([item["name"] for item in seen["allowed_skills"]], [
+            "skill-a", "skill-b", "skill-c",
+        ])
+        snapshot_root = Path(seen["skill_snapshot"]["root"])
+        snapshot_base = (Path(seen["workspace"]) / ".kestra" / "skill-snapshots").resolve()
+        self.assertEqual(os.path.normcase(str(snapshot_root.parent.resolve())), os.path.normcase(str(snapshot_base)))
+        self.assertTrue(all(
+            Path(item["path"]).is_file()
+            and _path_is_within(item["path"], snapshot_root)
+            and (Path(item["directory"]) / "SKILL.md").is_file()
+            for item in seen["allowed_skills"]
+        ))
+        with store.connection() as db:
+            persisted = db.execute(
+                "SELECT input_json FROM task_runs WHERE id = ?",
+                (seen["task_run_id"],),
+            ).fetchone()
+        self.assertEqual(
+            json.loads(persisted["input_json"])["skill_snapshot"],
+            seen["skill_snapshot"],
+        )
+        # Internal snapshot paths must not leak into browser/API Task Run payloads.
+        public_task = next(
+            row for row in store.get_task_runs(execution["id"])
+            if row["task_type"] == "workflow_task"
+        )
+        self.assertNotIn("skill_snapshot", json.loads(public_task["input_json"]))
+        artifacts = store.get_artifacts(execution["id"])
+        self.assertTrue(any(Path(item["name"]).name == "agent-result.md" for item in artifacts))
+        self.assertEqual(store.get_execution(execution["id"])["status"], "succeeded")
+
+    def test_agent_task_can_pause_and_resume_acp_interaction(self):
+        execution = self.create_agent_execution(skills=["skill-a"])
+        task = store.claim_next_task(execution["id"])
+        skill_snapshot = self.prepare_agent_task_snapshot(execution, task)
+        store.pause_skill_interaction(
+            execution["id"], task["id"], "agent-session", "需要用户确认后继续。",
+            1, protocol="acp",
+        )
+        waiting = store.get_execution(execution["id"])
+        pending = json.loads(waiting["pending_input_json"])
+        self.assertEqual(waiting["status"], "awaiting_input")
+        self.assertEqual(pending["kind"], "skill_interaction")
+        self.assertEqual(pending["task_type"], "agent")
+        self.assertEqual(pending["task_run_id"], task["id"])
+
+        store.reply_skill_interaction(
+            execution["id"], task["id"], pending["request_id"], "确认，继续。"
+        )
+        self.assertEqual(store.get_execution(execution["id"])["status"], "queued")
+        resumed = store.claim()
+        self.assertEqual(resumed["id"], execution["id"])
+        resumed_task = store.claim_next_task(execution["id"])
+        self.assertEqual(resumed_task["id"], task["id"])
+        self.assertEqual(resumed_task["definition"]["interaction"]["session_id"], "agent-session")
+        self.assertEqual(resumed_task["definition"]["interaction"]["reply"], "确认，继续。")
+        self.assertEqual(resumed_task["definition"]["skill_snapshot"]["skills"][0]["tree_sha256"],
+                         skill_snapshot["skill-a"]["tree_sha256"])
+
+    def test_fail_execution_closes_retried_skill_calls(self):
+        execution = self.create_agent_execution(skills=["skill-a"])
+        task = store.claim_next_task(execution["id"])
+        skill_snapshot = self.prepare_agent_task_snapshot(execution, task)["skill-a"]
+        event = {
+            "event": "skill_started",
+            "task_run_id": task["id"],
+            "step_id": "reused-call-id",
+            "name": "skill-a",
+            "input": {
+                "description": skill_snapshot["description"],
+                "sha256": skill_snapshot["sha256"],
+                "tree_sha256": skill_snapshot["tree_sha256"],
+            },
+        }
+        store.record_agent_event(execution["id"], event)
+        store.record_agent_event(execution["id"], {
+            "event": "skill_completed",
+            "task_run_id": task["id"],
+            "step_id": "reused-call-id",
+            "output": {"text": "first attempt"},
+        })
+        store.record_agent_event(execution["id"], event)
+        store.fail_execution(
+            execution["id"], execution["root_task_run_id"], "Unexpected scheduler failure."
+        )
+        calls = [
+            row for row in store.get_task_runs(execution["id"])
+            if row["task_type"] == "skill_call"
+        ]
+        self.assertEqual([row["attempt"] for row in calls], [1, 2])
+        self.assertEqual([row["status"] for row in calls], ["succeeded", "failed"])
+
     def test_terminal_task_closes_nested_agent_steps(self):
         for outcome, expected in (("complete", "cancelled"), ("fail", "failed")):
             with self.subTest(outcome=outcome):
@@ -158,6 +383,34 @@ class WorkbenchStoreTests(unittest.TestCase):
                 )
 
         self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(store.list_executions(), [])
+
+    def test_agent_task_rejects_missing_skill_on_save_and_execution(self):
+        from fastapi import HTTPException
+        from orchestrator.skills import SkillNotFound
+
+        tasks = [{
+            "id": "agent",
+            "type": "agent",
+            "skills": ["missing-skill"],
+            "prompt": "Run the selected Skill.",
+        }]
+        with patch(
+            "orchestrator.api.web.resolve_skill",
+            side_effect=SkillNotFound("Skill was not found."),
+        ):
+            with self.assertRaises(HTTPException) as save_error:
+                web_module._save_workflow("Missing Agent Skill", json.dumps(tasks))
+        self.assertEqual(save_error.exception.status_code, 422)
+
+        workflow_id = store.create_workflow("Missing Agent Skill", tasks)
+        with patch(
+            "orchestrator.api.web.resolve_skill",
+            side_effect=SkillNotFound("Skill was not found."),
+        ):
+            with self.assertRaises(HTTPException) as launch_error:
+                web_module.create_workflow_execution(workflow_id, web_module.CSRF)
+        self.assertEqual(launch_error.exception.status_code, 422)
         self.assertEqual(store.list_executions(), [])
 
     def test_snapshot_paginates_events_after_execution_is_terminal(self):

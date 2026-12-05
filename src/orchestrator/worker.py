@@ -15,6 +15,7 @@ from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.interaction import SkillTurn
 from orchestrator import output_files
 from orchestrator.skills import resolve_skill
+from orchestrator.skill_snapshots import create_skill_snapshot, verify_skill_snapshot
 from orchestrator.storage import store
 
 
@@ -435,7 +436,8 @@ def execute(execution):
             return
         task_execution = dict(execution)
         task_execution.update({
-            "skill_name": definition["skill"],
+            "skill_name": definition.get("skill") or "Agent Task",
+            "task_type": definition["type"],
             "agent": definition["agent"],
             "prompt": definition.get("prompt") or "请按所选 Skill 的说明执行任务。",
             "task_name": task["name"],
@@ -462,19 +464,42 @@ def execute(execution):
 
         turn_seconds = None
         try:
-            skill = resolve_skill(definition["skill"])
-            if (
-                skill["inputs"] or skill["outputs"]
-                or "skill_inputs" in definition or "skill_outputs" in definition
-            ):
+            if definition["type"] == "skill":
+                skill = resolve_skill(definition["skill"])
                 if (
-                    skill["inputs"] != definition.get("skill_inputs", [])
-                    or skill["outputs"] != definition.get("skill_outputs", [])
+                    skill["inputs"] or skill["outputs"]
+                    or "skill_inputs" in definition or "skill_outputs" in definition
                 ):
-                    raise RuntimeError(
-                        "Skill 的 I/O 声明在 Workflow 保存后发生变化，请重新保存 Workflow 再执行。"
+                    if (
+                        skill["inputs"] != definition.get("skill_inputs", [])
+                        or skill["outputs"] != definition.get("skill_outputs", [])
+                    ):
+                        raise RuntimeError(
+                            "Skill 的 I/O 声明在 Workflow 保存后发生变化，请重新保存 Workflow 再执行。"
+                        )
+                task_execution["skill_path"] = skill["path"]
+            else:
+                skill_snapshot = definition.get("skill_snapshot")
+                if skill_snapshot is None:
+                    source_skills = [
+                        resolve_skill(skill_name) for skill_name in definition["skills"]
+                    ]
+                    skill_snapshot = create_skill_snapshot(
+                        task_execution["workspace"], definition["id"], source_skills
                     )
-            task_execution["skill_path"] = skill["path"]
+                    skill_snapshot = _retry_sqlite_busy(
+                        lambda: store.set_task_skill_snapshot(
+                            execution_id, task_run_id, skill_snapshot
+                        ),
+                        f"persist Skill snapshot for Task Run #{task_run_id}",
+                    )
+                    definition["skill_snapshot"] = skill_snapshot
+                allowed_skills = verify_skill_snapshot(
+                    task_execution["workspace"], definition["id"],
+                    skill_snapshot, definition["skills"],
+                )
+                task_execution["skill_snapshot"] = skill_snapshot
+                task_execution["allowed_skills"] = allowed_skills
             inputs_path, input_manifest_path = _materialize_inputs(
                 task_execution, task_run_id, task_execution["resolved_inputs"]
             )
