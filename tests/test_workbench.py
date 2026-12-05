@@ -1088,6 +1088,33 @@ metadata:
         with self.assertRaises(ValueError):
             skill_review._validate_result(json.dumps(valid))
 
+    def test_ai_skill_review_prompt_is_scoped_to_io_contract(self):
+        self.assertIn("Inputs", skill_review.REVIEW_PROMPT)
+        self.assertIn("Outputs", skill_review.REVIEW_PROMPT)
+        self.assertIn("Handoff", skill_review.REVIEW_PROMPT)
+        self.assertIn("不要重复报告这些静态检查结果", skill_review.REVIEW_PROMPT)
+        self.assertIn("没有文件 Inputs / Outputs 的 Skill 完全可能是正确的", skill_review.REVIEW_PROMPT)
+        self.assertIn("不得声称已验证某个具体生产者与消费者能够匹配", skill_review.REVIEW_PROMPT)
+
+    def test_ai_skill_review_findings_only_allow_io_categories(self):
+        payload = {
+            "summary": "I/O review",
+            "rating": "needs_improvement",
+            "findings": [{
+                "severity": "minor", "category": "handoff", "title": "依赖上游工作区路径",
+                "description": "下游 Task 直接访问了上游私有目录。",
+                "evidence": [{"path": "SKILL.md", "line": 8, "excerpt": "读取 ../producer/report.md"}],
+                "recommendation": "从当前 Task Workspace 中读取平台提供的输入文件。",
+            }],
+        }
+        for category in ("inputs", "outputs", "handoff"):
+            payload["findings"][0]["category"] = category
+            parsed = skill_review._validate_result(json.dumps(payload, ensure_ascii=False))
+            self.assertEqual(parsed["findings"][0]["category"], category)
+        payload["findings"][0]["category"] = "maintainability"
+        with self.assertRaisesRegex(ValueError, "category"):
+            skill_review._validate_result(json.dumps(payload, ensure_ascii=False))
+
     def test_ai_skill_review_snapshot_copies_regular_files_only(self):
         source = self.data_dir / "skill-source"
         destination = self.data_dir / "review-snapshot"
