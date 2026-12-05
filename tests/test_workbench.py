@@ -99,6 +99,118 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertIsNotNone(task)
         return execution, task
 
+    def create_agent_execution(self, workspace=None, skills=None):
+        skills = skills or ["skill-a", "skill-b", "skill-c"]
+        workflow_id = store.create_workflow("agent-skill-poc", [{
+            "id": "agent",
+            "type": "agent",
+            "name": "自主 Skill 编排",
+            "agent": "trae",
+            "skills": skills,
+            "prompt": "依次调用需要的 Skill 并生成最终报告。",
+            "output_files": ["poc/*.md"],
+        }])
+        execution_id = store.create_workflow_execution(
+            workflow_id, str(workspace or self.data_dir)
+        )
+        execution = store.claim()
+        self.assertEqual(execution["id"], execution_id)
+        return execution
+
+    def test_agent_task_validates_selected_skill_allowlist(self):
+        normalized = store.validate_workflow_tasks([{
+            "id": "agent",
+            "type": "agent",
+            "name": "Agent",
+            "skills": ["skill-a", "skill-b"],
+            "prompt": "Produce a report.",
+            "output_files": ["reports/*.md"],
+        }])
+        self.assertEqual(normalized[0]["type"], "agent")
+        self.assertEqual(normalized[0]["skills"], ["skill-a", "skill-b"])
+        self.assertTrue(normalized[0]["interactive"])
+        for skills in ([], ["skill-a", "skill-a"], ["../outside"], ["skill-a"] * 11):
+            with self.subTest(skills=skills), self.assertRaises(ValueError):
+                store.validate_workflow_tasks([{
+                    "id": "agent", "type": "agent", "skills": skills, "prompt": "Run",
+                }])
+
+    def test_agent_skill_invocations_are_persisted_and_visible(self):
+        execution = self.create_agent_execution()
+        task = store.claim_next_task(execution["id"])
+        self.assertEqual(task["definition"]["type"], "agent")
+        call_ids = []
+        for call_id, skill_name in (
+            ("survey", "skill-a"), ("architecture", "skill-b"), ("report", "skill-c"),
+        ):
+            call_id_value = store.record_agent_event(execution["id"], {
+                "event": "skill_started", "task_run_id": task["id"],
+                "step_id": call_id, "name": skill_name,
+                "input": {"description": f"{skill_name} description", "sha256": "a" * 64},
+            })
+            call_ids.append(call_id_value)
+            store.record_agent_event(execution["id"], {
+                "event": "skill_completed", "task_run_id": task["id"],
+                "step_id": call_id, "output": {"text": f"{skill_name} completed"},
+            })
+        runs = store.get_task_runs(execution["id"])
+        calls = [run for run in runs if run["task_type"] == "skill_call"]
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([run["status"] for run in calls], ["succeeded"] * 3)
+        self.assertEqual([run["parent_id"] for run in calls], [task["id"]] * 3)
+        self.assertEqual([run["name"] for run in calls], [
+            "Skill · skill-a", "Skill · skill-b", "Skill · skill-c",
+        ])
+        overview = execution_overview(store.get_execution(execution["id"]), runs)
+        self.assertEqual(overview["kind"], "Skill 调用")
+        self.assertEqual((overview["completed"], overview["total"]), (3, 3))
+        store.complete_task_run(execution["id"], task["id"], "Agent report complete.")
+        store.complete_execution(execution["id"], execution["root_task_run_id"], "Agent report complete.")
+        request = Request({"type": "http", "path": f"/executions/{execution['id']}", "headers": []})
+        flow_html = web_module.execution_detail(request, execution["id"], tab="flow").body.decode("utf-8")
+        self.assertEqual(flow_html.count('<span class="flow-node-kind">Skill 调用</span>'), 3)
+        self.assertIn("自主 Skill 编排", flow_html)
+
+    def test_agent_task_cannot_invoke_a_skill_outside_its_allowlist(self):
+        execution = self.create_agent_execution(skills=["skill-a"])
+        task = store.claim_next_task(execution["id"])
+        with self.assertRaisesRegex(ValueError, "not in this Agent Task"):
+            store.record_agent_event(execution["id"], {
+                "event": "skill_started", "task_run_id": task["id"],
+                "step_id": "outside", "name": "skill-b",
+            })
+
+    def test_skill_invocation_events_are_rejected_for_regular_skill_tasks(self):
+        execution, task = self.create_and_claim()
+        with self.assertRaisesRegex(store.Conflict, "only accepted from an Agent Task"):
+            store.record_agent_event(execution["id"], {
+                "event": "skill_started", "task_run_id": task["id"],
+                "step_id": "not-agent", "name": "skill-a",
+            })
+
+    def test_agent_task_worker_resolves_allowlist_and_archives_declared_files(self):
+        execution = self.create_agent_execution()
+        seen = {}
+
+        class FakeAdapter:
+            def run(self, task_execution, on_output):
+                seen.update(task_execution)
+                output = Path(task_execution["workspace"]) / "poc" / "agent-result.md"
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text("# Agent result\\n", encoding="utf-8")
+                return completed_turn("Three Skills completed.")
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(execution)
+
+        self.assertEqual(seen["task_type"], "agent")
+        self.assertEqual([item["name"] for item in seen["allowed_skills"]], [
+            "skill-a", "skill-b", "skill-c",
+        ])
+        artifacts = store.get_artifacts(execution["id"])
+        self.assertTrue(any(Path(item["name"]).name == "agent-result.md" for item in artifacts))
+        self.assertEqual(store.get_execution(execution["id"])["status"], "succeeded")
+
     def test_terminal_task_closes_nested_agent_steps(self):
         for outcome, expected in (("complete", "cancelled"), ("fail", "failed")):
             with self.subTest(outcome=outcome):
