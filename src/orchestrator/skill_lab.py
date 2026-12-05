@@ -1474,6 +1474,7 @@ def start_review(session_id, skill_name=None):
             current = store.get_skill_review(current_id) if current_id else None
             if current and current.get("skill_name") == review_key and current.get("status") in {"queued", "running"}:
                 return current_id
+            review_digest = _tree_digest(skill_root, exclude_paths=excluded_paths)
             review_id = skill_review.start_review(
                 skill_name,
                 str(skill_root / "SKILL.md"),
@@ -1483,7 +1484,7 @@ def start_review(session_id, skill_name=None):
             )
             reviews[skill_name] = {
                 "review_id": review_id,
-                "review_digest": _tree_digest(skill_root, exclude_paths=excluded_paths),
+                "review_digest": review_digest,
             }
             _save_session(metadata)
             return review_id
