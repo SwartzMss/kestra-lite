@@ -95,6 +95,9 @@ test("Agent Task rejects an empty, duplicate or unavailable Skill allowlist",()=
   assert.match(validate(tasks,"agent-poc",["collect"],true),/不可用/);
   agent.skills=["collect"];
   assert.match(validate(tasks,"agent-poc",["collect"],true,new Map([["collect",{error:"invalid frontmatter"}]])),/无法解析/);
+  agent.skills=Array.from({length:11},(_,index)=>"skill-"+index);
+  assert.match(validate(tasks,"agent-poc",agent.skills,true),/1 到 10/);
+  agent.skills=["collect"];
   agent.prompt="";
   assert.match(validate(tasks,"agent-poc",["collect"],true),/任务目标/);
 });

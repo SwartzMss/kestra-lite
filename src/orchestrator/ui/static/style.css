@@ -397,6 +397,33 @@ summary { cursor: pointer; }
 .builder-card-header button { min-height: 2rem; padding: .2rem .45rem; font-size: .84rem; }
 .builder-card input, .builder-card select, .builder-card textarea { width: 100%; min-width: 0; }
 .builder-card textarea { font: inherit; resize: vertical; }
+.agent-skill-field { min-width: 0; padding: 0; border: 0; }
+.agent-skill-field > legend { padding: 0; margin-block-end: .22rem; font-weight: 600; }
+.agent-skill-picker { display: grid; gap: .6rem; padding: .7rem; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.agent-skill-picker-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: end; min-width: 0; }
+.agent-skill-search { display: grid; gap: .25rem; min-width: 0; color: var(--muted); font-size: .82rem; font-weight: 500; }
+.agent-skill-search input { width: 100%; min-width: 0; min-height: 2.3rem; padding: .4rem .6rem; background: var(--canvas); border: 1px solid var(--input-line); border-radius: var(--radius); }
+.agent-skill-picker-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.agent-skill-picker-actions button { min-height: 2.3rem; padding: .35rem .6rem; font-size: .82rem; }
+.agent-skill-picker-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.agent-skill-picker-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem .7rem; }
+.agent-skill-count { font-size: .86rem; }
+.agent-skill-picker-meta > span, .agent-skill-selected-label { color: var(--muted); font-size: .8rem; }
+.agent-skill-selected { display: grid; gap: .3rem; min-width: 0; }
+.agent-skill-selected-items { display: flex; flex-wrap: wrap; gap: .35rem; min-width: 0; }
+.agent-skill-chip { display: inline-flex; align-items: center; gap: .25rem; max-width: 100%; padding: .15rem .35rem .15rem .55rem; overflow-wrap: anywhere; background: var(--accent-soft); border: 1px solid var(--input-line); border-radius: 999px; font-size: .82rem; }
+.agent-skill-remove { width: 1.35rem !important; min-height: 1.35rem !important; padding: 0 !important; border: 0 !important; border-radius: 50% !important; background: transparent !important; color: var(--muted) !important; font-size: 1rem !important; line-height: 1 !important; }
+.agent-skill-list { max-height: 17rem; overflow: auto; min-width: 0; background: var(--canvas); border: 1px solid var(--input-line); border-radius: var(--radius); }
+.agent-skill-option { display: flex; align-items: flex-start; gap: .65rem; min-width: 0; margin-inline-end: 0; padding: .55rem .65rem; border-bottom: 1px solid var(--line); cursor: pointer; font-weight: normal; }
+.agent-skill-option:last-child { border-bottom: 0; }
+.agent-skill-option:hover { background: var(--surface-hover); }
+.agent-skill-option[hidden], .agent-skill-empty[hidden] { display: none; }
+.agent-skill-option input { flex: 0 0 auto; width: 1rem !important; height: 1rem; min-height: 0 !important; margin: .2rem 0 0; padding: 0 !important; border: 0; border-radius: 0; background: transparent; accent-color: var(--accent); }
+.agent-skill-option-copy { display: grid; gap: .12rem; min-width: 0; }
+.agent-skill-option-name { font-size: .86rem; overflow-wrap: anywhere; }
+.agent-skill-option-description { color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+.agent-skill-empty { margin: 0; padding: .65rem; }
+.agent-skill-picker-help { display: block; line-height: 1.45; }
 .builder-contract { display: grid; gap: .25rem; padding: .55rem .65rem; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .builder-contract small { line-height: 1.45; overflow-wrap: anywhere; }
 .builder-dependencies { display: grid; gap: .35rem; padding: .45rem .65rem; min-width: 0; }
@@ -420,6 +447,7 @@ summary { cursor: pointer; }
   .builder-grid { grid-template-columns: minmax(0, 1fr); }
   .builder-topology { position: static; }
   .builder-graph:not(.is-empty) { min-height: 12rem; }
+  .agent-skill-picker-toolbar { grid-template-columns: minmax(0, 1fr); }
 }
 
 
@@ -500,3 +528,4 @@ summary { cursor: pointer; }
   .skill-review-io-grid { grid-template-columns: 1fr; }
   .skill-review-footer { align-items: flex-start; flex-direction: column; }
 }
+
