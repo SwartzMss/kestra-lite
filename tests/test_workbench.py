@@ -215,6 +215,31 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertTrue(any(Path(item["name"]).name == "agent-result.md" for item in artifacts))
         self.assertEqual(store.get_execution(execution["id"])["status"], "succeeded")
 
+    def test_agent_task_can_pause_and_resume_acp_interaction(self):
+        execution = self.create_agent_execution(skills=["skill-a"])
+        task = store.claim_next_task(execution["id"])
+        store.pause_skill_interaction(
+            execution["id"], task["id"], "agent-session", "需要用户确认后继续。",
+            1, protocol="acp",
+        )
+        waiting = store.get_execution(execution["id"])
+        pending = json.loads(waiting["pending_input_json"])
+        self.assertEqual(waiting["status"], "awaiting_input")
+        self.assertEqual(pending["kind"], "skill_interaction")
+        self.assertEqual(pending["task_type"], "agent")
+        self.assertEqual(pending["task_run_id"], task["id"])
+
+        store.reply_skill_interaction(
+            execution["id"], task["id"], pending["request_id"], "确认，继续。"
+        )
+        self.assertEqual(store.get_execution(execution["id"])["status"], "queued")
+        resumed = store.claim()
+        self.assertEqual(resumed["id"], execution["id"])
+        resumed_task = store.claim_next_task(execution["id"])
+        self.assertEqual(resumed_task["id"], task["id"])
+        self.assertEqual(resumed_task["definition"]["interaction"]["session_id"], "agent-session")
+        self.assertEqual(resumed_task["definition"]["interaction"]["reply"], "确认，继续。")
+
     def test_fail_execution_closes_retried_skill_calls(self):
         execution = self.create_agent_execution(skills=["skill-a"])
         task = store.claim_next_task(execution["id"])
