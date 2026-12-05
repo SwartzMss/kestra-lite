@@ -318,6 +318,18 @@ def skill_lab_session_page(request: Request, session_id: str):
     )
 
 
+@app.post("/skill-lab/{session_id}/delete")
+def delete_skill_lab_session(session_id: str, token: str = Form(max_length=128)):
+    protect(token)
+    try:
+        skill_lab.delete_session(session_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return RedirectResponse("/skill-lab", status_code=303)
+
+
 @app.post("/skill-lab/{session_id}/review")
 def start_skill_lab_review(session_id: str, token: str = Form(max_length=128)):
     protect(token)
