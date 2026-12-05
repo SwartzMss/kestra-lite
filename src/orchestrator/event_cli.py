@@ -249,7 +249,13 @@ def main():
         if not SKILL_CALL_ID.fullmatch(args.id):
             print("Skill call id must contain 1 to 80 valid characters.", file=sys.stderr)
             return 2
-        output = {"text": args.summary, "metadata": args.output_json}
+        if len(args.summary) > 4000 or not isinstance(args.output_json, dict):
+            print("Skill completion summary or output metadata is invalid.", file=sys.stderr)
+            return 2
+        output_text = args.summary or (
+            json.dumps(args.output_json, ensure_ascii=False) if args.output_json else ""
+        )
+        output = {"text": output_text, "metadata": args.output_json}
         payload = {"event": "skill_completed", "step_id": args.id, "output": output}
     else:
         if not SKILL_CALL_ID.fullmatch(args.id):
