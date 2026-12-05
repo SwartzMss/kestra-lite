@@ -1536,8 +1536,8 @@ def record_agent_event(execution_id, event):
             digest = details.get("sha256", "")
             if not isinstance(description, str) or len(description) > 2000:
                 raise ValueError("Skill description is invalid.")
-            if not isinstance(digest, str) or (digest and not re.fullmatch(r"[0-9a-f]{64}", digest)):
-                raise ValueError("Skill digest is invalid.")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("Skill digest is required and must be a SHA-256 hex digest.")
             active_call = db.execute(
                 """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
                    AND task_type = 'skill_call' AND status = 'running' LIMIT 1""",
