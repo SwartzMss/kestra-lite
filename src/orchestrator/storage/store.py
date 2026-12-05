@@ -535,8 +535,8 @@ def validate_workflow_tasks(tasks):
                                "depends_on": dependencies, "message": message})
             continue
         if kind == "agent":
-            if set(raw) & {"skill", "skill_inputs", "skill_outputs", "input_bindings"}:
-                raise ValueError(f"Agent Task '{task_id}' 不接受单 Skill 或 Skill I/O 绑定字段。")
+            if set(raw) & {"skill", "skill_inputs", "skill_outputs", "input_bindings", "message"}:
+                raise ValueError(f"Agent Task '{task_id}' 不接受单 Skill、Approval 消息或 Skill I/O 绑定字段。")
             raw_skills = raw.get("skills")
             raw_agent = raw.get("agent", "trae")
             raw_prompt = raw.get("prompt", "")
@@ -591,6 +591,8 @@ def validate_workflow_tasks(tasks):
                 "timeout_seconds": timeout_seconds,
             })
             continue
+        if "skills" in raw:
+            raise ValueError(f"Skill Task '{task_id}' 不接受 Agent Task 的 skills 字段。")
         if "message" in raw:
             raise ValueError(f"Task '{task_id}' 的 message 仅用于 approval。")
         raw_skill = raw.get("skill")
