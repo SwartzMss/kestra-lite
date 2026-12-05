@@ -1,5 +1,6 @@
 """TRAE ACP adapter."""
 import asyncio
+import json
 import os
 import shlex
 import shutil
