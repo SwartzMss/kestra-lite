@@ -329,12 +329,17 @@ def list_sessions(limit=30):
 
 
 def delete_session(session_id):
-    """Delete one idle Skill Lab session and its associated AI Review history."""
+    """Delete one idle Skill Lab session and its associated files and review history."""
     with _LOCK:
         metadata = _load_session(session_id)
         optimizer = metadata.get("optimization") or {}
         if optimizer.get("status") in {"queued", "running"}:
             raise ValueError("Optimizer 正在运行，请等待任务完成后再删除会话。")
+
+        review_key = f"skill-lab:{session_id}"
+        review_ids = store.skill_review_ids_if_idle(review_key)
+        if review_ids is None:
+            raise ValueError("AI Review 正在运行，请等待审查完成后再删除会话。")
 
         directory = _session_path(session_id)
         tombstone = _root() / f".deleting-{session_id}"
@@ -345,7 +350,9 @@ def delete_session(session_id):
         # A tombstone is recoverable after a process crash.
         directory.rename(tombstone)
         try:
-            if not store.delete_skill_reviews_if_idle(f"skill-lab:{session_id}"):
+            if not skill_review.cleanup_review_workspaces(review_ids):
+                raise ValueError("AI Review 临时文件仍被占用，请稍后重试删除会话。")
+            if not store.delete_skill_reviews_if_idle(review_key):
                 raise ValueError("AI Review 正在运行，请等待审查完成后再删除会话。")
         except Exception:
             if tombstone.exists() and not directory.exists():
@@ -369,9 +376,11 @@ def recover_interrupted_jobs():
         for path in root.iterdir():
             match = re.fullmatch(r"\.deleting-([0-9a-f]{32})", path.name)
             if match and not path.is_symlink() and path.is_dir():
-                try:
-                    store.delete_skill_reviews(f"skill-lab:{match.group(1)}")
-                except Exception:
+                review_key = f"skill-lab:{match.group(1)}"
+                review_ids = store.skill_review_ids_if_idle(review_key)
+                if review_ids is None or not skill_review.cleanup_review_workspaces(review_ids):
+                    continue
+                if not store.delete_skill_reviews_if_idle(review_key):
                     continue
                 shutil.rmtree(path, ignore_errors=True)
                 continue
