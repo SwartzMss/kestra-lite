@@ -96,7 +96,7 @@
         <button type="submit" class="ghost">{{ icon('refresh') }} 生成优化方案</button>
       </form>
       {% endif %}
-      {% if not (optimizer and optimizer.status in ["queued", "running"]) and not (review and review.status in ["queued", "running"]) %}
+      {% if not (optimizer and optimizer.status in ["queued", "running"]) and not (review and review.status in ["queued", "running"]) and not suite_review_active %}
       <details class="lab-delete-control">
         <summary class="button danger">删除会话</summary>
         <div class="lab-delete-panel">

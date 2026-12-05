@@ -435,8 +435,29 @@ class SkillLabTests(unittest.TestCase):
         metadata = skill_lab._load_session(session["session_id"])
         self.assertEqual(metadata["suite_reviews"]["one"]["review_id"], "review-one")
         self.assertEqual(metadata["suite_reviews"]["two"]["review_id"], "review-two")
+        review_key = f"skill-lab:{session['session_id']}"
+        for name, review_id in (("one", "11111111111111111111111111111111"), ("two", "22222222222222222222222222222222")):
+            skill_root = self.root / "skill-lab" / session["session_id"] / "working" / "suite" / name
+            store.create_skill_review(review_id, review_key, str(skill_root / "SKILL.md"))
+            self.assertTrue(store.start_skill_review(review_id))
+            store.finish_skill_review(review_id, {
+                "summary": f"{name} review", "rating": "good", "findings": [],
+            })
+            metadata = skill_lab._load_session(session["session_id"])
+            metadata["suite_reviews"][name]["review_id"] = review_id
+            metadata["suite_reviews"][name]["review_digest"] = skill_lab._tree_digest(skill_root)
+            skill_lab._save_session(metadata)
         detail = skill_lab.get_session_detail(session["session_id"])
-        self.assertEqual([item["review"]["id"] if item["review"] else None for item in detail["suite_entries"]], [None, None])
+        self.assertEqual([item["review"]["id"] for item in detail["suite_entries"]], [
+            "11111111111111111111111111111111", "22222222222222222222222222222222",
+        ])
+        self.assertTrue(all(item["review_is_current"] for item in detail["suite_entries"]))
+        self.assertFalse(detail["suite_review_active"])
+        changed = self.root / "skill-lab" / session["session_id"] / "working" / "suite" / "one" / "SKILL.md"
+        changed.write_text(SKILL + "\\nChanged.\\n", encoding="utf-8")
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertFalse(detail["suite_entries"][0]["review_is_current"])
+        self.assertTrue(detail["suite_entries"][1]["review_is_current"])
 
     def test_suite_review_rejects_unknown_skill_and_requires_explicit_selection(self):
         session = self.import_demo()

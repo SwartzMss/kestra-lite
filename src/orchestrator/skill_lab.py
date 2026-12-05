@@ -1058,6 +1058,10 @@ def get_session_detail(session_id):
         }
     else:
         validation = validate_skill_directory(working, skill_name=metadata["skill_name"])
+    suite_review_active = any(
+        entry.get("review") and entry["review"].get("status") in {"queued", "running"}
+        for entry in suite_entries
+    )
     review_id = metadata.get("review_id")
     review = store.get_skill_review(review_id) if review_id else None
     if review and review.get("skill_name") != f"skill-lab:{session_id}":
@@ -1086,6 +1090,7 @@ def get_session_detail(session_id):
         "storage": _session_storage(session_id, directory),
         "validation": validation,
         "suite_entries": suite_entries,
+        "suite_review_active": suite_review_active,
         "review": review,
         "review_is_current": review_is_current,
         "optimizer_diffs": diffs,
