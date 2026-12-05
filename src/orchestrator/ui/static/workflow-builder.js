@@ -546,6 +546,7 @@
           selectVisible.title = exceedsLimit
             ? "当前结果超过剩余可选数量，请缩小搜索范围后再全选。"
             : "选择当前搜索结果中的全部未选 Skill";
+          selectVisible.setAttribute("aria-label", selectVisible.title);
           clear.disabled = task.skills.length === 0;
           hint.textContent = exceedsLimit
             ? "当前搜索结果有 " + visibleUnselected.length + " 个未选 Skill，但只剩 " + (10 - task.skills.length) + " 个名额。请缩小搜索范围后再全选。"
