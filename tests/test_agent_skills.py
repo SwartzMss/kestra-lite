@@ -1,7 +1,10 @@
 import hashlib
+import io
 import json
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,6 +63,22 @@ class AgentSkillRegistryTests(unittest.TestCase):
         for unsafe in ("../outside.md", "/etc/passwd", "C:/outside.txt", ""):
             with self.subTest(path=unsafe), self.assertRaises(ValueError):
                 event_cli._read_skill_resource("demo-skill", unsafe)
+
+    def test_skill_start_registers_the_call_and_returns_the_exact_skill_file(self):
+        with patch.object(
+            sys, "argv", ["event_cli", "skill-start", "--id", "call-1", "--name", "demo-skill"]
+        ), patch.object(event_cli, "_post_event", return_value=0) as post:
+            output = io.StringIO()
+            with redirect_stdout(output):
+                result = event_cli.main()
+        self.assertEqual(result, 0)
+        payload = post.call_args.args[0]
+        self.assertEqual(payload["event"], "skill_started")
+        self.assertEqual(payload["step_id"], "call-1")
+        self.assertEqual(payload["name"], "demo-skill")
+        self.assertEqual(payload["input"]["sha256"], self.manifest[0]["sha256"])
+        self.assertIn("--- SKILL.md ---", output.getvalue())
+        self.assertIn("# Demo Skill", output.getvalue())
 
     def test_skill_call_ids_have_a_bounded_safe_format(self):
         self.assertTrue(event_cli.SKILL_CALL_ID.fullmatch("architecture-review_2"))
