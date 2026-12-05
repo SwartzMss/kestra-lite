@@ -132,6 +132,21 @@ class SkillLabTests(unittest.TestCase):
                 ],
             }))
 
+    def test_optimizer_cannot_modify_binary_or_truncated_existing_files(self):
+        session = self.import_demo()
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        (working / "asset.png").write_bytes(b"\\x89PNG\\x00")
+        proposal = {
+            "changes": [{
+                "path": "asset.png", "reason": "rewrite", "content": "not an image",
+            }],
+        }
+        with self.assertRaisesRegex(ValueError, "不能修改未提供完整文本"):
+            skill_lab._validate_proposal_targets(
+                proposal, working,
+                {"sources": {"SKILL.md": SKILL}, "truncated": []},
+            )
+
     def test_apply_optimization_changes_working_copy_but_preserves_original(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
