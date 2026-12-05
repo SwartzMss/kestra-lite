@@ -129,6 +129,10 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(normalized[0]["type"], "agent")
         self.assertEqual(normalized[0]["skills"], ["skill-a", "skill-b"])
         self.assertTrue(normalized[0]["interactive"])
+        with self.assertRaisesRegex(ValueError, "任务目标 Prompt"):
+            store.validate_workflow_tasks([{
+                "id": "agent", "type": "agent", "skills": ["skill-a"], "prompt": "  ",
+            }])
         for skills in ([], ["skill-a", "skill-a"], ["../outside"], ["skill-a"] * 11):
             with self.subTest(skills=skills), self.assertRaises(ValueError):
                 store.validate_workflow_tasks([{
