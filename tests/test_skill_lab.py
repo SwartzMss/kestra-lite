@@ -197,13 +197,32 @@ class SkillLabTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "符号链接"):
             skill_lab.import_skill_zip("demo-skill.zip", buffer.getvalue())
 
-    def test_import_requires_exactly_one_skill_entry_point(self):
+    def test_import_preserves_multi_skill_suite_and_validates_each_skill(self):
         archive = make_zip({
-            "first/SKILL.md": SKILL,
-            "second/SKILL.md": SKILL.replace("demo-skill", "second"),
+            "llm-wiki/SKILL.md": SKILL.replace("demo-skill", "llm-wiki"),
+            "skills/wiki-ingest/SKILL.md": SKILL.replace("demo-skill", "wiki-ingest"),
+            "skills/wiki-query/SKILL.md": SKILL.replace("demo-skill", "wiki-query"),
+            "skills/wiki-query/references/query.md": "# Query reference\\n",
         })
-        with self.assertRaisesRegex(ValueError, "只能包含一个"):
-            skill_lab.import_skill_zip("two-skills.zip", archive)
+        session = skill_lab.import_skill_zip("engineer-llm-wiki.zip", archive)
+        self.assertEqual(session["package_type"], "suite")
+        self.assertEqual(len(session["skills"]), 3)
+        detail = skill_lab.get_session_detail(session["session_id"])
+        self.assertEqual(len(detail["suite_entries"]), 3)
+        self.assertTrue(all(item["validation"]["status"] == "passed" for item in detail["suite_entries"]))
+        working = self.root / "skill-lab" / session["session_id"] / "working" / session["skill_name"]
+        self.assertTrue((working / "llm-wiki" / "SKILL.md").is_file())
+        self.assertTrue((working / "skills" / "wiki-query" / "references" / "query.md").is_file())
+        exported, filename = skill_lab.export_skill_zip(session["session_id"])
+        self.assertEqual(filename, "engineer-llm-wiki.zip")
+        with zipfile.ZipFile(exported) as package:
+            names = set(package.namelist())
+        self.assertIn(f"{session['skill_name']}/llm-wiki/SKILL.md", names)
+        self.assertIn(f"{session['skill_name']}/skills/wiki-query/SKILL.md", names)
+
+    def test_import_requires_at_least_one_skill_entry_point(self):
+        with self.assertRaisesRegex(ValueError, "没有找到 SKILL.md"):
+            skill_lab.import_skill_zip("no-skills.zip", make_zip({"README.md": "# no skills"}))
 
     def test_import_accepts_a_root_skill_markdown(self):
         archive = make_zip({

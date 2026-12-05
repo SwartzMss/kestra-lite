@@ -238,25 +238,54 @@ def import_skill_zip(filename, data):
     try:
         extract_dir.mkdir()
         _extract_zip(data, extract_dir)
-        entries = [
-            path for path in extract_dir.rglob("*")
-            if path.is_file() and path.name == "SKILL.md" and not path.is_symlink()
-        ]
-        if len(entries) != 1:
-            raise ValueError("一个 ZIP 包必须且只能包含一个 Skill 根目录（一个 SKILL.md）。")
-        skill_root = entries[0].parent
-        markdown = entries[0].read_text(encoding="utf-8-sig")
-        candidate = skill_root.name if skill_root != extract_dir else None
-        skill_name = _safe_package_name(candidate, filename, markdown)
+        entries = sorted(
+            (path for path in extract_dir.rglob("*")
+             if path.is_file() and path.name == "SKILL.md" and not path.is_symlink()),
+            key=lambda path: path.relative_to(extract_dir).as_posix().casefold(),
+        )
+        if not entries:
+            raise ValueError("ZIP 包中没有找到 SKILL.md。")
+        if len(entries) > 1:
+            package_type = "suite"
+            first_markdown = entries[0].read_text(encoding="utf-8-sig")
+            package_stem = Path(filename or "skill-suite.zip").stem
+            package_name = re.sub(r"[^A-Za-z0-9._-]+", "-", package_stem).strip(" .-_")[:80]
+            skill_name = _safe_package_name(package_name, filename, first_markdown)
+            package_source = extract_dir
+            skills = [
+                {
+                    "name": _safe_package_name(
+                        path.parent.name if path.parent != extract_dir else None,
+                        filename, path.read_text(encoding="utf-8-sig"),
+                    ),
+                    "path": path.relative_to(extract_dir).parent.as_posix(),
+                    "entrypoint": path.relative_to(extract_dir).as_posix(),
+                }
+                for path in entries
+            ]
+            names = [item["name"].casefold() for item in skills]
+            paths = [item["path"].casefold() for item in skills]
+            if len(names) != len(set(names)) or len(paths) != len(set(paths)):
+                raise ValueError("Skill 套件中存在重复的 Skill 名称或目录。")
+        else:
+            package_type = "single"
+            skill_root = entries[0].parent
+            markdown = entries[0].read_text(encoding="utf-8-sig")
+            candidate = skill_root.name if skill_root != extract_dir else None
+            skill_name = _safe_package_name(candidate, filename, markdown)
+            package_source = skill_root
+            skills = [{"name": skill_name, "path": ".", "entrypoint": "SKILL.md"}]
         original_dir = session_dir / "original" / skill_name
         working_dir = session_dir / "working" / skill_name
         original_dir.parent.mkdir(parents=True, exist_ok=True)
         working_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(skill_root, original_dir, symlinks=False)
+        shutil.copytree(package_source, original_dir, symlinks=False)
         shutil.copytree(original_dir, working_dir, symlinks=False)
         metadata = {
             "session_id": session_id,
             "skill_name": skill_name,
+            "package_type": package_type,
+            "skills": skills,
             "source_filename": Path(filename or "skill.zip").name[:160],
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "review_id": "",
@@ -998,7 +1027,29 @@ def _change_diff(change, base_dir):
 def get_session_detail(session_id):
     metadata = _load_session(session_id)
     directory, original, working = _session_dirs(metadata)
-    validation = validate_skill_directory(working, skill_name=metadata["skill_name"])
+    package_type = metadata.get("package_type", "single")
+    suite_entries = []
+    if package_type == "suite":
+        for item in metadata.get("skills", []):
+            relative_path = item.get("path", ".")
+            if relative_path == ".":
+                skill_root = working
+            else:
+                relative = _safe_relative_path(relative_path)
+                skill_root = working.joinpath(*relative.parts)
+            validation_item = validate_skill_directory(skill_root, skill_name=item["name"])
+            suite_entries.append({
+                "name": item["name"], "path": item["path"],
+                "entrypoint": item["entrypoint"], "validation": validation_item,
+            })
+        validation = {
+            "status": ("failed" if any(x["validation"]["status"] == "failed" for x in suite_entries)
+                       else "warning" if any(x["validation"]["status"] == "warning" for x in suite_entries)
+                       else "passed"),
+            "findings": [], "inputs": [], "outputs": [],
+        }
+    else:
+        validation = validate_skill_directory(working, skill_name=metadata["skill_name"])
     review_id = metadata.get("review_id")
     review = store.get_skill_review(review_id) if review_id else None
     if review and review.get("skill_name") != f"skill-lab:{session_id}":
@@ -1018,7 +1069,7 @@ def get_session_detail(session_id):
             })
     public_session = {
         key: metadata.get(key) for key in (
-            "session_id", "skill_name", "source_filename", "created_at",
+            "session_id", "skill_name", "package_type", "skills", "source_filename", "created_at",
             "review_id", "review_digest", "optimization", "original_digest", "working_digest",
         )
     }
@@ -1026,6 +1077,7 @@ def get_session_detail(session_id):
         "session": public_session,
         "storage": _session_storage(session_id, directory),
         "validation": validation,
+        "suite_entries": suite_entries,
         "review": review,
         "review_is_current": review_is_current,
         "optimizer_diffs": diffs,
