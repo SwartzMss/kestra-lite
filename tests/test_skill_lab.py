@@ -196,6 +196,18 @@ class SkillLabTests(unittest.TestCase):
             )
             self.assertIn("demo-skill/references/guide.md", archive.namelist())
 
+    def test_lab_review_uses_a_separate_history_scope_from_installed_skills(self):
+        session = self.import_demo()
+        with patch.object(skill_lab.skill_review, "start_review", return_value="lab-review-id") as start:
+            review_id = skill_lab.start_review(session["session_id"])
+        self.assertEqual(review_id, "lab-review-id")
+        args, kwargs = start.call_args
+        self.assertEqual(args[0], "demo-skill")
+        self.assertEqual(kwargs["review_key"], f"skill-lab:{session['session_id']}")
+        metadata = skill_lab._load_session(session["session_id"])
+        working = self.root / "skill-lab" / session["session_id"] / "working" / "demo-skill"
+        self.assertEqual(metadata["review_digest"], skill_lab._tree_digest(working))
+
     def test_startup_recovers_optimizer_jobs_interrupted_by_restart(self):
         session = self.import_demo()
         metadata = skill_lab._load_session(session["session_id"])
