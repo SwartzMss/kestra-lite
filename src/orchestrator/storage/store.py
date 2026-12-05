@@ -1481,6 +1481,41 @@ def authenticate_event(execution_id, token):
     )
 
 
+def set_task_skill_snapshot(execution_id, task_run_id, snapshot):
+    """Persist the fixed Skill snapshot before the Agent can report invocations."""
+    if not isinstance(snapshot, dict) or snapshot.get("version") != 1:
+        raise ValueError("Invalid Agent Task Skill snapshot.")
+    entries = snapshot.get("skills")
+    if not isinstance(entries, list):
+        raise ValueError("Invalid Agent Task Skill snapshot entries.")
+    names = [item.get("name") for item in entries if isinstance(item, dict)]
+    if len(names) != len(entries):
+        raise ValueError("Invalid Agent Task Skill snapshot entries.")
+
+    with connection(write=True) as db:
+        row = db.execute(
+            """SELECT input_json FROM task_runs WHERE id = ? AND execution_id = ?
+               AND task_type = 'workflow_task' AND status = 'running'""",
+            (task_run_id, execution_id),
+        ).fetchone()
+        if row is None:
+            raise Conflict("Agent Task is no longer running.")
+        definition = json.loads(row["input_json"])
+        if definition.get("type") != "agent" or names != definition.get("skills", []):
+            raise ValueError("Skill snapshot does not match the Agent Task allowlist.")
+        existing = definition.get("skill_snapshot")
+        if existing is not None:
+            if existing != snapshot:
+                raise Conflict("Agent Task Skill snapshot has already been fixed.")
+            return existing
+        definition["skill_snapshot"] = snapshot
+        db.execute(
+            "UPDATE task_runs SET input_json = ? WHERE id = ? AND execution_id = ? AND status = 'running'",
+            (json.dumps(definition, ensure_ascii=False), task_run_id, execution_id),
+        )
+        return snapshot
+
+
 def record_agent_event(execution_id, event):
     event_type = event.get("event")
     supported = {
@@ -1539,6 +1574,25 @@ def record_agent_event(execution_id, event):
                 raise ValueError("Skill description is invalid.")
             if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
                 raise ValueError("Skill digest is required and must be a SHA-256 hex digest.")
+            tree_digest = details.get("tree_sha256", "")
+            if not isinstance(tree_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", tree_digest):
+                raise ValueError("Skill tree digest is required and must be a SHA-256 hex digest.")
+            snapshot = definition.get("skill_snapshot") or {}
+            snapshot_skills = snapshot.get("skills", []) if isinstance(snapshot, dict) else []
+            expected = next(
+                (item for item in snapshot_skills
+                 if isinstance(item, dict) and item.get("name") == skill_name),
+                None,
+            )
+            if (
+                expected is None
+                or description != expected.get("description", "")
+                or digest != expected.get("sha256")
+                or tree_digest != expected.get("tree_sha256")
+            ):
+                raise ValueError(
+                    f"Skill '{skill_name}' invocation does not match the persisted Agent Task snapshot."
+                )
             active_call = db.execute(
                 """SELECT id FROM task_runs WHERE execution_id = ? AND external_id = ?
                    AND task_type = 'skill_call' AND status = 'running' LIMIT 1""",
@@ -1558,8 +1612,10 @@ def record_agent_event(execution_id, event):
                    VALUES (?, ?, ?, ?, 'skill_call', ?, 'running', ?, STRFTIME('%Y-%m-%d %H:%M:%f', 'now'))""",
                 (
                     execution_id, scoped_external_id, f"Skill · {skill_name}", parent_task_id, attempt,
-                    json.dumps({"skill": skill_name, "description": description, "sha256": digest},
-                               ensure_ascii=False),
+                    json.dumps({
+                        "skill": skill_name, "description": description,
+                        "sha256": digest, "tree_sha256": tree_digest,
+                    }, ensure_ascii=False),
                 ),
             ).lastrowid
 
@@ -2554,6 +2610,14 @@ def get_task_runs(execution_id):
     )
     for row in rows:
         item = dict(row)
+        # Snapshot paths are runtime metadata; keep them out of browser/API task payloads.
+        try:
+            definition = json.loads(item.get("input_json") or "{}")
+            if isinstance(definition, dict) and "skill_snapshot" in definition:
+                definition.pop("skill_snapshot", None)
+                item["input_json"] = json.dumps(definition, ensure_ascii=False)
+        except (TypeError, ValueError):
+            pass
         try:
             resolved = json.loads(item.pop("resolved_inputs_json", "[]") or "[]")
         except (TypeError, ValueError):

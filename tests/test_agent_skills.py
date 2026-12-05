@@ -1,4 +1,3 @@
-import hashlib
 import io
 import json
 import sys
@@ -9,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from orchestrator import event_cli
+from orchestrator.skill_snapshots import create_skill_snapshot
 
 
 class AgentSkillRegistryTests(unittest.TestCase):
@@ -28,13 +28,15 @@ class AgentSkillRegistryTests(unittest.TestCase):
         (self.skill_dir / "references" / "guide.md").write_text(
             "# Guide\n\nA local Skill resource.\n", encoding="utf-8"
         )
-        digest = hashlib.sha256(self.skill_file.read_bytes()).hexdigest()
-        self.manifest = [{
+        self.workspace = self.home / "workspace"
+        self.workspace.mkdir()
+        self.snapshot = create_skill_snapshot(str(self.workspace), "agent", [{
             "name": "demo-skill",
             "description": "A Skill used by registry tests.",
             "path": str(self.skill_file.resolve()),
-            "sha256": digest,
-        }]
+        }])
+        self.manifest = self.snapshot["skills"]
+        self.snapshot_dir = Path(self.manifest[0]["directory"])
         self.environment = patch.dict(
             "os.environ",
             {"KESTRA_ALLOWED_SKILLS": json.dumps(self.manifest)},
@@ -51,18 +53,23 @@ class AgentSkillRegistryTests(unittest.TestCase):
     def test_resolves_only_allowlisted_skill_and_verifies_snapshot(self):
         entry, path, markdown = event_cli._resolve_allowed_skill("demo-skill")
         self.assertEqual(entry["name"], "demo-skill")
-        self.assertEqual(path, self.skill_file.resolve())
+        self.assertEqual(path, self.snapshot_dir / "SKILL.md")
         self.assertEqual(markdown, self.markdown)
         with self.assertRaisesRegex(ValueError, "not allowed"):
             event_cli._resolve_allowed_skill("another-skill")
 
-        self.skill_file.write_text("# Changed\n", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "changed after"):
+        # Changes to the installed source no longer change an in-flight Agent Task.
+        self.skill_file.write_text("# Changed source\n", encoding="utf-8")
+        _, _, stable_markdown = event_cli._resolve_allowed_skill("demo-skill")
+        self.assertEqual(stable_markdown, self.markdown)
+
+        (self.snapshot_dir / "SKILL.md").write_text("# Tampered snapshot\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "snapshot changed"):
             event_cli._resolve_allowed_skill("demo-skill")
 
     def test_reads_only_text_resources_inside_the_selected_skill(self):
         path, content = event_cli._read_skill_resource("demo-skill", "references/guide.md")
-        self.assertEqual(path, (self.skill_dir / "references" / "guide.md").resolve())
+        self.assertEqual(path, (self.snapshot_dir / "references" / "guide.md").resolve())
         self.assertIn("A local Skill resource", content)
         for unsafe in ("../outside.md", "/etc/passwd", "C:/outside.txt", ""):
             with self.subTest(path=unsafe), self.assertRaises(ValueError):
@@ -81,6 +88,7 @@ class AgentSkillRegistryTests(unittest.TestCase):
         self.assertEqual(payload["step_id"], "call-1")
         self.assertEqual(payload["name"], "demo-skill")
         self.assertEqual(payload["input"]["sha256"], self.manifest[0]["sha256"])
+        self.assertEqual(payload["input"]["tree_sha256"], self.manifest[0]["tree_sha256"])
         self.assertIn("--- SKILL.md ---", output.getvalue())
         self.assertIn("# Demo Skill", output.getvalue())
 

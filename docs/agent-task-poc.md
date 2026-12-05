@@ -29,25 +29,36 @@ PoC 使用现有的 `event_cli.py` 作为受控 Skill Registry 入口，而不�
 | 命令 | 行为 |
 | --- | --- |
 | `skill-list` | 列出当前 Agent Task 白名单中的 Skill 名称和简介 |
-| `skill-start --id ID --name NAME` | 校验授权、Skill 路径和 SKILL.md SHA-256，登记调用并返回 SKILL.md |
-| `skill-resource --name NAME --path PATH` | 安全读取 Skill 目录内的 UTF-8 文本资源 |
+| `skill-start --id ID --name NAME` | 校验整个 Skill 快照，登记调用并返回快照中的 SKILL.md |
+| `skill-resource --name NAME --path PATH` | 校验快照后，安全读取 Skill 目录内的 UTF-8 文本资源 |
 | `skill-complete --id ID --summary TEXT` | 登记 Skill 调用成功 |
 | `skill-fail --id ID --error TEXT` | 登记 Skill 调用失败 |
 
 Agent 先根据名称和简介选择 Skill，再调用 `skill-start` 获取完整指令。它不需要在初始 Prompt 中加载所有 Skill 正文。
 
-脚本资源可根据 `skill-start` 返回的 Skill 目录路径执行；普通文本引用可通过 `skill-resource` 读取。
+### Skill Snapshot
+
+Worker 在 Agent Task 首次启动时，将每个授权 Skill 的完整目录复制到当前 Workspace 的保留目录 `.kestra/skill-snapshots/<task-id>/`，包括 `SKILL.md`、`scripts/`、`references/` 和其他资源；仅排除 Git 元数据目录 `.git/`。
+
+- 每个 Skill 最多 1024 个文件，单文件最多 10 MiB，整个 Skill 目录最多 50 MiB。
+- 拒绝符号链接和特殊文件，避免快照越界读取。
+- 对相对路径、文件内容和可执行位生成目录 SHA-256；同时保存 `SKILL.md` 独立摘要。
+- 快照清单持久化在当前 Task Run 定义中；人工等待恢复和同一 Workflow 内的重试继续使用同一份快照，不会悄悄切换到用户目录中的新版本。
+- 每次 Registry 加载或读取资源时重新校验目录摘要；发现快照内容变化就拒绝继续加载。
+
+脚本资源可根据 `skill-start` 返回的快照目录路径执行；普通文本引用可通过 `skill-resource` 读取。快照随 Execution Workspace 一起保留，删除执行记录时清理。
 
 ### 授权边界
 
-Agent Task 的 `skills` 字段是 Skill Registry 的白名单：
+Agent Task 的 `skills` 字段是 **平台 Skill Registry 的调用白名单**：
 
-- Worker 在每个 ACP turn 开始时解析所选 Skill，并生成路径、简介和 SKILL.md SHA-256 清单。
-- CLI helper 只允许加载本次任务白名单中的 Skill。
-- 后端再次校验 `skill_started` 事件，拒绝非 Agent Task 或未授权 Skill。
-- SKILL.md 在本轮清单生成后发生变化时，helper 拒绝加载与当前清单不一致的内容；跨人工等待轮次的不可变版本快照尚未实现。
+- Worker 只为 Workflow 声明的 Skill 创建快照。
+- CLI helper 只会列出和加载本次任务的快照。
+- 后端将 `skill_started` 的 Skill 名称、SKILL.md 摘要和目录摘要，与数据库中持久化的快照逐项核对；Agent 不能仅通过上报一个任意 SHA-256 就伪造成功调用轨迹。
 
-这属于平台调用约束，不是操作系统安全边界。Agent 在现有 TRAE 沙箱权限内仍可能访问其他文件；真实隔离能力必须单独验证。PoC 不支持动态安装 Skill。
+**这不是操作系统级隔离，也不是 ACP 工具权限边界。** 它约束的是通过 Kestra Lite Registry helper 发起的 Skill 调用，不能阻止 Agent 在现有 ACP 沙箱权限允许的范围内直接读取其他文件、运行其他可访问工具，或绕过 helper。若未来需要强制隔离，必须依赖独立 OS 用户/文件系统沙箱，或 TRAE 提供可验证的独立 Skill 搜索目录配置，不能靠 Prompt 实现。
+
+PoC 不支持动态安装 Skill。真实 TRAE ACP 工具调用、脚本执行和 Windows/Linux 沙箱行为仍需在目标机器上进行实机验收。
 
 ## Workflow Task 定义
 

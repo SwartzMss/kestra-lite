@@ -25,6 +25,8 @@ from orchestrator.api import web as web_module
 from orchestrator.api.execution_view import _duration_text, beijing_time, execution_overview, flow_view
 from orchestrator.storage import store
 from orchestrator.worker import _materialize_inputs, _verify_materialized_inputs, execute, main as worker_main
+from orchestrator.skills import resolve_skill
+from orchestrator.skill_snapshots import create_skill_snapshot
 
 
 def completed_turn(message, session_id="test-session"):
@@ -117,6 +119,14 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual(execution["id"], execution_id)
         return execution
 
+    def prepare_agent_task_snapshot(self, execution, task):
+        skills = [resolve_skill(name) for name in task["definition"]["skills"]]
+        snapshot = create_skill_snapshot(
+            execution["workspace"], task["definition"]["id"], skills
+        )
+        store.set_task_skill_snapshot(execution["id"], task["id"], snapshot)
+        return {item["name"]: item for item in snapshot["skills"]}
+
     def test_agent_task_validates_selected_skill_allowlist(self):
         normalized = store.validate_workflow_tasks([{
             "id": "agent",
@@ -143,6 +153,7 @@ class WorkbenchStoreTests(unittest.TestCase):
         execution = self.create_agent_execution()
         task = store.claim_next_task(execution["id"])
         self.assertEqual(task["definition"]["type"], "agent")
+        skill_snapshots = self.prepare_agent_task_snapshot(execution, task)
         call_ids = []
         for call_id, skill_name in (
             ("survey", "skill-a"), ("architecture", "skill-b"), ("report", "skill-c"),
@@ -150,7 +161,11 @@ class WorkbenchStoreTests(unittest.TestCase):
             call_id_value = store.record_agent_event(execution["id"], {
                 "event": "skill_started", "task_run_id": task["id"],
                 "step_id": call_id, "name": skill_name,
-                "input": {"description": f"{skill_name} description", "sha256": "a" * 64},
+                "input": {
+                    "description": skill_snapshots[skill_name]["description"],
+                    "sha256": skill_snapshots[skill_name]["sha256"],
+                    "tree_sha256": skill_snapshots[skill_name]["tree_sha256"],
+                },
             })
             call_ids.append(call_id_value)
             store.record_agent_event(execution["id"], {
@@ -211,6 +226,29 @@ class WorkbenchStoreTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in seen["allowed_skills"]], [
             "skill-a", "skill-b", "skill-c",
         ])
+        snapshot_root = Path(seen["skill_snapshot"]["root"])
+        self.assertTrue(snapshot_root.is_relative_to(Path(seen["workspace"]) / ".kestra" / "skill-snapshots"))
+        self.assertTrue(all(
+            Path(item["path"]).is_file()
+            and Path(item["path"]).is_relative_to(snapshot_root)
+            and (Path(item["directory"]) / "SKILL.md").is_file()
+            for item in seen["allowed_skills"]
+        ))
+        with store.connection() as db:
+            persisted = db.execute(
+                "SELECT input_json FROM task_runs WHERE id = ?",
+                (seen["task_run_id"],),
+            ).fetchone()
+        self.assertEqual(
+            json.loads(persisted["input_json"])["skill_snapshot"],
+            seen["skill_snapshot"],
+        )
+        # Internal snapshot paths must not leak into browser/API Task Run payloads.
+        public_task = next(
+            row for row in store.get_task_runs(execution["id"])
+            if row["task_type"] == "workflow_task"
+        )
+        self.assertNotIn("skill_snapshot", json.loads(public_task["input_json"]))
         artifacts = store.get_artifacts(execution["id"])
         self.assertTrue(any(Path(item["name"]).name == "agent-result.md" for item in artifacts))
         self.assertEqual(store.get_execution(execution["id"])["status"], "succeeded")
@@ -243,12 +281,17 @@ class WorkbenchStoreTests(unittest.TestCase):
     def test_fail_execution_closes_retried_skill_calls(self):
         execution = self.create_agent_execution(skills=["skill-a"])
         task = store.claim_next_task(execution["id"])
+        skill_snapshot = self.prepare_agent_task_snapshot(execution, task)["skill-a"]
         event = {
             "event": "skill_started",
             "task_run_id": task["id"],
             "step_id": "reused-call-id",
             "name": "skill-a",
-            "input": {"sha256": "a" * 64},
+            "input": {
+                "description": skill_snapshot["description"],
+                "sha256": skill_snapshot["sha256"],
+                "tree_sha256": skill_snapshot["tree_sha256"],
+            },
         }
         store.record_agent_event(execution["id"], event)
         store.record_agent_event(execution["id"], {

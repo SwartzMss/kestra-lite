@@ -10,7 +10,8 @@ from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from orchestrator.skills import resolve_skill
+from orchestrator.output_files import open_source
+from orchestrator.skill_snapshots import verify_skill_entry
 
 
 SKILL_CALL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
@@ -88,9 +89,16 @@ def _allowed_skill_manifest():
             not isinstance(item, dict)
             or not isinstance(item.get("name"), str)
             or not SKILL_CALL_ID.fullmatch(item["name"])
+            or not isinstance(item.get("directory"), str)
             or not isinstance(item.get("path"), str)
             or not isinstance(item.get("sha256"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+            or not isinstance(item.get("tree_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", item["tree_sha256"])
+            or type(item.get("file_count")) is not int
+            or item["file_count"] < 1
+            or type(item.get("total_bytes")) is not int
+            or item["total_bytes"] < 0
             or not isinstance(item.get("description", ""), str)
         ):
             raise ValueError("Agent Task Skill allowlist contains an invalid entry.")
@@ -105,17 +113,15 @@ def _resolve_allowed_skill(name):
     entry = allowed.get(name)
     if entry is None:
         raise ValueError(f"Skill '{name}' is not allowed in this Agent Task.")
-    skill = resolve_skill(name)
-    path = Path(skill["path"]).resolve(strict=True)
-    expected_path = Path(entry["path"]).resolve(strict=True)
-    if path != expected_path:
-        raise ValueError(f"Skill '{name}' path changed after this ACP turn was prepared.")
-    content = path.read_bytes()
-    digest = hashlib.sha256(content).hexdigest()
-    if digest != entry["sha256"]:
-        raise ValueError(f"Skill '{name}' SKILL.md changed after this ACP turn was prepared.")
+    path, digest, _ = verify_skill_entry(entry)
+    directory = Path(entry["directory"])
+    with open_source(directory, path) as stream:
+        content = stream.read(MAX_SKILL_TEXT + 1)
     if len(content) > MAX_SKILL_TEXT:
         raise ValueError(f"Skill '{name}' SKILL.md exceeds the 2 MiB loading limit.")
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError(f"Skill '{name}' SKILL.md changed while it was being loaded.")
+    verify_skill_entry(entry)
     return entry, path, content.decode("utf-8-sig")
 
 
@@ -136,9 +142,11 @@ def _read_skill_resource(name, relative_path):
     path = candidate.resolve(strict=True)
     if not path.is_relative_to(root) or not path.is_file():
         raise ValueError("Skill resource must be a file inside the selected Skill directory.")
-    content = path.read_bytes()
+    with open_source(root, path) as stream:
+        content = stream.read(MAX_SKILL_TEXT + 1)
     if len(content) > MAX_SKILL_TEXT:
         raise ValueError("Skill resource exceeds the 2 MiB reading limit.")
+    verify_skill_entry(entry)
     try:
         return path, content.decode("utf-8-sig")
     except UnicodeError as error:
@@ -232,7 +240,11 @@ def main():
             "event": "skill_started",
             "step_id": args.id,
             "name": args.name,
-            "input": {"description": entry.get("description", ""), "sha256": entry["sha256"]},
+            "input": {
+                "description": entry.get("description", ""),
+                "sha256": entry["sha256"],
+                "tree_sha256": entry["tree_sha256"],
+            },
         }
         result = _post_event(payload)
         if result:

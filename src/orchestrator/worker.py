@@ -15,6 +15,7 @@ from orchestrator.adapters.agents.base import AgentExecutionCancelled
 from orchestrator.adapters.agents.interaction import SkillTurn
 from orchestrator import output_files
 from orchestrator.skills import resolve_skill
+from orchestrator.skill_snapshots import create_skill_snapshot, verify_skill_snapshot
 from orchestrator.storage import store
 
 
@@ -478,17 +479,26 @@ def execute(execution):
                         )
                 task_execution["skill_path"] = skill["path"]
             else:
-                allowed_skills = []
-                for skill_name in definition["skills"]:
-                    skill = resolve_skill(skill_name)
-                    skill_path = Path(skill["path"]).resolve(strict=True)
-                    digest = hashlib.sha256(skill_path.read_bytes()).hexdigest()
-                    allowed_skills.append({
-                        "name": skill_name,
-                        "description": skill["description"][:2000],
-                        "path": str(skill_path),
-                        "sha256": digest,
-                    })
+                skill_snapshot = definition.get("skill_snapshot")
+                if skill_snapshot is None:
+                    source_skills = [
+                        resolve_skill(skill_name) for skill_name in definition["skills"]
+                    ]
+                    skill_snapshot = create_skill_snapshot(
+                        task_execution["workspace"], definition["id"], source_skills
+                    )
+                    skill_snapshot = _retry_sqlite_busy(
+                        lambda: store.set_task_skill_snapshot(
+                            execution_id, task_run_id, skill_snapshot
+                        ),
+                        f"persist Skill snapshot for Task Run #{task_run_id}",
+                    )
+                    definition["skill_snapshot"] = skill_snapshot
+                allowed_skills = verify_skill_snapshot(
+                    task_execution["workspace"], definition["id"],
+                    skill_snapshot, definition["skills"],
+                )
+                task_execution["skill_snapshot"] = skill_snapshot
                 task_execution["allowed_skills"] = allowed_skills
             inputs_path, input_manifest_path = _materialize_inputs(
                 task_execution, task_run_id, task_execution["resolved_inputs"]

@@ -186,6 +186,18 @@ class AgentTaskSkillTests(unittest.TestCase):
         with self.assertRaisesRegex(store.Conflict, "already running"):
             store.record_agent_event(self.execution_id, event)
 
+    def test_skill_invocation_event_must_match_the_persisted_snapshot(self):
+        metadata = dict(self.skill_metadata)
+        metadata["tree_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "does not match the persisted"):
+            store.record_agent_event(self.execution_id, {
+                "event": "skill_started",
+                "task_run_id": self.task["id"],
+                "step_id": "tampered",
+                "name": "skill-a",
+                "input": metadata,
+            })
+
     def test_agent_task_cannot_report_a_skill_outside_its_allowlist(self):
         with self.assertRaisesRegex(ValueError, "not in this Agent Task"):
             store.record_agent_event(self.execution_id, {

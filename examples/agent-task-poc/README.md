@@ -46,4 +46,4 @@ cp -R examples/agent-task-poc/skills/poc-final-report ~/.trae/skills/
 - 三个调用按实际发生顺序显示状态和耗时。
 - 最终产物包含 `poc/01-repo-survey.md`、`poc/02-architecture.md` 和 `poc/agent-result.md`。
 
-Agent 只获得本 Agent Task 配置的 Skill 白名单。Skill 之间共享当前 Task 的 Workspace 和同一个 TRAE ACP Session；Workflow 本身仍由平台调度。
+平台 Registry 只会列出并加载本 Agent Task 配置的 Skill；首次执行时会将完整 Skill 目录快照到 Workspace 的 `.kestra/skill-snapshots/`，后续 ACP 恢复继续使用同一版本。Skill 之间共享当前 Task 的 Workspace 和同一个 TRAE ACP Session；Workflow 本身仍由平台调度。该白名单不是 OS 级隔离，不能限制 ACP 工具直接访问其权限范围内的其他文件。
