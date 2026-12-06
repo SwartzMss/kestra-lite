@@ -931,6 +931,67 @@ class WorkbenchStoreTests(unittest.TestCase):
             ["findings", "summary", "attachments"],
         )
 
+
+    def test_multi_select_outputs_from_one_task_with_same_suffix_get_unique_input_files(self):
+        workspace = self.data_dir / "same-suffix-input-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("same suffix multi input", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [
+                    {"name": "summary", "path": "reports/summary.md"},
+                    {"name": "details", "path": "reports/details.md"},
+                ],
+            },
+            {
+                "id": "report", "skill": "skill-document",
+                "skill_inputs": [{"name": "context", "required": True}],
+                "depends_on": ["collect"],
+                "input_bindings": [
+                    {"input": "context", "from_task": "collect", "output": "summary"},
+                    {"input": "context", "from_task": "collect", "output": "details"},
+                ],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        execution = store.claim()
+        collect = store.claim_next_task(execution_id)
+        archive_dir = store.DATA / "artifacts" / str(execution_id)
+        named_outputs = {}
+        for name, relative, content in (
+            ("summary", "reports/summary.md", "summary content"),
+            ("details", "reports/details.md", "details content"),
+        ):
+            source = workspace / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(content, encoding="utf-8")
+            with output_files.archive_file(workspace, source, archive_dir, relative) as record:
+                artifact_id = store.add_artifacts(execution_id, collect["id"], [record])[0]
+                named_outputs[name] = {
+                    "artifact_id": artifact_id,
+                    "path": relative,
+                    "digest": record[-1].hex(),
+                    "size": record[3],
+                    "task_run_id": collect["id"],
+                }
+        store.complete_task_run(
+            execution_id, collect["id"], "collected", named_outputs=named_outputs
+        )
+        report = store.claim_next_task(execution_id)
+        resolved = report["definition"]["resolved_inputs"]
+        self.assertEqual(len(resolved), 2)
+        self.assertEqual(
+            len({Path(item["target_path"]).name for item in resolved}), 2
+        )
+        inputs_path, manifest_path = _materialize_inputs(execution, report["id"], resolved)
+        materialized = [
+            Path(item["target_path"]).read_text(encoding="utf-8")
+            for item in resolved
+        ]
+        self.assertCountEqual(materialized, ["summary content", "details content"])
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest["inputs"]), 2)
+
     def test_optional_skill_input_can_remain_unbound_with_multiple_candidates(self):
         tasks = [
             {"id": "source-a", "skill": "skill-a",

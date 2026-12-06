@@ -1127,13 +1127,18 @@ def claim_next_task(execution_id):
                 "".join(Path(artifact["name"]).suffixes)
                 or "".join(Path(declaration.get("path", "")).suffixes)
             )
-            multiple_for_input = sum(
-                1 for item in definition.get("input_bindings", [])
+            bindings_for_input = [
+                item for item in definition.get("input_bindings", [])
                 if item["input"] == binding["input"]
-            ) > 1
-            materialized_name = (
-                f"{binding['input']}__{binding['from_task']}" if multiple_for_input else binding["input"]
-            )
+            ]
+            if len(bindings_for_input) > 1:
+                # Distinguish multiple outputs from the same producer even when their
+                # file suffixes match; keep the generated filename short on Windows.
+                binding_key = f"{binding['from_task']}|{binding['output']}"
+                binding_suffix = hashlib.sha256(binding_key.encode("utf-8")).hexdigest()[:12]
+                materialized_name = f"{binding['input']}__{binding_suffix}"
+            else:
+                materialized_name = binding["input"]
             target_path = (
                 Path(execution["workspace"]).resolve() / ".kestra" / "inputs"
                 / f"task-run-{ready['id']}" / f"{materialized_name}{suffix}"
