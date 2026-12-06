@@ -291,7 +291,7 @@ def _ensure_declared_output_artifacts(execution_id, workspace, task_run_id, outp
                 size, digest = output_files.fingerprint(source, path)
         except (FileNotFoundError, IsADirectoryError) as error:
             raise RuntimeError(
-                f"Skill 声明的输出 '{output['name']}' 未生成有效文件：{relative}"
+                f"Task 声明的输出 '{output['name']}' 未生成有效文件：{relative}"
             ) from error
         source_key = os.path.normcase(str(path.relative_to(workspace))).replace(os.sep, "/")
         if any(version["digest"] == digest for version in by_path.get(source_key, [])):
@@ -299,7 +299,7 @@ def _ensure_declared_output_artifacts(execution_id, workspace, task_run_id, outp
         current = (info.st_mtime_ns, size, digest.hex())
         if before.get(relative) == current:
             raise RuntimeError(
-                f"Skill 声明的输出 '{output['name']}' 未在本次 Task Run 中生成或更新：{relative}"
+                f"Task 声明的输出 '{output['name']}' 未在本次 Task Run 中生成或更新：{relative}"
             )
         with output_files.archive_file(
             workspace, path, archive_dir, relative, expected=(size, digest)
@@ -325,7 +325,7 @@ def _named_output_metadata(workspace, task_run_id, outputs):
         relative = output["path"]
         path = workspace / relative
         if not path.is_file() or path.resolve() != path:
-            raise RuntimeError(f"Skill 声明的输出 '{output['name']}' 未生成：{relative}")
+            raise RuntimeError(f"Task 声明的输出 '{output['name']}' 未生成：{relative}")
         with output_files.open_source(workspace, path) as source:
             size, digest = output_files.fingerprint(source, path)
         source_key = os.path.normcase(str(path.relative_to(workspace))).replace(os.sep, "/")
@@ -335,7 +335,7 @@ def _named_output_metadata(workspace, task_run_id, outputs):
         )
         if match is None:
             raise RuntimeError(
-                f"Skill 声明的输出 '{output['name']}' 没有本次 Task Run 的归档版本：{relative}"
+                f"Task 声明的输出 '{output['name']}' 没有本次 Task Run 的归档版本：{relative}"
             )
         result[output["name"]] = {
             "artifact_id": match["artifact_id"],
@@ -444,8 +444,8 @@ def execute(execution):
             "task_run_id": task_run_id,
             "dependency_outputs": definition.get("dependency_outputs", []),
             "resolved_inputs": definition.get("resolved_inputs", []),
-            "skill_inputs": definition.get("skill_inputs", []),
-            "skill_outputs": definition.get("skill_outputs", []),
+            "skill_inputs": definition.get("skill_inputs", definition.get("inputs", [])),
+            "skill_outputs": definition.get("skill_outputs", definition.get("outputs", [])),
             "timeout_seconds": definition.get("timeout_seconds"),
             "revision_feedback": definition.get("revision_feedback", ""),
             "revision_artifacts": definition.get("revision_artifacts", []),
@@ -507,7 +507,7 @@ def execute(execution):
                 task_execution["inputs_path"] = inputs_path
                 task_execution["input_manifest_path"] = input_manifest_path
             adapter = get_agent_adapter(definition["agent"])
-            declared_outputs = definition.get("skill_outputs", [])
+            declared_outputs = task_execution["skill_outputs"]
             patterns = list(dict.fromkeys(
                 [*definition.get("output_files", []), *(item["path"] for item in declared_outputs)]
             ))

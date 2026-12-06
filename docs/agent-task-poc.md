@@ -75,8 +75,15 @@ Agent Task 使用以下定义：
     "poc-architecture-analysis",
     "poc-final-report"
   ],
-  "prompt": "依次使用三个 Skill 完成仓库调研和架构报告。",
-  "output_files": ["poc/*.md"],
+  "prompt": "自主选择 Skill，完成仓库调研和架构报告。",
+  "inputs": [
+    {"name": "source", "required": false}
+  ],
+  "outputs": [
+    {"name": "analysis", "path": "poc/analysis.md"},
+    {"name": "report", "path": "poc/agent-result.md"}
+  ],
+  "output_files": ["poc/*.json"],
   "depends_on": [],
   "timeout_seconds": 1800,
   "interactive": true
@@ -87,8 +94,10 @@ Agent Task 使用以下定义：
 
 - `skills` 必须包含 1–10 个不重复的 Skill 名称。
 - Agent 只能通过 Registry 调用配置的 Skill。
-- `output_files` 是 Agent Task 的最终归档规则。
-- Skill 内部中间文件留在当前 Workspace，不自动成为 Workflow 输出。
+- `inputs` / `outputs` 是 Agent Task 对 Workflow 暴露的具名 I/O 契约。
+- `input_bindings` 从前置 Skill Task 或 Agent Task 的具名输出中选择来源，支持多来源绑定；必需输入必须有可用的前置输出。
+- Agent 的具名输出会在完成时校验、归档，并成为下游 Task 的绑定候选。
+- `output_files` 仍用于收集其他非具名文件；Skill 内部中间文件留在当前 Workspace，不自动成为 Workflow 输出。
 
 ## 上下文与产物
 
@@ -112,10 +121,10 @@ Agent Task
             ├─ 读取前两个文件
             └─ poc/agent-result.md
 
-平台只归档 output_files 匹配的最终文件。
+平台校验并归档声明的具名输出，同时按 output_files 额外收集文件。
 ```
 
-本 PoC 暂不为 Agent Task 增加具名 inputs/outputs 声明，因此其文件可以归档为 Artifact，但还不能像已有 Skill I/O 契约一样，直接作为下游 Task 的具名绑定候选。这个能力留待下一阶段统一设计。
+Agent Task 的具名输入输出与 Skill Task 使用同一套 Artifact、Binding 和完整性校验机制。区别仅在契约来源：Skill Task 从 SKILL.md 读取声明，Agent Task 在 Workflow 定义中声明。
 
 ## 动态执行轨迹
 
@@ -136,7 +145,7 @@ Agent Task
 1. 按照 [示例安装说明](../examples/agent-task-poc/README.md)，安装三个 PoC Skill。
 2. 重启 Web 进程，让 `/skills` 重新扫描。
 3. 新建 Workflow，添加一个 Agent Task。
-4. 选择三个 PoC Skill，设置 Prompt 和 `poc/*.md` 输出规则。
+4. 选择三个 PoC Skill，设置 Prompt、具名输入输出；如有额外交付文件，再配置 `output_files`。
 5. 运行后检查：
    - 三个 Skill 按实际调用顺序出现在执行轨迹中。
    - 每个 Skill 都有 started 和 completed 状态。
@@ -152,7 +161,7 @@ Agent Task
 - TRAE ACP 单 Session 执行。
 - 受控 Skill 列表、加载和资源读取。
 - Skill 调用事件、执行树和摘要。
-- Agent Task 输出文件归档。
+- Agent Task 输出文件归档及具名 I/O 契约。
 - 示例 Skill 和自动化测试。
 
 ### 暂不包含
@@ -161,9 +170,8 @@ Agent Task
 - Skill 动态安装、修改和删除。
 - 并行 Skill 调用。
 - Agent 动态修改 Workflow DAG。
-- Agent Task 的具名输入输出契约及下游绑定。
 - Skill 目录全量不可变快照。
 
 ### 下一阶段建议
 
-先在真实 TRAE ACP 环境跑通本 PoC，重点观察 Skill 工具命令是否稳定可用、权限策略是否允许读取用户级 Skill 目录、动态调用轨迹是否完整。通过后再设计 Agent Task 的具名 I/O 契约和 Skill 版本快照，不提前引入更复杂的 Runtime 抽象。
+下一阶段重点在真实 TRAE ACP 环境验收输入副本读取、声明输出生成和多轮等待恢复；同时保持 Skill 版本快照及权限边界，不引入新的 Runtime 抽象。

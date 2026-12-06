@@ -120,10 +120,19 @@ def _result_contract(execution):
 
 def _io_contract_context(execution):
     inputs = execution.get("resolved_inputs", [])
+    input_definitions = execution.get("skill_inputs", [])
     outputs = execution.get("skill_outputs", [])
-    if not inputs and not outputs:
+    if not inputs and not input_definitions and not outputs:
         return ""
     sections = ["\n\n### 当前 Task 的具名 I/O 契约（每轮适用）"]
+    if input_definitions:
+        supplied = {item.get("input", item["name"]) for item in inputs}
+        sections.append("声明的输入：")
+        sections.extend(
+            f"- {item['name']}（{'必需' if item.get('required', True) else '可选'}）"
+            + ("：已绑定并提供" if item["name"] in supplied else "：未绑定（可选输入）")
+            for item in input_definitions
+        )
     if inputs:
         sections.append("必须读取的具名输入（优先读取这些文件，不要猜测其他上游文件）：")
         sections.extend(
@@ -165,7 +174,7 @@ def _skill_registry_context(execution, helper_command):
 3. 每次调用使用独立且稳定的 ID；skill-start 成功后，严格遵循返回的 SKILL.md。需要引用资源时使用 skill-resource；需要运行 scripts/ 时，以返回的 Skill 目录为基准。
 4. Skill 工作完成后必须调用 skill-complete；失败必须调用 skill-fail。不要把“已加载”误报为“已完成”。
 5. Skill 之间通过当前 Workspace 文件和同一 Agent 上下文传递中间结果。不要创建新的 Workflow Task，不要启动新的 ACP Session，也不要自行修改 Workflow DAG。
-6. 只有 Agent Task 最终声明的输出文件会由平台按 output_files 规则归档；内部中间文件留在 Workspace。
+6. Agent Task 声明的具名输出会由平台校验并归档，其他文件按 output_files 规则收集；内部中间文件留在 Workspace。
 调用事件用于展示真实发生的 Skill 调用，不代表模型内部思考过程，也不代替最终结果校验。
 """
 

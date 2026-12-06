@@ -82,12 +82,16 @@ def _task_io(raw, *, is_output=False):
         "description": "Skill 简介", "output_files": "输出文件", "prompt": "Prompt", "depends_on": "前置依赖",
         "timeout_seconds": "超时", "message": "确认消息", "response": "确认意见",
         "skill_inputs": "Skill 输入声明", "skill_outputs": "Skill 输出声明",
+        "inputs": "Agent 输入声明", "outputs": "Agent 输出声明",
         "input_bindings": "输入绑定",
     }
     if not is_output and value.get("type") == "agent":
         visible = {
             "skills": value.get("skills"),
             "prompt": value.get("prompt") or "未填写",
+            "inputs": value.get("inputs"),
+            "outputs": value.get("outputs"),
+            "input_bindings": value.get("input_bindings"),
             "输出文件": "\n".join(value.get("output_files", [])),
             "depends_on": value.get("depends_on") or "无",
             "timeout_seconds": value.get("timeout_seconds") or "不限时",

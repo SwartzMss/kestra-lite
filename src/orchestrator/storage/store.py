@@ -389,25 +389,25 @@ def _normalize_task_contract(items, task_id, kind):
     if items is None:
         return []
     if not isinstance(items, list):
-        raise ValueError(f"Task '{task_id}' 的 Skill {kind} 必须是列表。")
+        raise ValueError(f"Task '{task_id}' 的 {kind} 必须是列表。")
     result = []
     names = set()
     output_paths = set()
     allowed = {"name", "required"} if kind == "inputs" else {"name", "path"}
     for index, item in enumerate(items):
         if not isinstance(item, dict) or set(item) - allowed:
-            raise ValueError(f"Task '{task_id}' 的 Skill {kind}[{index}] 格式无效。")
+            raise ValueError(f"Task '{task_id}' 的 {kind}[{index}] 格式无效。")
         name = item.get("name")
         if not isinstance(name, str) or not TASK_ID_PATTERN.fullmatch(name.strip()):
-            raise ValueError(f"Task '{task_id}' 的 Skill {kind} 名称格式无效。")
+            raise ValueError(f"Task '{task_id}' 的 {kind} 名称格式无效。")
         name = name.strip()
         if name.endswith(".") or is_windows_reserved_component(name):
             raise ValueError(
-                f"Task '{task_id}' 的 Skill {kind} 名称不能以点结尾或使用 Windows 保留设备名。"
+                f"Task '{task_id}' 的 {kind} 名称不能以点结尾或使用 Windows 保留设备名。"
             )
         name_key = name.casefold() if kind == "inputs" else name
         if name_key in names:
-            raise ValueError(f"Task '{task_id}' 的 Skill {kind} 存在重复名称：{name}")
+            raise ValueError(f"Task '{task_id}' 的 {kind} 存在重复名称：{name}")
         names.add(name_key)
         if kind == "inputs":
             required = item.get("required", True)
@@ -439,10 +439,33 @@ def _normalize_task_contract(items, task_id, kind):
                 for existing in output_paths
             ):
                 raise ValueError(
-                    f"Task '{task_id}' 的 Skill outputs 路径冲突或存在父子路径重叠：{normalized_path}"
+                    f"Task '{task_id}' 的 Task outputs 路径冲突或存在父子路径重叠：{normalized_path}"
                 )
             output_paths.add(path_key)
             result.append({"name": name, "path": normalized_path})
+    return result
+
+
+
+def _normalize_input_bindings(raw_bindings, task_id):
+    if not isinstance(raw_bindings, list):
+        raise ValueError(f"Task '{task_id}' 的 input_bindings 必须是列表。")
+    result = []
+    seen = set()
+    for binding in raw_bindings:
+        if (not isinstance(binding, dict) or set(binding) != {"input", "from_task", "output"}
+                or not all(isinstance(binding.get(key), str) for key in ("input", "from_task", "output"))):
+            raise ValueError(f"Task '{task_id}' 的 input binding 格式无效。")
+        input_name = binding["input"].strip()
+        source_id = binding["from_task"].strip()
+        output_name = binding["output"].strip()
+        if not all(TASK_ID_PATTERN.fullmatch(value) for value in (input_name, source_id, output_name)):
+            raise ValueError(f"Task '{task_id}' 的 input binding 名称或来源格式无效。")
+        key = (input_name, source_id, output_name)
+        if key in seen:
+            raise ValueError(f"Task '{task_id}' 的 input '{input_name}' 包含重复来源。")
+        seen.add(key)
+        result.append({"input": input_name, "from_task": source_id, "output": output_name})
     return result
 
 
@@ -469,16 +492,20 @@ def _input_candidates(task, input_name, by_id, ancestor_cache):
         if producer_id not in ancestors:
             continue
         producer = by_id[producer_id]
-        if producer["type"] != "skill":
+        if producer["type"] == "skill":
+            outputs = producer.get("skill_outputs", [])
+        elif producer["type"] == "agent":
+            outputs = producer.get("outputs", [])
+        else:
             continue
-        for output in producer.get("skill_outputs", []):
+        for output in outputs:
             approvals = [
                 ancestor_id for ancestor_id in by_id
                 if ancestor_id in ancestors
                 and by_id[ancestor_id]["type"] == "approval"
                 and by_id[ancestor_id]["depends_on"] == [producer_id]
             ]
-            # Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
+            # Approval Tasks proxy outputs from their direct Skill or Agent dependency.
             for source_id in approvals or [producer_id]:
                 candidate = {"input": input_name, "from_task": source_id, "output": output["name"]}
                 if candidate not in candidates:
@@ -498,7 +525,7 @@ def validate_workflow_tasks(tasks):
         unknown_fields = set(raw) - {
             "id", "name", "skill", "agent", "prompt", "depends_on", "timeout_seconds",
             "output_files", "type", "message", "interactive", "skill_inputs",
-            "skill_outputs", "input_bindings", "skills",
+            "skill_outputs", "input_bindings", "skills", "inputs", "outputs",
         }
         if unknown_fields:
             raise ValueError(
@@ -521,7 +548,7 @@ def validate_workflow_tasks(tasks):
         if kind == "approval":
             if set(raw) & {
                 "skill", "agent", "prompt", "timeout_seconds", "output_files", "interactive",
-                "skill_inputs", "skill_outputs", "input_bindings", "skills",
+                "skill_inputs", "skill_outputs", "input_bindings", "skills", "inputs", "outputs",
             }:
                 raise ValueError(f"Approval '{task_id}' 不接受 Agent 执行字段。")
             dependencies = raw.get("depends_on")
@@ -535,8 +562,8 @@ def validate_workflow_tasks(tasks):
                                "depends_on": dependencies, "message": message})
             continue
         if kind == "agent":
-            if set(raw) & {"skill", "skill_inputs", "skill_outputs", "input_bindings", "message"}:
-                raise ValueError(f"Agent Task '{task_id}' 不接受单 Skill、Approval 消息或 Skill I/O 绑定字段。")
+            if set(raw) & {"skill", "skill_inputs", "skill_outputs", "message"}:
+                raise ValueError(f"Agent Task '{task_id}' 不接受单 Skill、Approval 消息或 Skill 声明字段。")
             raw_skills = raw.get("skills")
             raw_agent = raw.get("agent", "trae")
             raw_prompt = raw.get("prompt", "")
@@ -578,6 +605,9 @@ def validate_workflow_tasks(tasks):
             ):
                 raise ValueError(f"Agent Task '{task_id}' 的 timeout_seconds 必须是 1 到 86400 的整数。")
             output_files = validate_patterns(raw.get("output_files", []))
+            inputs = _normalize_task_contract(raw.get("inputs", []), task_id, "inputs")
+            outputs = _normalize_task_contract(raw.get("outputs", []), task_id, "outputs")
+            input_bindings = _normalize_input_bindings(raw.get("input_bindings", []), task_id)
             normalized.append({
                 "id": task_id,
                 "name": name,
@@ -586,6 +616,9 @@ def validate_workflow_tasks(tasks):
                 "skills": skills,
                 "prompt": prompt,
                 "interactive": True,
+                **({"inputs": inputs} if inputs else {}),
+                **({"outputs": outputs} if outputs else {}),
+                **({"input_bindings": input_bindings} if input_bindings else {}),
                 **({"output_files": output_files} if output_files else {}),
                 "depends_on": depends_on,
                 "timeout_seconds": timeout_seconds,
@@ -593,6 +626,8 @@ def validate_workflow_tasks(tasks):
             continue
         if "skills" in raw:
             raise ValueError(f"Skill Task '{task_id}' 不接受 Agent Task 的 skills 字段。")
+        if "inputs" in raw or "outputs" in raw:
+            raise ValueError(f"Skill Task '{task_id}' 的 I/O 契约必须来自 SKILL.md，不接受 Workflow inputs/outputs。")
         if "message" in raw:
             raise ValueError(f"Task '{task_id}' 的 message 仅用于 approval。")
         raw_skill = raw.get("skill")
@@ -634,27 +669,7 @@ def validate_workflow_tasks(tasks):
         output_files = validate_patterns(raw.get("output_files", []))
         skill_inputs = _normalize_task_contract(raw.get("skill_inputs", []), task_id, "inputs")
         skill_outputs = _normalize_task_contract(raw.get("skill_outputs", []), task_id, "outputs")
-        raw_bindings = raw.get("input_bindings", [])
-        if not isinstance(raw_bindings, list):
-            raise ValueError(f"Task '{task_id}' 的 input_bindings 必须是列表。")
-        input_bindings = []
-        bound_inputs = set()
-        for binding in raw_bindings:
-            if (not isinstance(binding, dict) or set(binding) != {"input", "from_task", "output"}
-                    or not all(isinstance(binding.get(key), str) for key in ("input", "from_task", "output"))):
-                raise ValueError(f"Task '{task_id}' 的 input binding 格式无效。")
-            input_name = binding["input"].strip()
-            source_id = binding["from_task"].strip()
-            output_name = binding["output"].strip()
-            if not all(TASK_ID_PATTERN.fullmatch(value) for value in (input_name, source_id, output_name)):
-                raise ValueError(f"Task '{task_id}' 的 input binding 名称或来源格式无效。")
-            binding_key = (input_name, source_id, output_name)
-            if binding_key in bound_inputs:
-                raise ValueError(f"Task '{task_id}' 的 input '{input_name}' 包含重复来源。")
-            bound_inputs.add(binding_key)
-            input_bindings.append({
-                "input": input_name, "from_task": source_id, "output": output_name,
-            })
+        input_bindings = _normalize_input_bindings(raw.get("input_bindings", []), task_id)
         normalized.append({
             "id": task_id,
             "name": name,
@@ -697,13 +712,17 @@ def validate_workflow_tasks(tasks):
 
     ancestor_cache = {}
     for task in normalized:
-        if task["type"] != "skill":
+        if task["type"] == "skill":
+            input_definitions = task.get("skill_inputs", [])
+        elif task["type"] == "agent":
+            input_definitions = task.get("inputs", [])
+        else:
             continue
-        if not task.get("skill_inputs"):
+        if not input_definitions:
             if task.get("input_bindings"):
-                raise ValueError(f"Task '{task['id']}' 没有声明 Skill 输入，不能配置 input_bindings。")
+                raise ValueError(f"Task '{task['id']}' 没有声明输入，不能配置 input_bindings。")
             continue
-        declared = {item["name"]: item for item in task["skill_inputs"]}
+        declared = {item["name"]: item for item in input_definitions}
         bindings = {}
         for item in task.get("input_bindings", []):
             bindings.setdefault(item["input"], []).append(item)
@@ -739,6 +758,8 @@ def validate_workflow_tasks(tasks):
             task["input_bindings"] = resolved
         else:
             task.pop("input_bindings", None)
+    return normalized
+
     return normalized
 
 def _workflow_definition(name, tasks):
@@ -1106,13 +1127,18 @@ def claim_next_task(execution_id):
                 "".join(Path(artifact["name"]).suffixes)
                 or "".join(Path(declaration.get("path", "")).suffixes)
             )
-            multiple_for_input = sum(
-                1 for item in definition.get("input_bindings", [])
+            bindings_for_input = [
+                item for item in definition.get("input_bindings", [])
                 if item["input"] == binding["input"]
-            ) > 1
-            materialized_name = (
-                f"{binding['input']}__{binding['from_task']}" if multiple_for_input else binding["input"]
-            )
+            ]
+            if len(bindings_for_input) > 1:
+                # Distinguish multiple outputs from the same producer even when their
+                # file suffixes match; keep the generated filename short on Windows.
+                binding_key = f"{binding['from_task']}|{binding['output']}"
+                binding_suffix = hashlib.sha256(binding_key.encode("utf-8")).hexdigest()[:12]
+                materialized_name = f"{binding['input']}__{binding_suffix}"
+            else:
+                materialized_name = binding["input"]
             target_path = (
                 Path(execution["workspace"]).resolve() / ".kestra" / "inputs"
                 / f"task-run-{ready['id']}" / f"{materialized_name}{suffix}"
