@@ -1181,11 +1181,11 @@ metadata:
         response = web_module.skill_checks_page(Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []}))
         self.assertEqual(response.template.name, "skills.html")
         self.assertEqual(response.context["total"], len(web_module.validate_skills()))
-        self.assertIn("重新执行静态检查", response.body.decode("utf-8"))
+        self.assertIn("当前 Skill", response.body.decode("utf-8"))
         self.assertEqual(web_module.skill_checks_api()["skills"], web_module.validate_skills())
 
     def test_skill_inspector_selects_search_matches_and_keeps_old_review_links(self):
-        request = Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []})
+        request = Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": [], "query_string": b""})
         skills = [
             {"name": name, "status": "passed", "inputs": [], "outputs": [], "findings": []}
             for name in ("search-demo", "document-demo")
@@ -1202,7 +1202,7 @@ metadata:
             self.assertEqual(historical.context["view"], "review")
 
     def test_skill_inspector_opens_latest_review_and_pages_saved_history(self):
-        request = Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": []})
+        request = Request({"type": "http", "method": "GET", "path": "/skill-checks", "headers": [], "query_string": b""})
         skill = {"name": "demo-skill", "status": "passed", "inputs": [], "outputs": [], "findings": []}
         for index in range(12):
             review_id = f"saved-review-{index}"
@@ -1211,13 +1211,45 @@ metadata:
         with patch.object(web_module, "validate_skills", return_value=[skill]):
             checks = web_module.skill_checks_page(request)
             self.assertIn("查看最近审查", checks.body.decode("utf-8"))
+            self.assertIn('aria-label="重新检查 demo-skill"', checks.body.decode("utf-8"))
             self.assertIsNone(checks.context["review"])
             latest = web_module.skill_checks_page(request, view="review")
+            self.assertNotIn('aria-label="重新检查 demo-skill"', latest.body.decode("utf-8"))
             self.assertEqual(latest.context["review"]["id"], "saved-review-11")
             self.assertTrue(latest.context["has_more_reviews"])
             older = web_module.skill_checks_page(request, review_id="saved-review-0", review_page=2)
             self.assertEqual([item["id"] for item in older.context["review_history"]], ["saved-review-1", "saved-review-0"])
             self.assertEqual(older.context["review"]["id"], "saved-review-0")
+
+    def test_skill_review_bulk_deletion_validates_entire_selection(self):
+        from fastapi import HTTPException
+
+        first, second, active, foreign = ("1" * 32, "2" * 32, "3" * 32, "4" * 32)
+        for review_id, scope in [
+            (first, "demo-skill"), (second, "demo-skill"),
+            (active, "demo-skill"), (foreign, "skill-lab:other"),
+        ]:
+            store.create_skill_review(review_id, scope, "SKILL.md")
+            if review_id != active:
+                store.fail_skill_review(review_id, "example result")
+        workspace = self.data_dir / "skill-reviews" / f"{first}-snapshot"
+        workspace.mkdir(parents=True)
+
+        for invalid_id, expected_status in [(active, 409), (foreign, 404)]:
+            with self.assertRaises(HTTPException) as error:
+                web_module.delete_skill_ai_reviews(web_module.CSRF, "demo-skill", [first, invalid_id], "")
+            self.assertEqual(error.exception.status_code, expected_status)
+            self.assertIsNotNone(store.get_skill_review(first))
+            self.assertTrue(workspace.is_dir())
+
+        response = web_module.delete_skill_ai_reviews(web_module.CSRF, "demo-skill", [first, second], "")
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("report=history", response.headers["location"])
+        self.assertIsNone(store.get_skill_review(first))
+        self.assertIsNone(store.get_skill_review(second))
+        self.assertFalse(workspace.exists())
+        self.assertIsNotNone(store.get_skill_review(active))
+        self.assertIsNotNone(store.get_skill_review(foreign))
 
     def test_workflow_rejects_windows_path_aliases_in_skill_contracts(self):
         invalid_definitions = [

@@ -147,7 +147,7 @@ async def _request(awaitable, *, should_cancel, deadline, proc, client, stderr_t
 
 async def run_turn(command, *, workspace, env, prompt, expected_session, interactive,
                    should_cancel, timeout_seconds, on_output,
-                   sandbox="read-only", permission_mode="default"):
+                   sandbox="read-only", permission_mode="default", embedded_sources_only=False):
     """Run one prompt; session/load is required for durable human waits."""
     client = KestraClient(on_output, sandbox=sandbox, permission_mode=permission_mode)
     deadline = time.monotonic() + timeout_seconds if timeout_seconds else None
@@ -183,7 +183,16 @@ async def run_turn(command, *, workspace, env, prompt, expected_session, interac
                                             mcp_servers=[]), setup=True)
             client.emit("agent.session.loaded", session_id=expected_session)
         else:
-            result = await request(conn.new_session(cwd=workspace, mcp_servers=[]), setup=True)
+            session_options = {}
+            if embedded_sources_only:
+                metadata = capabilities.get("_meta") or {}
+                trae = metadata.get("trae")
+                options = trae.get("options") if isinstance(trae, dict) else None
+                if isinstance(options, dict):
+                    session_options = {name: [] for name in ("skills", "mcpServers") if name in options}
+            result = await request(
+                conn.new_session(cwd=workspace, mcp_servers=[], **session_options), setup=True,
+            )
             client.session_id = validate_session_id(result.session_id)
             client.emit("agent.session.created", session_id=client.session_id)
         client.phase = "prompt"
@@ -200,6 +209,8 @@ async def run_turn(command, *, workspace, env, prompt, expected_session, interac
         if client.permission_denied:
             # TRAE may report a denied tool-permission request as "cancelled".
             # Surface the actionable cause before interpreting the stop reason.
+            if embedded_sources_only:
+                raise RuntimeError("TRAE 在只读审查中尝试调用额外工具，审查已停止。请重新发起审查；如果再次发生，请切换审查模型。")
             raise RuntimeError("TRAE ACP 请求了额外工具授权，平台已拒绝；请检查权限与工作区配置。")
         if result.stop_reason != "end_turn":
             raise RuntimeError(f"ACP prompt stopped without completion: {result.stop_reason}")

@@ -175,8 +175,8 @@ def list_skill_names(*, home=None):
     return sorted(names, key=str.casefold)
 
 
-def resolve_skill(skill_name, *, home=None):
-    """Resolve a Skill from user-level TRAE / Agent Skills directories."""
+def find_installed_skill_path(skill_name, *, home=None):
+    """Resolve an installed Skill entry point before parsing its contents."""
     if not isinstance(skill_name, str) or not SKILL_NAME_RE.fullmatch(skill_name):
         raise ValueError("Skill name has an invalid format.")
     attempted = []
@@ -197,25 +197,30 @@ def resolve_skill(skill_name, *, home=None):
             continue
         if path.parent != skill_root:
             raise ValueError(f"Skill '{skill_name}' SKILL.md must be inside its Skill directory.")
-        try:
-            markdown = path.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeError) as error:
-            raise ValueError(f"无法读取 Skill {skill_name} 的 SKILL.md。") from error
-        frontmatter = _parse_frontmatter(markdown, skill_name)
-        description = frontmatter.get("description", "")
-        if description is None:
-            description = ""
-        if not isinstance(description, str):
-            raise ValueError(f"Skill '{skill_name}' 的 description 必须是字符串。")
-        contract = parse_skill_contract(markdown, skill_name)
-        return {
-            "name": skill_name,
-            "path": str(path),
-            "description": description.strip(),
-            **contract,
-        }
+        return path
     locations = "\n".join(f"- {path}" for path in attempted)
     raise SkillNotFound(f"Skill '{skill_name}' was not found. Checked:\n{locations}")
+
+
+def resolve_skill(skill_name, *, home=None):
+    """Resolve a Skill from user-level TRAE / Agent Skills directories."""
+    path = find_installed_skill_path(skill_name, home=home)
+    try:
+        markdown = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        raise ValueError(f"无法读取 Skill {skill_name} 的 SKILL.md。") from error
+    frontmatter = _parse_frontmatter(markdown, skill_name)
+    description = frontmatter.get("description", "")
+    if description is None:
+        description = ""
+    if not isinstance(description, str):
+        raise ValueError(f"Skill '{skill_name}' 的 description 必须是字符串。")
+    return {
+        "name": skill_name,
+        "path": str(path),
+        "description": description.strip(),
+        **parse_skill_contract(markdown, skill_name),
+    }
 
 
 def list_skill_definitions(*, home=None):

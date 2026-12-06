@@ -5,10 +5,11 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from fastapi import HTTPException
 from starlette.requests import Request
 from unittest.mock import patch
 
-from orchestrator import skill_lab
+from orchestrator import skill_lab, skill_review
 from orchestrator.api import web
 from orchestrator.storage import store
 
@@ -102,6 +103,83 @@ class SkillLabTests(unittest.TestCase):
         detail = skill_lab.get_session_detail(session["session_id"])
         self.assertEqual(detail["validation"]["status"], "passed")
         self.assertIsNone(detail["review"])
+
+    def test_installed_skill_copy_can_inspect_an_invalid_contract(self):
+        installed = self.root / ".trae" / "skills" / "demo-skill"
+        (installed / "references").mkdir(parents=True)
+        invalid_skill = SKILL.replace(
+            "\n---\n# Demo Skill", "\nmetadata:\n  kestra_lite:\n    inputs: invalid\n---\n# Demo Skill",
+        )
+        (installed / "SKILL.md").write_text(invalid_skill, encoding="utf-8")
+        (installed / "references" / "guide.md").write_text("# Guide", encoding="utf-8")
+        (installed / ".env").write_text("LOCAL_ONLY=1", encoding="utf-8")
+        review_id = "installed-old-review"
+        store.create_skill_review(review_id, "demo-skill", str(installed / "SKILL.md"))
+
+        with patch("orchestrator.skills.Path.home", return_value=self.root):
+            with self.assertRaises(HTTPException) as pending:
+                web.create_skill_optimization_copy("demo-skill", web.CSRF, review_id)
+            self.assertEqual(pending.exception.status_code, 409)
+            self.assertEqual(skill_lab.get_dashboard()["sessions"], [])
+            store.start_skill_review(review_id)
+            store.finish_skill_review(review_id, {"summary": "Older review"})
+            response = web.create_skill_optimization_copy("demo-skill", web.CSRF, review_id)
+
+        self.assertEqual(response.status_code, 303)
+        session_id = response.headers["location"].rsplit("/", 1)[-1]
+        detail = skill_lab.get_session_detail(session_id)
+        working = self.root / "skill-lab" / session_id / "working" / "demo-skill"
+        self.assertEqual(detail["validation"]["status"], "failed")
+        self.assertIsNone(detail["review"])
+        self.assertEqual((working / "references" / "guide.md").read_text(encoding="utf-8"), "# Guide")
+        self.assertFalse((working / ".env").exists())
+        (working / "SKILL.md").write_text(SKILL, encoding="utf-8")
+        self.assertEqual((installed / "SKILL.md").read_text(encoding="utf-8"), invalid_skill)
+
+    def test_installed_suite_copy_opens_the_selected_skill(self):
+        installed = self.root / ".trae" / "skills" / "demo-skill"
+        child = installed / "child"
+        child.mkdir(parents=True)
+        (installed / "SKILL.md").write_text(SKILL, encoding="utf-8")
+        (child / "SKILL.md").write_text(SKILL.replace("demo-skill", "child"), encoding="utf-8")
+        review_id = "installed-suite-review"
+        store.create_skill_review(review_id, "demo-skill", str(installed / "SKILL.md"))
+        store.start_skill_review(review_id)
+        store.finish_skill_review(review_id, {"summary": "Suite source", "source_digest": skill_review.source_digest(installed)})
+
+        with patch("orchestrator.skills.Path.home", return_value=self.root):
+            response = web.create_skill_optimization_copy("demo-skill", web.CSRF, review_id)
+
+        location, query = response.headers["location"].split("?")
+        self.assertEqual(query, "skill=demo-skill")
+        session_id = location.rsplit("/", 1)[-1]
+        suite = skill_lab.get_session_detail(session_id)["suite_entries"]
+        self.assertEqual({item["name"] for item in suite}, {"demo-skill", "child"})
+        self.assertTrue(all(item["review"] is None for item in suite))
+
+    def test_installed_copy_reuses_a_report_only_for_matching_files(self):
+        installed = self.root / ".trae" / "skills" / "demo-skill"
+        (installed / "references").mkdir(parents=True)
+        entry = installed / "SKILL.md"
+        entry.write_text(SKILL, encoding="utf-8")
+        (installed / "references" / "guide.md").write_text("# Guide", encoding="utf-8")
+        review_id = "installed-current-review"
+        store.create_skill_review(review_id, "demo-skill", str(entry))
+        store.start_skill_review(review_id)
+        store.finish_skill_review(review_id, {"summary": "Report", "source_digest": skill_review.source_digest(installed)})
+
+        with patch("orchestrator.skills.Path.home", return_value=self.root):
+            matching = web.create_skill_optimization_copy("demo-skill", web.CSRF, review_id)
+            entry.write_text(SKILL + "\nUpdated.", encoding="utf-8")
+            changed = web.create_skill_optimization_copy("demo-skill", web.CSRF, review_id)
+
+        first_id = matching.headers["location"].rsplit("/", 1)[-1]
+        first = skill_lab.get_session_detail(first_id)
+        self.assertTrue(first["review_is_current"])
+        self.assertNotEqual(first["review"]["id"], review_id)
+        self.assertEqual(first["review"]["result"]["summary"], "Report")
+        second_id = changed.headers["location"].rsplit("/", 1)[-1]
+        self.assertIsNone(skill_lab.get_session_detail(second_id)["review"])
 
     def test_session_storage_reports_directory_breakdown_and_review_workspace(self):
         session = self.import_demo()
@@ -773,7 +851,7 @@ class SkillLabTests(unittest.TestCase):
             "type": "http", "method": "GET", "path": "/skill-lab", "headers": [],
         })
         listing = web.skill_lab_page(request)
-        self.assertIn("Skill Lab", listing.body.decode("utf-8"))
+        self.assertIn("Skill 检测", listing.body.decode("utf-8"))
         self.assertIn("导入 Skill 安装包", listing.body.decode("utf-8"))
         self.assertIn("存储统计", listing.body.decode("utf-8"))
         self.assertIn("当前占用", listing.body.decode("utf-8"))

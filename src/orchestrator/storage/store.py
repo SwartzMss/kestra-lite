@@ -2745,15 +2745,30 @@ def list_skill_reviews(skill_name, limit=5, *, offset=0):
     return results
 
 
-def delete_installed_skill_review(review_id, skill_name):
+def copy_completed_skill_review(review_id, skill_name, copy_id, copy_scope, copy_path):
+    """Give a Lab copy its own report record with the original review timestamps."""
     with connection(write=True) as db:
         return db.execute(
-            """DELETE FROM skill_reviews
-               WHERE id = ? AND skill_name = ?
-                 AND skill_name NOT LIKE 'skill-lab:%'
-                 AND status IN ('succeeded', 'failed')""",
-            (review_id, skill_name),
+            """INSERT INTO skill_reviews
+                   (id, skill_name, skill_path, status, result_json, created_at, started_at, ended_at)
+               SELECT ?, ?, ?, status, result_json, created_at, started_at, ended_at
+               FROM skill_reviews WHERE id = ? AND skill_name = ? AND status = 'succeeded'""",
+            (copy_id, copy_scope, copy_path, review_id, skill_name),
         ).rowcount == 1
+
+
+def delete_installed_skill_reviews(review_ids, skill_name):
+    ids = tuple(dict.fromkeys(review_ids))
+    if not ids or skill_name.casefold().startswith("skill-lab:"):
+        return False
+    placeholders = ",".join("?" for _ in ids)
+    predicate = f"skill_name = ? AND status IN ('succeeded', 'failed') AND id IN ({placeholders})"
+    params = (skill_name, *ids)
+    with connection(write=True) as db:
+        if db.execute(f"SELECT COUNT(*) FROM skill_reviews WHERE {predicate}", params).fetchone()[0] != len(ids):
+            return False
+        db.execute(f"DELETE FROM skill_reviews WHERE {predicate}", params)
+    return True
 
 
 def skill_review_ids_if_idle(skill_name):

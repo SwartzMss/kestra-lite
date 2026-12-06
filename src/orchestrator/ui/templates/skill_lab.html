@@ -1,16 +1,14 @@
 {% extends "base.html" %}
-{% block title %}Skill Lab · Kestra Lite{% endblock %}
+{% block title %}Skill 检测 · Kestra Lite{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/skill-inspector.css?v=4">
-<link rel="stylesheet" href="/static/skill-lab.css?v=suite-workspace-1">
+<link rel="stylesheet" href="/static/skill-inspector.css?v=15">
+<link rel="stylesheet" href="/static/skill-lab.css?v=skills-home-3">
 {% if session and session.package_type == "suite" %}<script src="/static/skill-lab-suite.js?v=1" defer></script>{% endif %}
 {% endblock %}
 {% block actions %}
 {% if session %}
 <a class="button ghost" href="/skill-lab">{{ icon('folder') }} 全部会话</a>
 <a class="button primary" href="/skill-lab/{{ session.session_id }}/export">{{ icon('download') }} 导出 ZIP</a>
-{% else %}
-<a class="button ghost" href="/skill-checks">{{ icon('check') }} 已安装 Skill 检查</a>
 {% endif %}
 {% endblock %}
 {% block content %}
@@ -60,10 +58,28 @@
           <p>将永久删除本次导入的原始包、工作副本、导出 ZIP 和 AI Review 历史。不会影响已安装 Skill 或其他会话。</p>
           <form method="post" action="/skill-lab/{{ session.session_id }}/delete">
             <input type="hidden" name="token" value="{{ csrf }}">
+            <button type="button" class="ghost" data-cancel-delete>取消</button>
             <button type="submit" class="danger">确认永久删除</button>
           </form>
         </div>
       </details>
+      <script>
+      (() => {
+        const cancel = document.querySelector("[data-cancel-delete]");
+        const disclosure = cancel.closest("details");
+        function close() {
+          disclosure.open = false;
+          disclosure.querySelector("summary").focus();
+        }
+        cancel.addEventListener("click", close);
+        disclosure.addEventListener("keydown", event => {
+          if (event.key === "Escape" && disclosure.open) {
+            event.preventDefault();
+            close();
+          }
+        });
+      })();
+      </script>
       {% else %}
       <span class="muted lab-delete-unavailable">任务进行中，暂不可删除</span>
       {% endif %}
@@ -391,7 +407,7 @@
 
   <div class="lab-footer-note">
     <span>{{ icon('shield') }} 原始包只读 · 优化在隔离副本中进行 · 不执行 Skill 脚本</span>
-    <a href="/skill-lab">返回 Skill Lab</a>
+    <a href="/skill-lab">返回 Skill 检测</a>
   </div>
 
   {% if optimizer and optimizer.status in ["queued", "running"] %}
@@ -448,20 +464,35 @@
   </script>
   {% endif %}
   {% else %}
-  <header class="workbench-heading lab-heading">
-    <div>
-      <p class="eyebrow">SKILL WORKBENCH</p>
-      <h1>Skill Lab</h1>
-      <p class="muted">导入外部 Skill 包，进行静态检查、AI 审查和安全优化。</p>
-    </div>
-    <span class="state succeeded"><span class="state-dot"></span>本地离线导入</span>
-  </header>
-
-  <div class="lab-import-grid">
+  {% set workspace_title = "Skill 检测" %}
+  {% set workspace_description = "检测导入的 ZIP 或已安装 Skill 的副本，审查后生成优化方案。" %}
+  {% include "skill_workspace_header.html" %}
+  <div class="lab-home-layout">
+    <section class="surface lab-session-list" aria-labelledby="lab-recent-title">
+      <div class="lab-panel-heading">
+        <h2 id="lab-recent-title">最近会话</h2>
+        <div class="lab-session-meta muted" aria-label="存储统计">
+          <span>当前会话 <strong>{{ storage.session_count }}</strong></span>
+          <span>当前占用 <strong>{{ storage.active_label }}</strong></span>
+        </div>
+      </div>
+      {% if sessions %}
+      <div class="lab-session-grid">
+        {% for item in sessions %}
+        <a class="lab-session-item" href="/skill-lab/{{ item.session_id }}">
+          <span class="inspector-skill-icon">{{ icon('terminal') }}</span>
+          <span class="lab-session-item-main"><strong>{{ item.skill_name }}</strong><small class="muted">{{ item.source_filename }} · {{ item.created_at|beijing_time }} · 占用 {{ item.storage_label }}</small></span>
+          <span class="lab-session-item-status">{{ {'queued':'优化排队中','running':'正在优化','succeeded':'已有优化方案','partial':'部分完成','failed':'优化失败'}.get(item.optimization_status, '已导入') }}</span>
+        </a>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="lab-empty"><strong>还没有导入记录</strong><p>导入 ZIP 或从已安装的 Skill 创建优化副本。</p></div>
+      {% endif %}
+    </section>
     <section class="surface lab-import-card">
-      <div class="lab-import-icon">{{ icon('file') }}</div>
       <h2>导入 Skill 安装包</h2>
-      <p class="muted">上传单个 Skill 或包含多个 SKILL.md 的 Skill 套件 ZIP。套件会作为一个会话导入，并保留完整目录结构。</p>
+      <p class="muted">支持单个 Skill 或包含多个 SKILL.md 的套件 ZIP。</p>
       <form method="post" action="/skill-lab/import" enctype="multipart/form-data" class="lab-upload-form">
         <input type="hidden" name="token" value="{{ csrf }}">
         <label for="skill-package">Skill ZIP 文件</label>
@@ -469,55 +500,12 @@
         <small class="muted">最多 20 MiB；解压后最多 500 个文件、总计 10 MiB、单文件 1 MiB。</small>
         <button type="submit" class="primary">{{ icon('download') }} 导入并检查</button>
       </form>
-    </section>
-    <section class="surface lab-how-card">
-      <h2>处理流程</h2>
-      <ol>
-        <li><strong>导入与隔离</strong><span>支持单 Skill 或多 Skill 套件；原始包只读，创建完整目录副本。</span></li>
-        <li><strong>静态检查</strong><span>逐个检查套件中的 SKILL.md、资源引用和 I/O 契约。</span></li>
-        <li><strong>AI Review</strong><span>单 Skill 或套件中的单个 Skill 均可使用 TRAE ACP 独立审查。</span></li>
-        <li><strong>优化提案</strong><span>生成文件级 Diff，人工确认后应用。</span></li>
-        <li><strong>重新检查与导出</strong><span>检查修改后的副本，导出新的 ZIP。</span></li>
-      </ol>
-      <p class="lab-security-note">{{ icon('shield') }} ZIP 解压会拒绝路径穿越、符号链接、特殊文件和异常压缩包。目标脚本不会被执行。</p>
+      <details class="lab-import-help">
+        <summary>导入后的处理流程</summary>
+        <p>导入后先查看静态检查，再发起 AI 审查。审查成功后可生成优化方案，查看文件差异并确认应用到副本，最后导出 ZIP。</p>
+      </details>
     </section>
   </div>
-
-  <section class="lab-storage-dashboard" aria-label="Skill Lab 存储统计">
-    <div class="lab-panel-heading">
-      <div>
-        <h2>存储统计</h2>
-        <p class="muted">统计当前会话目录及关联的 AI Review 临时文件。</p>
-      </div>
-    </div>
-    <div class="lab-storage-overview">
-      <div class="surface lab-storage-stat">
-        <span>当前会话</span>
-        <strong>{{ storage.session_count }}</strong>
-      </div>
-      <div class="surface lab-storage-stat">
-        <span>当前占用</span>
-        <strong>{{ storage.active_label }}</strong>
-      </div>
-    </div>
-  </section>
-
-  <section class="lab-session-list">
-    <div class="lab-panel-heading"><div><h2>最近导入</h2><p class="muted">会话不会自动过期；可在详情页删除，并一并清理相关文件和审查历史。</p></div></div>
-    {% if sessions %}
-    <div class="lab-session-grid">
-      {% for item in sessions %}
-      <a class="surface lab-session-item" href="/skill-lab/{{ item.session_id }}">
-        <span class="inspector-skill-icon">{{ icon('terminal') }}</span>
-        <span class="lab-session-item-main"><strong>{{ item.skill_name }}</strong><small class="muted">{{ item.source_filename }} · {{ item.created_at|beijing_time }} · 占用 {{ item.storage_label }}</small></span>
-        <span class="lab-session-item-status">{{ {'queued':'优化排队中','running':'正在优化','succeeded':'已有优化方案','partial':'部分完成','failed':'优化失败'}.get(item.optimization_status, '已导入') }}</span>
-      </a>
-      {% endfor %}
-    </div>
-    {% else %}
-    <div class="surface lab-empty"><strong>还没有导入记录</strong><p>上传一个 Skill ZIP 包，开始第一次检查。</p></div>
-    {% endif %}
-  </section>
 
   {% endif %}
 </div>

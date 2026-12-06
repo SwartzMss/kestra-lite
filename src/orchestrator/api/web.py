@@ -26,6 +26,7 @@ from orchestrator.storage import store
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui"
 CSRF = secrets.token_urlsafe(32)
+SKILL_REVIEW_PAGE_SIZE = 10
 ARTIFACT_PREVIEW_LIMIT = 2 * 1024 * 1024
 TEXT_PREVIEW_SUFFIXES = {
     ".txt", ".text", ".jsonl", ".ndjson", ".csv", ".tsv",
@@ -223,7 +224,7 @@ def skill_checks_page(
         selected = selected or next(iter(visible_skills), None)
         selected_name = selected["name"] if selected else ""
     show_reviews = bool(review) or view == "review"
-    page_size = 10
+    page_size = SKILL_REVIEW_PAGE_SIZE
     page = max(1, min(review_page, 1_000_000)) if show_reviews else 1
     review_history = store.list_skill_reviews(
         selected_name, limit=page_size + 1 if show_reviews else 1, offset=(page - 1) * page_size,
@@ -273,14 +274,57 @@ def delete_skill_ai_review(
     review = store.get_skill_review(review_id)
     if review is None or review["skill_name"].startswith("skill-lab:"):
         raise HTTPException(404, "找不到已安装 Skill 的 AI 审查记录。")
-    if review["status"] not in {"succeeded", "failed"}:
-        raise HTTPException(409, "请等待 AI 审查结束后再删除记录。")
-    if not skill_review.cleanup_review_workspaces([review_id]):
+    return _delete_installed_reviews(review["skill_name"], [review_id], q)
+
+
+@app.post("/skill-checks/reviews/delete")
+def delete_skill_ai_reviews(
+    token: str = Form(max_length=128),
+    skill_name: str = Form(max_length=80),
+    review_ids: list[str] | None = Form(None),
+    q: str = Form("", max_length=120),
+):
+    protect(token)
+    if not review_ids or len(review_ids) > SKILL_REVIEW_PAGE_SIZE or any(not rid or len(rid) > 128 for rid in review_ids):
+        raise HTTPException(422, "请选择本页要删除的审查报告。")
+    return _delete_installed_reviews(skill_name, list(dict.fromkeys(review_ids)), q)
+
+
+def _delete_installed_reviews(skill_name, ids, query):
+    if skill_name.casefold().startswith("skill-lab:"):
+        raise HTTPException(404, "找不到已安装 Skill 的 AI 审查记录。")
+    for review_id in ids:
+        review = store.get_skill_review(review_id)
+        if not review or review["skill_name"] != skill_name:
+            raise HTTPException(404, "所选报告中有记录已不存在或不属于当前 Skill。")
+        if review["status"] not in {"succeeded", "failed"}:
+            raise HTTPException(409, "请等待 AI 审查结束后再删除记录。")
+    if not skill_review.cleanup_review_workspaces(ids):
         raise HTTPException(409, "暂时无法清理审查临时文件，请稍后重试。")
-    if not store.delete_installed_skill_review(review_id, review["skill_name"]):
-        raise HTTPException(404, "这条审查记录已不存在。")
-    params = urlencode({"skill": review["skill_name"], "view": "review", "q": q})
+    if not store.delete_installed_skill_reviews(ids, skill_name):
+        raise HTTPException(409, "审查记录已变化，请刷新历史列表。")
+    params = urlencode({"skill": skill_name, "view": "review", "report": "history", "q": query})
     return RedirectResponse(f"/skill-checks?{params}", status_code=303)
+
+
+@app.post("/skill-checks/{skill_name}/optimization-copy")
+def create_skill_optimization_copy(
+    skill_name: str, token: str = Form(max_length=128), review_id: str = Form(max_length=128),
+):
+    protect(token)
+    review = store.get_skill_review(review_id)
+    if not review or review["skill_name"] != skill_name or review["status"] != "succeeded":
+        raise HTTPException(409, "请先对这个 Skill 完成 AI 审查，再创建优化副本。")
+    try:
+        session = skill_lab.import_installed_skill(skill_name, review)
+    except SkillNotFound as error:
+        raise HTTPException(404, "找不到指定 Skill。") from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    location = f"/skill-lab/{session['session_id']}"
+    if session["package_type"] == "suite":
+        location += "?" + urlencode({"skill": skill_name})
+    return RedirectResponse(location, status_code=303)
 
 
 @app.get("/api/skills/reviews/{review_id}")

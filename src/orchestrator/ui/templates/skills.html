@@ -1,8 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Skill 检查 · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=4">{% endblock %}
-{% block actions %}
-<a class="button ghost" href="/skill-checks{% if selected %}?{{ {'skill': selected.name, 'q': query}|urlencode }}{% endif %}">{{ icon('refresh') }} 重新执行静态检查</a>
+{% block title %}当前 Skill · Kestra Lite{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/skill-inspector.css?v=15">
+{% if view == "review" and request.query_params.get("report") == "history" %}
+<script defer src="/static/skill-review-history.js?v=1"></script>
+{% endif %}
 {% endblock %}
 {% block content %}
 {% set status_labels = {"passed": "通过", "warning": "有警告", "failed": "失败"} %}
@@ -10,23 +12,20 @@
 {% set finding_icons = {"success": "check", "warning": "clock", "error": "error", "info": "file"} %}
 {% set finding_labels = {"success": "通过", "warning": "警告", "error": "失败", "info": "提示"} %}
 <div class="content skill-inspector">
-  <header class="workbench-heading workspace-page-heading inspector-heading">
-    <div>
-      <h1>Skill 检查</h1>
-      <p class="muted">查看已安装 Skill 的规范、文件契约和 AI 审查。</p>
-    </div>
-    <dl class="inspector-totals" aria-label="全部 Skill 的静态检查结果">
-      <div><dt>全部</dt><dd>{{ total }}</dd></div>
-      <div><dt>通过</dt><dd class="text-success">{{ passed }}</dd></div>
-      <div><dt>警告</dt><dd class="text-warning">{{ warnings }}</dd></div>
-      <div><dt>失败</dt><dd class="text-danger">{{ failed }}</dd></div>
-    </dl>
-  </header>
+  {% set workspace_title = "当前 Skill" %}
+  {% set workspace_description = "检查本机已安装的 Skill，审查后可创建优化副本。" %}
+  {% include "skill_workspace_header.html" %}
 
   <div class="inspector-layout">
     <section class="surface inspector-directory" aria-labelledby="inspector-directory-title">
       <div class="inspector-directory-heading">
-        <h2 id="inspector-directory-title">已安装 Skill</h2>
+        <h2 id="inspector-directory-title">已安装 Skill <span class="inspector-directory-count">{{ total }}</span></h2>
+        {% if warnings or failed %}
+        <p class="inspector-directory-status" aria-label="全部 Skill 的静态检查结果">
+          {% if warnings %}<span class="text-warning">{{ warnings }} 有警告</span>{% endif %}
+          {% if failed %}<span class="text-danger">{{ failed }} 未通过</span>{% endif %}
+        </p>
+        {% endif %}
         <form class="inspector-search" role="search" action="/skill-checks" method="get">
           <label class="visually-hidden" for="skill-query">按名称搜索 Skill</label>
           {{ icon('search') }}
@@ -65,22 +64,23 @@
           <div><h2 id="inspector-selected-title">{{ selected_name }}</h2>
           {% if selected %}
           <span class="state {{ status_styles[selected.status] }}"><span class="state-dot"></span>静态检查{{ status_labels[selected.status] }}</span>
-          {% if view == "checks" and review_history %}
-          <a class="inspector-recent-review" href="/skill-checks?{{ selected_params|urlencode }}&amp;view=review">{{ icon('clock') }} 查看最近审查</a>
-          {% endif %}
           {% else %}<span class="muted">该 Skill 目前不在安装列表中</span>{% endif %}</div>
         </div>
-        {% if selected %}
-        <form method="post" action="/skill-checks/{{ selected.name }}/ai-review">
-          <input type="hidden" name="token" value="{{ csrf }}">
-          <button type="submit" class="primary">{{ icon('play') }} 发起 AI 审查</button>
-        </form>
+        {% if selected and view == "review" and not (review and review.status in ["queued", "running"]) %}
+          <form method="post" action="/skill-checks/{{ selected.name }}/ai-review">
+            <input type="hidden" name="token" value="{{ csrf }}">
+            {% if review %}
+            <button type="submit" class="{{ 'ghost' if review.status == 'succeeded' else 'primary' }}">{{ icon('refresh') }} 重新审查</button>
+            {% else %}
+            <button type="submit" class="primary">{{ icon('play') }} 发起 AI 审查</button>
+            {% endif %}
+          </form>
         {% endif %}
       </header>
       {% if selected %}
       <nav class="section-tabs inspector-tabs" aria-label="Skill 详情">
         <a href="/skill-checks?{{ selected_params|urlencode }}" {% if view == "checks" %}aria-current="page"{% endif %}>静态检查</a>
-        <a href="/skill-checks?{{ selected_params|urlencode }}&amp;view=review" {% if view == "review" %}aria-current="page"{% endif %}>AI 审查记录</a>
+        <a href="/skill-checks?{{ selected_params|urlencode }}&amp;view=review" {% if view == "review" %}aria-current="page"{% endif %}>AI 审查</a>
       </nav>
       {% endif %}
 
@@ -88,7 +88,13 @@
       <div class="inspector-static">
         <section aria-labelledby="inspector-results-title">
           {% set checks = selected.findings|rejectattr("code", "in", ["io_summary", "io_not_declared"])|list %}
-          <div class="inspector-section-title"><h3 id="inspector-results-title">检查结果</h3><span>{{ checks|length }} 项</span></div>
+          <div class="inspector-section-title">
+            <h3 id="inspector-results-title">检查结果</h3>
+            <div class="inspector-results-actions">
+              <span>{{ checks|length }} 项</span>
+              <a class="button ghost" href="/skill-checks?{{ selected_params|urlencode }}" aria-label="重新检查 {{ selected_name }}">{{ icon('refresh') }} 重新检查</a>
+            </div>
+          </div>
           {% if checks %}
           <ul class="inspector-findings">
             {% for finding in checks %}
@@ -100,6 +106,9 @@
             {% endfor %}
           </ul>
           {% else %}<p class="inspector-empty">没有静态检查结果。</p>{% endif %}
+          {% if review_history %}
+          <a class="inspector-recent-review" href="/skill-checks?{{ selected_params|urlencode }}&amp;view=review">{{ icon('clock') }} 查看最近审查</a>
+          {% endif %}
         </section>
         <section aria-labelledby="inspector-contract-title">
           <div class="inspector-section-title"><h3 id="inspector-contract-title">文件 I/O 契约</h3></div>
@@ -120,19 +129,44 @@
         </section>
       </div>
       {% else %}
+      {% set review_section = request.query_params.get("report", "overview") %}
+      {% set completed_review = review and review.status == "succeeded" %}
+      {% if review_section not in ["overview", "findings", "io", "history"] or (review_section in ["findings", "io"] and not completed_review) %}
+      {% set review_section = "overview" %}
+      {% endif %}
+      {% set history_params = {'skill': selected_name, 'q': query, 'view': 'review', 'report': 'history'} %}
+      {% set report_params = {'review_id': review.id, 'q': query, 'review_page': review_page} if review else {'skill': selected_name, 'q': query, 'view': 'review'} %}
+      <nav class="section-tabs inspector-report-tabs" aria-label="AI 审查报告视图">
+        <a href="/skill-checks?{{ report_params|urlencode }}" {% if review_section == "overview" %}aria-current="page"{% endif %}>概览</a>
+        {% if completed_review %}
+        <a href="/skill-checks?{{ report_params|urlencode }}&amp;report=findings" {% if review_section == "findings" %}aria-current="page"{% endif %}>发现项 <span>{{ (review.result.findings or [])|length }}</span></a>
+        <a href="/skill-checks?{{ report_params|urlencode }}&amp;report=io" {% if review_section == "io" %}aria-current="page"{% endif %}>I/O 评估</a>
+        {% endif %}
+        <a href="/skill-checks?{{ history_params|urlencode }}&amp;review_page={{ review_page }}{% if review %}&amp;review_id={{ review.id|urlencode }}{% endif %}" {% if review_section == "history" %}aria-current="page"{% endif %}>历史</a>
+      </nav>
       <div class="inspector-reviews">
+        {% if review_section == "history" %}
         <section class="inspector-review-history" aria-labelledby="inspector-history-title">
+          {% set can_delete = not selected_name.startswith("skill-lab:") and (review_history|selectattr("status", "in", ["succeeded", "failed"])|list) %}
+          <form method="post" action="/skill-checks/reviews/delete" data-review-history>
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <input type="hidden" name="skill_name" value="{{ selected_name }}">
+          <input type="hidden" name="q" value="{{ query }}">
           <div class="inspector-section-title">
-            <h3 id="inspector-history-title">审查记录</h3>
-            {% if review and review.status in ["succeeded", "failed"] and not review.skill_name.startswith("skill-lab:") %}
+            <div class="inspector-history-tools">
+              <h3 id="inspector-history-title">审查记录</h3>
+              {% if can_delete %}
+              <label data-select-all hidden><input type="checkbox"> 全选本页</label>
+              <span class="muted" data-selection-count aria-live="polite"></span>
+              {% endif %}
+            </div>
+            {% if can_delete %}
             <details class="inspector-review-delete">
               <summary class="button ghost">删除所选报告</summary>
-              <form method="post" action="/skill-checks/reviews/{{ review.id }}/delete">
-                <input type="hidden" name="token" value="{{ csrf }}">
-                <input type="hidden" name="q" value="{{ query }}">
-                <p>永久删除 {{ review.created_at|beijing_time }} 生成的审查报告？</p>
+              <div class="inspector-review-confirm">
+                <p data-confirm-delete>永久删除所选审查报告？</p>
                 <button type="submit" class="danger">确认删除</button>
-              </form>
+              </div>
             </details>
             {% endif %}
           </div>
@@ -140,7 +174,11 @@
           <ul class="inspector-history-list">
             {% for item in review_history %}
             {% set review_params = {'review_id': item.id, 'q': query, 'review_page': review_page} %}
-            <li><a href="/skill-checks?{{ review_params|urlencode }}" {% if review and item.id == review.id %}aria-current="page"{% endif %}>
+            <li>
+              {% if can_delete %}
+              <input type="checkbox" name="review_ids" value="{{ item.id }}" aria-label="选择 {{ item.created_at|beijing_time }} 的报告" {% if item.status not in ["succeeded", "failed"] %}disabled{% endif %}>
+              {% endif %}
+              <a href="/skill-checks?{{ review_params|urlencode }}" {% if review and item.id == review.id %}aria-current="page"{% endif %}>
               <span>{{ icon('clock') }} {{ item.created_at|beijing_time }}</span>
               <span class="state {{ item.status }}">{{ {"succeeded": "已完成", "failed": "失败", "running": "审查中", "queued": "排队中"}.get(item.status, item.status) }}</span>
             </a></li>
@@ -148,17 +186,33 @@
           </ul>
           {% elif review_page == 1 %}<p class="inspector-empty">还没有审查记录。</p>
           {% else %}<p class="inspector-empty">此页没有审查记录。</p>{% endif %}
+          </form>
           {% if review_page > 1 or has_more_reviews %}
           <nav class="inspector-review-pagination" aria-label="审查记录分页">
-            {% set history_url = '/skill-checks?' ~ (selected_params|urlencode) ~ '&view=review&review_page=' %}
+            {% set history_url = '/skill-checks?' ~ (history_params|urlencode) ~ '&review_page=' %}
             {% if review_page > 1 %}<a class="button ghost" href="{{ history_url }}{{ review_page - 1 }}">上一页</a>{% endif %}
             <span>第 {{ review_page }} 页</span>
             {% if has_more_reviews %}<a class="button ghost" href="{{ history_url }}{{ review_page + 1 }}">下一页</a>{% endif %}
           </nav>
           {% endif %}
         </section>
-        {% if review %}
+        {% elif review %}
         {% include "skill_review_report.html" %}
+        {% if selected and completed_review and review_section == "overview" %}
+        <div class="inspector-review-next">
+          <div>
+            <h3>创建副本以生成优化方案</h3>
+            <p class="muted">{{ "文件版本一致时会沿用这份报告。" if review.result.source_digest else "这份报告未记录文件版本，副本需要重新审查。" }}</p>
+          </div>
+          <form method="post" action="/skill-checks/{{ selected.name }}/optimization-copy">
+            <input type="hidden" name="token" value="{{ csrf }}">
+            <input type="hidden" name="review_id" value="{{ review.id }}">
+            <button type="submit" class="primary">{{ icon('folder') }} 创建优化副本</button>
+          </form>
+        </div>
+        {% endif %}
+        {% else %}
+        <p class="inspector-empty">还没有 AI 审查报告。发起审查后，可在这里查看结论。</p>
         {% endif %}
       </div>
       {% endif %}
