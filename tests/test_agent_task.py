@@ -94,6 +94,35 @@ class AgentTaskSkillTests(unittest.TestCase):
         self.assertIn("skill-start", prompt)
         self.assertIn("不要扫描或调用其他用户目录中的 Skill", prompt)
 
+
+    def test_agent_prompt_includes_declared_inputs_and_outputs(self):
+        prompt = _build_prompt({
+            "task_type": "agent",
+            "task_name": "架构分析",
+            "skill_name": "Agent Task",
+            "prompt": "分析代码。",
+            "allowed_skills": [],
+            "workspace": str(self.workspace),
+            "interactive": True,
+            "skill_inputs": [{"name": "source", "required": True}],
+            "skill_outputs": [{"name": "analysis", "path": "reports/analysis.md"}],
+            "resolved_inputs": [{
+                "name": "source",
+                "input": "source",
+                "target_path": str(self.workspace / ".kestra" / "inputs" / "source.md"),
+                "source_task_id": "collect",
+                "from_task": "collect",
+                "source_task_run_id": 1,
+                "artifact_id": 2,
+                "digest": "a" * 64,
+            }],
+        }, "python event_cli.py")
+        self.assertIn("声明的输入", prompt)
+        self.assertIn("source（必需）", prompt)
+        self.assertIn("已绑定并提供", prompt)
+        self.assertIn("analysis：reports/analysis.md", prompt)
+        self.assertIn("平台会校验并归档这些文件", prompt)
+
     def test_skill_registry_rejects_a_symlinked_skill_entry_file(self):
         outside = self.root / "external" / "SKILL.md"
         outside.parent.mkdir(parents=True)

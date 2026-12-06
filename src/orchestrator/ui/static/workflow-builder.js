@@ -8,7 +8,7 @@
     const upstream = type === "approval" ? [...tasks].reverse().find(t => t.type !== "approval") : prior;
     const common = {id, type, name: type === "approval" ? "人工确认" : "", depends_on: upstream ? [upstream.id] : []};
     if (type === "approval") return {...common, message: "请确认上游任务结果，是否继续？"};
-    if (type === "agent") return {...common, skills: [], prompt: "", output_files: [], timeout_seconds: null, interactive: true};
+    if (type === "agent") return {...common, skills: [], inputs: [], outputs: [], input_bindings: [], prompt: "", output_files: [], timeout_seconds: null, interactive: true};
     return {...common, skill: "", prompt: "", timeout_seconds: null, interactive: true};
   }
   function moveTask(tasks, index, offset) {
@@ -38,8 +38,8 @@
     for (const producer of tasks) {
       const producerId = producer.id;
       if (!upstream.has(producerId) || producer.type === "approval") continue;
-      const contract = definitions.get(producer.skill) || {};
-      const outputs = contract.outputs || producer.skill_outputs || [];
+      const contract = producer.type === "skill" ? (definitions.get(producer.skill) || {}) : {};
+      const outputs = producer.type === "agent" ? (producer.outputs || []) : (contract.outputs || producer.skill_outputs || []);
       if (!outputs.length) continue;
       const approvals = tasks.filter(gate =>
         upstream.has(gate.id) && gate.type === "approval"
@@ -57,7 +57,7 @@
     return candidates;
   }
   function declaredOutputPaths(contract = {}, task = {}) {
-    const outputs = contract.outputs || task.skill_outputs || [];
+    const outputs = task.type === "agent" ? (task.outputs || []) : (contract.outputs || task.skill_outputs || []);
     return [...new Set(outputs.map(item => typeof item.path === "string" ? item.path.trim() : "")
       .filter(Boolean))];
   }
@@ -71,8 +71,8 @@
   function reconcileBindings(tasks, definitions = new Map()) {
     for (const task of tasks) {
       if (task.type === "approval") continue;
-      const contract = definitions.get(task.skill) || {};
-      const inputs = contract.inputs || task.skill_inputs || [];
+      const contract = task.type === "skill" ? (definitions.get(task.skill) || {}) : {};
+      const inputs = task.type === "agent" ? (task.inputs || []) : (contract.inputs || task.skill_inputs || []);
       const existing = new Map();
       for (const binding of task.input_bindings || []) {
         if (!existing.has(binding.input)) existing.set(binding.input, []);
@@ -94,6 +94,67 @@
       task.input_bindings = next;
     }
     return tasks;
+  }
+
+  function validateAgentIo(tasks, task, definitions, label) {
+    const inputs = task.inputs || [];
+    const outputs = task.outputs || [];
+    const validName = value => typeof value === "string"
+      && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(value)
+      && !value.endsWith(".");
+    const inputNames = new Set();
+    for (const item of inputs) {
+      if (!item || !validName(item.name))
+        return label + "：Agent 输入名称格式无效。";
+      const key = item.name.toLocaleLowerCase();
+      if (inputNames.has(key)) return label + "：Agent 输入存在重复名称。";
+      inputNames.add(key);
+      if (typeof item.required !== "boolean")
+        return label + "：输入 " + item.name + " 的 required 必须是布尔值。";
+    }
+    const outputNames = new Set();
+    const outputPaths = [];
+    for (const item of outputs) {
+      if (!item || !validName(item.name))
+        return label + "：Agent 输出名称格式无效。";
+      if (outputNames.has(item.name)) return label + "：Agent 输出存在重复名称。";
+      outputNames.add(item.name);
+      if (typeof item.path !== "string" || !item.path.trim())
+        return label + "：输出 " + item.name + " 必须声明文件路径。";
+      const path = item.path.trim().replace(/\\/g, "/");
+      const parts = path.split("/");
+      if (path.length > 512 || path.startsWith("/") || /^[A-Za-z]:/.test(path)
+          || path.includes(":") || path.includes("*") || path.includes("?")
+          || path.includes("[") || path.includes("]")
+          || parts.some(part => !part || part === "." || part === "..")
+          || parts[0].toLocaleLowerCase() === ".kestra")
+        return label + "：输出 " + item.name + " 必须使用安全的 Workspace 相对文件路径。";
+      const key = parts.join("/").toLocaleLowerCase();
+      if (outputPaths.some(existing => key === existing || key.startsWith(existing + "/")
+          || existing.startsWith(key + "/")))
+        return label + "：Agent outputs 路径冲突或存在父子路径重叠。";
+      outputPaths.push(key);
+    }
+    const bindings = new Map();
+    for (const binding of task.input_bindings || []) {
+      if (!inputNames.has(String(binding.input || "").toLocaleLowerCase()))
+        return label + "：绑定了未声明的输入 " + (binding.input || "") + "。";
+      if (!bindings.has(binding.input)) bindings.set(binding.input, []);
+      bindings.get(binding.input).push(binding);
+    }
+    for (const input of inputs) {
+      const candidates = inputCandidates(tasks, task, input.name, definitions);
+      const selected = bindings.get(input.name) || [];
+      if (selected.some(binding => !candidates.some(candidate =>
+        candidate.from_task === binding.from_task && candidate.output === binding.output)))
+        return label + "：输入 " + input.name + " 的来源已失效，请重新选择。";
+      if (input.required && !selected.length && candidates.length === 0)
+        return label + "：必需输入 " + input.name + " 没有匹配的前置输出。";
+      if (input.required && !selected.length && candidates.length
+          && !(candidates.length === 1 && candidates[0].output === input.name))
+        return label + "：必需输入 " + input.name + " 至少选择一个来源。";
+    }
+    return "";
   }
   function topology(tasks) {
     const byId = new Map(tasks.map(t => [t.id, t]));
@@ -134,6 +195,8 @@
           if (!skills.includes(skill)) return label + "：存在不可用的 Skill：" + skill;
           if (definitions.get(skill)?.error) return label + "：Skill " + skill + " 的 SKILL.md 无法解析。";
         }
+        const ioError = validateAgentIo(tasks, task, definitions, label);
+        if (ioError) return ioError;
         if (task.prompt.trim().length > 20000) return label + "：Prompt 不能超过 20000 个字符。";
         if (task.timeout_seconds !== null && (!Number.isInteger(task.timeout_seconds) || task.timeout_seconds < 1 || task.timeout_seconds > 86400))
           return label + "：超时须为 1–86400 秒的整数。";
@@ -179,6 +242,9 @@
       if (task.type === "approval") return {...common, message: task.message};
       if (task.type === "agent") return {...common, skills: [...task.skills], agent: "trae",
         prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
+        ...(task.inputs?.length ? {inputs: task.inputs} : {}),
+        ...(task.outputs?.length ? {outputs: task.outputs} : {}),
+        ...(task.input_bindings?.length ? {input_bindings: task.input_bindings} : {}),
         ...(task.output_files?.length ? {output_files: task.output_files} : {}),
         interactive: true};
       return {...common, skill: task.skill, agent: "trae", prompt: task.prompt.trim(), timeout_seconds: task.timeout_seconds,
@@ -312,6 +378,145 @@
     node.value = task[prop] ?? "";
     node.addEventListener("input", () => edit(task, prop, type === "number" ? (node.value === "" ? (node.validity.badInput ? NaN : null) : node.valueAsNumber) : node.value));
     return node;
+  }
+
+  function renderAgentIo(card, task) {
+    task.inputs = Array.isArray(task.inputs) ? task.inputs : [];
+    task.outputs = Array.isArray(task.outputs) ? task.outputs : [];
+    task.input_bindings = Array.isArray(task.input_bindings) ? task.input_bindings : [];
+    const section = element("fieldset", undefined, "field agent-io-contract");
+    section.append(element("legend", "Workflow I/O 契约"));
+    section.append(element("small",
+      "定义 Agent Task 对外提供的输入和输出；Agent 内部调用的 Skill 不需要逐个声明。",
+      "muted"));
+    const inputsGroup = element("div", undefined, "agent-io-group");
+    inputsGroup.append(element("strong", "输入定义"));
+    if (!task.inputs.length) inputsGroup.append(element("small", "暂无输入；可以直接执行或只使用上游上下文。", "muted"));
+    task.inputs.forEach((definition, index) => {
+      const row = element("div", undefined, "agent-io-row");
+      const name = element("input");
+      name.type = "text";
+      name.maxLength = 80;
+      name.placeholder = "例如 source";
+      name.value = definition.name || "";
+      name.addEventListener("input", () => {
+        definition.name = name.value;
+        reconcileBindings(tasks, skillDefinitions);
+        updateViews();
+      });
+      name.addEventListener("change", refresh);
+      field(row, "输入名称", name, task.id + "-agent-input-" + index + "-name");
+      const required = element("input");
+      required.type = "checkbox";
+      required.checked = definition.required !== false;
+      required.addEventListener("change", () => {
+        definition.required = required.checked;
+        updateViews();
+        refresh();
+      });
+      field(row, "必需", required, task.id + "-agent-input-" + index + "-required");
+      row.append(button("删除", "删除输入 " + (definition.name || index + 1), () => {
+        task.inputs.splice(index, 1);
+        reconcileBindings(tasks, skillDefinitions);
+        refresh();
+      }));
+      inputsGroup.append(row);
+    });
+    inputsGroup.append(button("添加输入", "添加一个具名输入", () => {
+      let index = 1;
+      while (task.inputs.some(item => item.name === "input_" + index)) index++;
+      task.inputs.push({name: "input_" + index, required: true});
+      refresh();
+    }));
+    section.append(inputsGroup);
+
+    const outputsGroup = element("div", undefined, "agent-io-group");
+    outputsGroup.append(element("strong", "输出定义"));
+    if (!task.outputs.length) outputsGroup.append(element("small", "暂无具名输出；可继续使用额外输出文件规则。", "muted"));
+    task.outputs.forEach((definition, index) => {
+      const row = element("div", undefined, "agent-io-row");
+      const name = element("input");
+      name.type = "text";
+      name.maxLength = 80;
+      name.placeholder = "例如 analysis";
+      name.value = definition.name || "";
+      name.addEventListener("input", () => {
+        definition.name = name.value;
+        reconcileBindings(tasks, skillDefinitions);
+        updateViews();
+      });
+      name.addEventListener("change", refresh);
+      field(row, "输出名称", name, task.id + "-agent-output-" + index + "-name");
+      const path = element("input");
+      path.type = "text";
+      path.maxLength = 512;
+      path.placeholder = "例如 reports/analysis.md";
+      path.value = definition.path || "";
+      path.addEventListener("input", () => {
+        definition.path = path.value;
+        updateViews();
+      });
+      path.addEventListener("change", refresh);
+      field(row, "文件路径", path, task.id + "-agent-output-" + index + "-path");
+      row.append(button("删除", "删除输出 " + (definition.name || index + 1), () => {
+        task.outputs.splice(index, 1);
+        reconcileBindings(tasks, skillDefinitions);
+        refresh();
+      }));
+      outputsGroup.append(row);
+    });
+    outputsGroup.append(button("添加输出", "添加一个具名文件输出", () => {
+      let index = 1;
+      while (task.outputs.some(item => item.name === "result_" + index)) index++;
+      task.outputs.push({name: "result_" + index, path: "reports/result_" + index + ".md"});
+      refresh();
+    }));
+    section.append(outputsGroup);
+
+    const bindingsGroup = element("div", undefined, "agent-io-group");
+    bindingsGroup.append(element("strong", "输入来源"));
+    if (!task.inputs.length) {
+      bindingsGroup.append(element("small", "添加输入定义后，可以选择上游 Task 的具名输出。", "muted"));
+    }
+    for (const inputDefinition of task.inputs) {
+      const candidates = inputCandidates(tasks, task, inputDefinition.name, skillDefinitions);
+      const selected = task.input_bindings.filter(item => item.input === inputDefinition.name);
+      const choices = element("div", undefined, "builder-input-choices");
+      if (candidates.length) {
+        for (const candidate of candidates) {
+          const sourceTask = tasks.find(item => item.id === candidate.from_task);
+          const sourceLabel = sourceTask ? dependencyLabel(sourceTask) : candidate.from_task;
+          const wrapper = element("label", undefined, "builder-input-choice");
+          const checkbox = element("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = selected.some(item =>
+            item.from_task === candidate.from_task && item.output === candidate.output);
+          checkbox.addEventListener("change", () => {
+            task.input_bindings = task.input_bindings.filter(item =>
+              item.input !== inputDefinition.name
+              || item.from_task !== candidate.from_task || item.output !== candidate.output);
+            if (checkbox.checked) task.input_bindings.push(candidate);
+            reconcileBindings(tasks, skillDefinitions);
+            refresh();
+          });
+          wrapper.append(checkbox, element("span", sourceLabel + " · " + candidate.output));
+          choices.append(wrapper);
+        }
+        field(bindingsGroup,
+          inputDefinition.name + (inputDefinition.required ? "（必需，可多选）" : "（可选，可多选）"),
+          choices, task.id + "-agent-binding-" + inputDefinition.name);
+        bindingsGroup.append(element("small",
+          selected.length ? "已选择 " + selected.length + " 个上游文件" :
+            inputDefinition.required ? "至少选择一个上游文件" : "未选择（可选输入）",
+          selected.length || !inputDefinition.required ? "muted" : "error-text"));
+      } else {
+        bindingsGroup.append(element("small",
+          inputDefinition.name + "：" + (inputDefinition.required ? "缺少必需输入的上游输出" : "未绑定（可选输入）"),
+          inputDefinition.required ? "error-text" : "muted"));
+      }
+    }
+    section.append(bindingsGroup);
+    card.append(section);
   }
   function renderCards() {
     cards.replaceChildren();
@@ -581,15 +786,16 @@
         skillField.id = task.id + "-skills";
         skillField.append(element("legend", "允许 Agent 调用的 Skill"), picker);
         card.append(skillField);
+        renderAgentIo(card, task);
         const prompt = input(task, "prompt", "textarea", 20000);
         prompt.placeholder = "描述目标，让 Agent 自主决定调用哪些 Skill 及其顺序";
         field(card, "任务目标", prompt, task.id + "-prompt");
         const outputFilesEditor = element("textarea");
         outputFilesEditor.rows = 2;
         outputFilesEditor.placeholder = "每行一个，例如 reports/agent-result.md 或 reports/*.md";
-        outputFilesEditor.value = (task.output_files || []).join("\n");
+        outputFilesEditor.value = displayedOutputFiles(task).join("\n");
         outputFilesEditor.addEventListener("input", () => {
-          task.output_files = [...new Set(outputFilesEditor.value.split("\n").map(line => line.trim()).filter(Boolean))];
+          task.output_files = extraOutputFiles(outputFilesEditor.value, {}, task);
           updateViews();
         });
         field(card, "输出文件（选填）", outputFilesEditor, task.id + "-outputs");

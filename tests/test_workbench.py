@@ -158,6 +158,98 @@ class WorkbenchStoreTests(unittest.TestCase):
                     "id": "agent", "type": "agent", "skills": skills, "prompt": "Run",
                 }])
 
+
+    def test_agent_io_contracts_bind_across_skill_and_agent_tasks(self):
+        tasks = [
+            {
+                "id": "skill-source",
+                "skill": "skill-a",
+                "skill_outputs": [{"name": "source", "path": "reports/source.md"}],
+            },
+            {
+                "id": "agent-analysis",
+                "type": "agent",
+                "skills": ["skill-b"],
+                "prompt": "Analyze the source.",
+                "inputs": [{"name": "source", "required": True}],
+                "outputs": [{"name": "analysis", "path": "reports/analysis.md"}],
+                "depends_on": ["skill-source"],
+            },
+            {
+                "id": "agent-report",
+                "type": "agent",
+                "skills": ["skill-c"],
+                "prompt": "Write a report.",
+                "inputs": [{"name": "analysis", "required": True}],
+                "depends_on": ["agent-analysis"],
+            },
+            {
+                "id": "skill-report",
+                "skill": "skill-document",
+                "skill_inputs": [{"name": "analysis", "required": True}],
+                "depends_on": ["agent-analysis"],
+            },
+        ]
+        normalized = store.validate_workflow_tasks(tasks)
+        by_id = {task["id"]: task for task in normalized}
+        self.assertEqual(by_id["agent-analysis"]["input_bindings"], [
+            {"input": "source", "from_task": "skill-source", "output": "source"},
+        ])
+        self.assertEqual(by_id["agent-report"]["input_bindings"], [
+            {"input": "analysis", "from_task": "agent-analysis", "output": "analysis"},
+        ])
+        self.assertEqual(by_id["skill-report"]["input_bindings"], [
+            {"input": "analysis", "from_task": "agent-analysis", "output": "analysis"},
+        ])
+
+    def test_approval_proxies_named_outputs_from_an_agent_task(self):
+        tasks = [
+            {
+                "id": "agent",
+                "type": "agent",
+                "skills": ["skill-a"],
+                "prompt": "Analyze.",
+                "outputs": [{"name": "analysis", "path": "reports/analysis.md"}],
+            },
+            {"id": "review", "type": "approval", "depends_on": ["agent"]},
+            {
+                "id": "report",
+                "skill": "skill-document",
+                "skill_inputs": [{"name": "analysis", "required": True}],
+                "depends_on": ["review"],
+            },
+        ]
+        normalized = store.validate_workflow_tasks(tasks)
+        report = next(task for task in normalized if task["id"] == "report")
+        self.assertEqual(report["input_bindings"], [
+            {"input": "analysis", "from_task": "review", "output": "analysis"},
+        ])
+
+    def test_agent_io_contract_rejects_invalid_names_paths_and_skill_schema_overrides(self):
+        invalid = [
+            [{
+                "id": "agent", "type": "agent", "skills": ["skill-a"], "prompt": "Run",
+                "inputs": [{"name": "NUL", "required": True}],
+            }],
+            [{
+                "id": "agent", "type": "agent", "skills": ["skill-a"], "prompt": "Run",
+                "outputs": [{"name": "result", "path": "../outside.md"}],
+            }],
+            [{
+                "id": "agent", "type": "agent", "skills": ["skill-a"], "prompt": "Run",
+                "outputs": [
+                    {"name": "first", "path": "reports"},
+                    {"name": "second", "path": "reports/result.md"},
+                ],
+            }],
+            [{
+                "id": "skill", "skill": "skill-a", "inputs": [{"name": "source"}],
+            }],
+        ]
+        for tasks in invalid:
+            with self.subTest(tasks=tasks), self.assertRaises(ValueError):
+                store.validate_workflow_tasks(tasks)
+
     def test_agent_skill_invocations_are_persisted_and_visible(self):
         execution = self.create_agent_execution()
         task = store.claim_next_task(execution["id"])
@@ -1718,6 +1810,72 @@ metadata:
         output = json.loads(report["output_json"])
         self.assertEqual(output["text"], "report generated")
 
+
+
+    def test_worker_hands_named_outputs_through_agent_task_between_skill_tasks(self):
+        self.write_skill_contract(
+            "skill-a", outputs=[{"name": "source", "path": "reports/source.md"}]
+        )
+        self.write_skill_contract(
+            "skill-c", inputs=[{"name": "analysis", "required": True}]
+        )
+        workspace = self.data_dir / "agent-io-handoff-workspace"
+        workspace.mkdir()
+        workflow_id = store.create_workflow("agent io handoff", [
+            {
+                "id": "collect", "skill": "skill-a",
+                "skill_outputs": [{"name": "source", "path": "reports/source.md"}],
+            },
+            {
+                "id": "analyze", "type": "agent", "skills": ["skill-b"],
+                "prompt": "Analyze the supplied source and create a named report.",
+                "inputs": [{"name": "source", "required": True}],
+                "outputs": [{"name": "analysis", "path": "reports/analysis.md"}],
+                "depends_on": ["collect"],
+            },
+            {
+                "id": "report", "skill": "skill-c",
+                "skill_inputs": [{"name": "analysis", "required": True}],
+                "depends_on": ["analyze"],
+            },
+        ])
+        execution_id = store.create_workflow_execution(workflow_id, str(workspace))
+        received = {}
+
+        class FakeAdapter:
+            def run(self, task_execution, on_output):
+                task_type = task_execution["task_type"]
+                if task_type == "skill" and task_execution["skill_name"] == "skill-a":
+                    source = workspace / "reports" / "source.md"
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_text("source material", encoding="utf-8")
+                    return completed_turn("source collected")
+                if task_type == "agent":
+                    inputs = Path(task_execution["inputs_path"])
+                    received["agent_source"] = (inputs / "source.md").read_text(encoding="utf-8")
+                    output = workspace / "reports" / "analysis.md"
+                    output.write_text("agent analysis", encoding="utf-8")
+                    received["agent_outputs"] = task_execution["skill_outputs"]
+                    return completed_turn("analysis complete")
+                inputs = Path(task_execution["inputs_path"])
+                received["skill_analysis"] = (inputs / "analysis.md").read_text(encoding="utf-8")
+                return completed_turn("report complete")
+
+        with patch("orchestrator.worker.get_agent_adapter", return_value=FakeAdapter()):
+            execute(store.claim())
+
+        self.assertEqual(store.get_execution(execution_id)["status"], "succeeded")
+        self.assertEqual(received["agent_source"], "source material")
+        self.assertEqual(received["skill_analysis"], "agent analysis")
+        self.assertEqual(received["agent_outputs"], [
+            {"name": "analysis", "path": "reports/analysis.md"},
+        ])
+        runs = store.get_task_runs(execution_id)
+        agent_run = next(row for row in runs if row["external_id"] == "workflow:analyze")
+        named = json.loads(agent_run["output_json"])["named_outputs"]["analysis"]
+        artifact = next(item for item in store.get_artifacts(execution_id) if item["id"] == named["artifact_id"])
+        self.assertEqual(artifact["task_run_id"], agent_run["id"])
+        self.assertEqual(Path(artifact["path"]).read_text(encoding="utf-8"), "agent analysis")
 
     def test_worker_rejects_skill_contract_drift_after_workflow_save(self):
         skill_dir = self.data_dir / ".trae" / "skills" / "skill-a"

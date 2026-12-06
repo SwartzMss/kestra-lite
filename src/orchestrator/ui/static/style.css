@@ -398,6 +398,17 @@ summary { cursor: pointer; }
 .builder-card input, .builder-card select, .builder-card textarea { width: 100%; min-width: 0; }
 .builder-card textarea { font: inherit; resize: vertical; }
 .agent-skill-field { min-width: 0; padding: 0; border: 0; }
+.agent-io-contract { display: grid; gap: .65rem; min-width: 0; padding: .7rem; border: 1px solid var(--line); border-radius: var(--radius); }
+.agent-io-contract > legend { padding-inline: .25rem; font-weight: 600; }
+.agent-io-contract > small, .agent-io-group > small { color: var(--muted); line-height: 1.45; }
+.agent-io-group { display: grid; gap: .45rem; min-width: 0; }
+.agent-io-group > button { justify-self: start; min-height: 2.2rem; padding: .35rem .6rem; font-size: .84rem; }
+.agent-io-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: end; gap: .5rem; min-width: 0; padding: .55rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.agent-io-row button { min-height: 2.3rem; padding: .35rem .55rem; font-size: .82rem; }
+.agent-io-row input[type="checkbox"] { width: auto; min-height: 0; accent-color: var(--accent); }
+.builder-input-choices { display: grid; gap: .3rem; min-width: 0; padding: .45rem .6rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.builder-input-choice { display: flex; align-items: center; gap: .45rem; min-width: 0; font-weight: normal; overflow-wrap: anywhere; }
+.builder-input-choice input { width: auto !important; min-height: 0 !important; flex: 0 0 auto; accent-color: var(--accent); }
 .agent-skill-field > legend { padding: 0; margin-block-end: .22rem; font-weight: 600; }
 .agent-skill-picker { display: grid; gap: .6rem; padding: .7rem; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .agent-skill-picker-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: end; min-width: 0; }
@@ -448,6 +459,7 @@ summary { cursor: pointer; }
 /* Base the breakpoint on available editor width, not the browser viewport. */
 @container (width < 650px) {
   .builder-grid { grid-template-columns: minmax(0, 1fr); }
+  .agent-io-row { grid-template-columns: minmax(0, 1fr); }
   .builder-topology { position: static; }
   .builder-graph:not(.is-empty) { min-height: 12rem; }
   .agent-skill-picker-toolbar { grid-template-columns: minmax(0, 1fr); }

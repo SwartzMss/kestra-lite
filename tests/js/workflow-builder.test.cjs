@@ -102,6 +102,71 @@ test("Agent Task rejects an empty, duplicate or unavailable Skill allowlist",()=
   assert.match(validate(tasks,"agent-poc",["collect"],true),/任务目标/);
 });
 
+
+test("Agent Task I/O contracts use the same named binding engine as Skill Tasks",()=>{
+  const tasks=[];
+  const producer=newTask(tasks,"agent","agent-source");
+  Object.assign(producer,{
+    skills:["collect"],
+    prompt:"Collect source material.",
+    outputs:[{name:"analysis",path:"reports/analysis.md"}],
+  });
+  tasks.push(producer);
+  const consumer=newTask(tasks,"agent","agent-consumer");
+  Object.assign(consumer,{
+    skills:["report"],
+    prompt:"Create the final report.",
+    inputs:[{name:"analysis",required:true}],
+  });
+  tasks.push(consumer);
+  reconcileBindings(tasks,new Map());
+  assert.deepEqual(consumer.input_bindings,[
+    {input:"analysis",from_task:"agent-source",output:"analysis"},
+  ]);
+  assert.equal(validate(tasks,"agent-io",["collect","report"],true),"");
+  const saved=JSON.parse(serialize(tasks));
+  assert.deepEqual(saved[0].outputs,producer.outputs);
+  assert.deepEqual(saved[1].inputs,consumer.inputs);
+  assert.deepEqual(saved[1].input_bindings,consumer.input_bindings);
+});
+
+test("Agent outputs are candidates for Skill inputs and declared files are excluded from extra patterns",()=>{
+  const tasks=[];
+  const producer=newTask(tasks,"agent","agent-source");
+  Object.assign(producer,{
+    skills:["collect"],prompt:"Collect.",
+    outputs:[{name:"findings",path:"reports/findings.json"}],
+    output_files:["reports/*.log"],
+  });
+  const consumer=newTask(tasks,"skill","skill-consumer");
+  Object.assign(consumer,{skill:"report",skill_inputs:[{name:"findings",required:true}],depends_on:["agent-source"]});
+  tasks.push(producer,consumer);
+  const definitions=new Map([["report",{inputs:consumer.skill_inputs}]]);
+  assert.deepEqual(inputCandidates(tasks,consumer,"findings",definitions),[
+    {input:"findings",from_task:"agent-source",output:"findings"},
+  ]);
+  assert.deepEqual(displayedOutputFiles(producer),["reports/findings.json","reports/*.log"]);
+  assert.deepEqual(extraOutputFiles("reports/findings.json\nreports/*.log",{},producer),["reports/*.log"]);
+  reconcileBindings(tasks,definitions);
+  assert.equal(validate(tasks,"agent-to-skill",["collect","report"],true,definitions),"");
+});
+
+test("Agent I/O validation rejects missing required sources and overlapping output paths",()=>{
+  const tasks=[];
+  const agent=newTask(tasks,"agent","agent-1");
+  Object.assign(agent,{
+    skills:["collect"],prompt:"Analyze.",
+    inputs:[{name:"source",required:true}],
+    outputs:[
+      {name:"first",path:"reports"},
+      {name:"second",path:"reports/result.md"},
+    ],
+  });
+  tasks.push(agent);
+  assert.match(validate(tasks,"agent-io",["collect"],true),/路径冲突/);
+  agent.outputs=[{name:"first",path:"reports/result.md"}];
+  assert.match(validate(tasks,"agent-io",["collect"],true),/没有匹配的前置输出/);
+});
 test("new tasks link by stable id and approval has no agent fields",()=>{
   const tasks=example();
   assert.deepEqual(tasks.map(t=>t.depends_on),[[],["task-1"],["task-2"]]);
