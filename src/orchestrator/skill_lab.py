@@ -21,8 +21,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from orchestrator import skill_review
 from orchestrator.adapters.agents.acp_client import run_turn
 from orchestrator.adapters.agents.acp_launch import build_acp_command
-from orchestrator.output_files import is_windows_reserved_component
-from orchestrator.skills import SKILL_NAME_RE, _parse_frontmatter, validate_skill_directory
+from orchestrator.output_files import is_windows_reserved_component, open_source
+from orchestrator.skills import SKILL_NAME_RE, _parse_frontmatter, find_installed_skill_path, validate_skill_directory
 from orchestrator.storage import store
 
 
@@ -228,7 +228,7 @@ def _safe_package_name(candidate, upload_filename, skill_markdown):
     raise ValueError("无法确定 Skill 目录名称，请确保 ZIP 中的 SKILL.md 声明了合法 name。")
 
 
-def import_skill_zip(filename, data):
+def import_skill_zip(filename, data, *, source_label=None):
     if not isinstance(data, bytes) or not data:
         raise ValueError("请上传非空 ZIP 文件。")
     session_id = uuid.uuid4().hex
@@ -286,7 +286,7 @@ def import_skill_zip(filename, data):
             "skill_name": skill_name,
             "package_type": package_type,
             "skills": skills,
-            "source_filename": Path(filename or "skill.zip").name[:160],
+            "source_filename": source_label or Path(filename or "skill.zip").name[:160],
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "review_id": "",
             "optimization": None,
@@ -303,6 +303,73 @@ def import_skill_zip(filename, data):
         raise
     finally:
         shutil.rmtree(extract_dir, ignore_errors=True)
+
+
+def _check_local_resource(path, mode_check):
+    info = path.lstat()
+    attributes = getattr(info, "st_file_attributes", 0)
+    if not mode_check(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"本地 Skill 包含链接或特殊文件，无法创建副本：{path.name}")
+
+
+def _raise_walk_error(error):
+    raise error
+
+
+def import_installed_skill(skill_name, review):
+    """Create a Lab session from a bounded snapshot of an installed Skill."""
+    root = find_installed_skill_path(skill_name).parent
+    data = io.BytesIO()
+    count = 0
+    total = 0
+    try:
+        with zipfile.ZipFile(data, "w") as archive:
+            for current, directories, filenames in os.walk(root, onerror=_raise_walk_error):
+                parent = Path(current)
+                directories[:] = [
+                    name for name in directories
+                    if name.casefold() not in SKIP_PARTS and not _is_sensitive(name)
+                ]
+                for name in directories:
+                    _check_local_resource(parent / name, stat.S_ISDIR)
+                for name in filenames:
+                    path = parent / name
+                    relative = path.relative_to(root).as_posix()
+                    member = zipfile.ZipInfo(f"{skill_name}/{relative}")
+                    if _zip_member_path(member) is None or _is_sensitive(relative):
+                        continue
+                    _check_local_resource(path, stat.S_ISREG)
+                    count += 1
+                    if count > MAX_FILES:
+                        raise ValueError(f"本地 Skill 文件数量超过 {MAX_FILES} 个。")
+                    with open_source(root, path) as source:
+                        content = source.read(MAX_FILE_BYTES + 1)
+                    if len(content) > MAX_FILE_BYTES:
+                        raise ValueError(f"文件超过 1 MiB 限制：{relative}")
+                    total += len(content)
+                    if total > MAX_TOTAL_BYTES:
+                        raise ValueError("本地 Skill 总大小超过 10 MiB。")
+                    archive.writestr(member, content)
+    except OSError as error:
+        raise ValueError("无法读取已安装 Skill，请确认文件仍然存在且可读。") from error
+    with _LOCK:
+        metadata = import_skill_zip(
+            f"{skill_name}.zip", data.getvalue(), source_label=f"已安装 Skill · {skill_name}",
+        )
+        # A suite review is per Skill, excluding any nested Skills. An installed
+        # report covers its full directory and must be rerun for that smaller scope.
+        digest = review["result"].get("source_digest")
+        if metadata["package_type"] == "single" and digest:
+            session_id = metadata["session_id"]
+            _, _, working = _session_dirs(metadata)
+            if skill_review.source_digest(working) == digest:
+                copy_id = uuid.uuid4().hex
+                if store.copy_completed_skill_review(
+                    review["id"], skill_name, copy_id, f"skill-lab:{session_id}", str(working / "SKILL.md"),
+                ):
+                    metadata.update(review_id=copy_id, review_digest=metadata["working_digest"])
+                    _save_session(metadata)
+        return metadata
 
 
 def _tree_digest(root, *, exclude_paths=()):

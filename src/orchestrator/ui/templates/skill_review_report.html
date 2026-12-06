@@ -1,9 +1,10 @@
+{% set report_view = review_section|default("all") %}
 <section class="skill-ai-review" id="skill-ai-review-{{ review.id }}"
            data-review-id="{{ review.id }}" data-review-status="{{ review.status }}">
     <div class="skill-ai-review-top">
       <div>
         <h3>I/O 契约审查报告</h3>
-        <p class="muted">由 Trae CLI 执行的只读 Inputs / Outputs 语义审查 · {{ review.created_at|beijing_time }}</p>
+        <p class="muted">Trae CLI 只读审查 · {{ review.created_at|beijing_time }}</p>
       </div>
       {% if review.status == "succeeded" %}
       <span class="state succeeded"><span class="state-dot"></span>审查完成</span>
@@ -34,7 +35,7 @@
     {% set findings = result.findings or [] %}
     {% set critical_count = findings|selectattr("severity", "equalto", "critical")|list|length %}
     {% set major_count = findings|selectattr("severity", "equalto", "major")|list|length %}
-    {% set suggestion_count = findings|selectattr("severity", "equalto", "suggestion")|list|length %}
+    {% if report_view in ["all", "overview"] %}
     <div class="skill-review-summary">
       <div class="skill-review-rating {{ result.rating }}">
         <span class="muted">总体评价</span>
@@ -42,13 +43,17 @@
       </div>
       <div class="skill-review-count"><strong>{{ findings|length }}</strong><span class="muted">发现项</span></div>
       <div class="skill-review-count"><strong>{{ critical_count + major_count }}</strong><span class="muted">重要问题</span></div>
-      <div class="skill-review-count"><strong>{{ suggestion_count }}</strong><span class="muted">改进建议</span></div>
+      {% if report_view == "all" %}
+      <div class="skill-review-count"><strong>{{ findings|selectattr("severity", "equalto", "suggestion")|list|length }}</strong><span class="muted">建议级发现</span></div>
+      {% endif %}
     </div>
     <div class="skill-review-overview">
       <h3>审查结论</h3>
       <p>{{ result.summary }}</p>
     </div>
+    {% endif %}
 
+    {% if report_view in ["all", "findings"] %}
     <div class="skill-review-findings">
       <div class="section-heading">
         <h3>I/O 契约问题</h3>
@@ -84,7 +89,9 @@
       <div class="skill-review-empty"><strong>未发现 I/O 契约问题</strong><p class="muted">本次未发现影响输入消费、输出生成或上下游文件交接的问题。</p></div>
       {% endfor %}
     </div>
+    {% endif %}
 
+    {% if report_view in ["all", "io"] %}
     {% if result.io_assessment %}
     <div class="skill-review-io">
       <h3>Inputs / Outputs 与交接评估</h3>
@@ -94,6 +101,8 @@
         <div><strong>上下游交接</strong><p>{{ result.io_assessment.handoff }}</p></div>
       </div>
     </div>
+    {% elif report_view == "io" %}
+    <p class="muted">这份报告没有单独的 I/O 评估。</p>
     {% endif %}
     {% if result.checks_not_performed %}
     <details class="skill-review-not-checked">
@@ -102,9 +111,12 @@
     </details>
     {% endif %}
     {% endif %}
+    {% endif %}
+    {% if report_view == "all" %}
     <div class="skill-review-footer">
       <span class="muted">只读 I/O 契约审查 · 不会自动修改 Skill</span>
     </div>
+    {% endif %}
   </section>
 {% if review and review.status in ["queued", "running"] %}
 <script>
