@@ -1170,7 +1170,7 @@ class SkillLabTests(unittest.TestCase):
         })
         response = web.skill_lab_session_page(request, session["session_id"])
         rendered = response.body.decode("utf-8")
-        self.assertIn("生成此 Skill 的优化方案", rendered)
+        self.assertIn("重新生成优化方案", rendered)
         self.assertIn("优化方案", rendered)
         self.assertIn("确认应用此 Skill 的修改", rendered)
 
