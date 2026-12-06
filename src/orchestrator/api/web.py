@@ -7,6 +7,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from io import StringIO
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -262,6 +263,24 @@ def start_skill_ai_review(skill_name: str, token: str = Form(max_length=128)):
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return RedirectResponse(f"/skill-checks?review_id={review_id}", status_code=303)
+
+
+@app.post("/skill-checks/reviews/{review_id}/delete")
+def delete_skill_ai_review(
+    review_id: str, token: str = Form(max_length=128), q: str = Form("", max_length=120),
+):
+    protect(token)
+    review = store.get_skill_review(review_id)
+    if review is None or review["skill_name"].startswith("skill-lab:"):
+        raise HTTPException(404, "找不到已安装 Skill 的 AI 审查记录。")
+    if review["status"] not in {"succeeded", "failed"}:
+        raise HTTPException(409, "请等待 AI 审查结束后再删除记录。")
+    if not skill_review.cleanup_review_workspaces([review_id]):
+        raise HTTPException(409, "暂时无法清理审查临时文件，请稍后重试。")
+    if not store.delete_installed_skill_review(review_id, review["skill_name"]):
+        raise HTTPException(404, "这条审查记录已不存在。")
+    params = urlencode({"skill": review["skill_name"], "view": "review", "q": q})
+    return RedirectResponse(f"/skill-checks?{params}", status_code=303)
 
 
 @app.get("/api/skills/reviews/{review_id}")

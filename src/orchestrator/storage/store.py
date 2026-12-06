@@ -2745,6 +2745,17 @@ def list_skill_reviews(skill_name, limit=5, *, offset=0):
     return results
 
 
+def delete_installed_skill_review(review_id, skill_name):
+    with connection(write=True) as db:
+        return db.execute(
+            """DELETE FROM skill_reviews
+               WHERE id = ? AND skill_name = ?
+                 AND skill_name NOT LIKE 'skill-lab:%'
+                 AND status IN ('succeeded', 'failed')""",
+            (review_id, skill_name),
+        ).rowcount == 1
+
+
 def skill_review_ids_if_idle(skill_name):
     """Return review IDs for an idle Skill scope, or None while a job is active."""
     with connection() as db:
@@ -2866,46 +2877,6 @@ def list_pending_skill_lab_cleanup_records():
         item["reclaimed_bytes"] = item["session_bytes"] + item["review_bytes"]
         results.append(item)
     return results
-
-
-def list_skill_lab_cleanup_records(limit=10):
-    with connection() as db:
-        rows = db.execute(
-            """SELECT * FROM skill_lab_cleanup_records
-               ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END,
-                        COALESCE(completed_at, requested_at) DESC
-               LIMIT ?""",
-            (max(1, min(int(limit), 100)),),
-        ).fetchall()
-    results = []
-    for row in rows:
-        item = dict(row)
-        item["reclaimed_bytes"] = item["session_bytes"] + item["review_bytes"]
-        results.append(item)
-    return results
-
-
-def skill_lab_cleanup_summary():
-    summary = {
-        "cleanup_count": 0,
-        "reclaimed_bytes": 0,
-        "pending_count": 0,
-        "pending_bytes": 0,
-    }
-    with connection() as db:
-        rows = db.execute(
-            """SELECT status, COUNT(*) AS item_count,
-                      COALESCE(SUM(session_bytes + review_bytes), 0) AS total_bytes
-               FROM skill_lab_cleanup_records GROUP BY status"""
-        ).fetchall()
-    for row in rows:
-        if row["status"] == "completed":
-            summary["cleanup_count"] = row["item_count"]
-            summary["reclaimed_bytes"] = row["total_bytes"]
-        elif row["status"] == "pending":
-            summary["pending_count"] = row["item_count"]
-            summary["pending_bytes"] = row["total_bytes"]
-    return summary
 
 
 def recover_interrupted_skill_reviews():

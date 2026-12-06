@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Skill 检查 · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=4">{% endblock %}
 {% block actions %}
 <a class="button ghost" href="/skill-checks{% if selected %}?{{ {'skill': selected.name, 'q': query}|urlencode }}{% endif %}">{{ icon('refresh') }} 重新执行静态检查</a>
 {% endblock %}
@@ -122,7 +122,20 @@
       {% else %}
       <div class="inspector-reviews">
         <section class="inspector-review-history" aria-labelledby="inspector-history-title">
-          <div class="inspector-section-title"><h3 id="inspector-history-title">审查记录</h3></div>
+          <div class="inspector-section-title">
+            <h3 id="inspector-history-title">审查记录</h3>
+            {% if review and review.status in ["succeeded", "failed"] and not review.skill_name.startswith("skill-lab:") %}
+            <details class="inspector-review-delete">
+              <summary class="button ghost">删除所选报告</summary>
+              <form method="post" action="/skill-checks/reviews/{{ review.id }}/delete">
+                <input type="hidden" name="token" value="{{ csrf }}">
+                <input type="hidden" name="q" value="{{ query }}">
+                <p>永久删除 {{ review.created_at|beijing_time }} 生成的审查报告？</p>
+                <button type="submit" class="danger">确认删除</button>
+              </form>
+            </details>
+            {% endif %}
+          </div>
           {% if review_history %}
           <ul class="inspector-history-list">
             {% for item in review_history %}
