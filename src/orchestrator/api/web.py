@@ -365,7 +365,8 @@ def start_skill_lab_skill_review(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return RedirectResponse(f"/skill-lab/{session_id}", status_code=303)
+    params = urlencode({"skill": skill_name, "stage": "review"})
+    return RedirectResponse(f"/skill-lab/{session_id}?{params}", status_code=303)
 
 
 @app.post("/skill-lab/{session_id}/skills/{skill_id}/optimize")
@@ -380,7 +381,7 @@ def start_skill_lab_suite_optimization(
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     return RedirectResponse(
-        f"/skill-lab/{session_id}#lab-suite-skill-{skill_id}", status_code=303,
+        f"/skill-lab/{session_id}#lab-suite-skill-{skill_id}-optimize", status_code=303,
     )
 
 
@@ -396,7 +397,7 @@ def apply_skill_lab_suite_optimization(
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     return RedirectResponse(
-        f"/skill-lab/{session_id}#lab-suite-skill-{skill_id}", status_code=303,
+        f"/skill-lab/{session_id}#lab-suite-skill-{skill_id}-optimize", status_code=303,
     )
 
 
