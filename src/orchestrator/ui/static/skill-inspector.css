@@ -143,6 +143,16 @@
 .inspector-history-list a > span:first-child { display: flex; align-items: center; gap: .5rem; }
 .inspector-history-list a .icon { color: var(--link); }
 .inspector-review-pagination { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; margin-block-start: .65rem; color: var(--muted); }
+.inspector-review-delete { position: relative; }
+.inspector-review-delete > summary { list-style: none; }
+.inspector-review-delete > summary::-webkit-details-marker { display: none; }
+.inspector-review-delete > form {
+  position: absolute; inset-block-start: calc(100% + .45rem); inset-inline-end: 0; z-index: 2;
+  display: grid; justify-items: end; gap: .7rem; inline-size: min(19rem, 75vw);
+  padding: .85rem; border: 1px solid var(--line); border-radius: .75rem;
+  background: var(--surface); box-shadow: var(--surface-shadow);
+}
+.inspector-review-delete p { margin: 0; font-size: .88rem; }
 
 @container skill-inspector (width >= 46rem) {
   .inspector-layout { grid-template-columns: clamp(15rem, 24%, 21rem) minmax(0, 1fr); }

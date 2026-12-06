@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Skill Lab · Kestra Lite{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=3"><link rel="stylesheet" href="/static/skill-lab.css?v=suite-checks-2">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/skill-inspector.css?v=4"><link rel="stylesheet" href="/static/skill-lab.css?v=current-storage-1">{% endblock %}
 {% block actions %}
 {% if session %}
 <a class="button ghost" href="/skill-lab">{{ icon('folder') }} 全部会话</a>
@@ -453,14 +453,6 @@
         <span>当前占用</span>
         <strong>{{ storage.active_label }}</strong>
       </div>
-      <div class="surface lab-storage-stat">
-        <span>累计已回收</span>
-        <strong>{{ storage.reclaimed_label }}</strong>
-      </div>
-      <div class="surface lab-storage-stat">
-        <span>待清理 · {{ storage.pending_count }} 条</span>
-        <strong>{{ storage.pending_label }}</strong>
-      </div>
     </div>
   </section>
 
@@ -481,37 +473,6 @@
     {% endif %}
   </section>
 
-  <section class="lab-cleanup-list">
-    <div class="lab-panel-heading">
-      <div>
-        <h2>清理记录</h2>
-        <p class="muted">保留已删除会话的基本信息和回收空间，不保留 Skill 文件内容。</p>
-      </div>
-      <span class="muted">累计 {{ storage.cleanup_count }} 次完成清理</span>
-    </div>
-    {% if cleanup_records %}
-    <div class="lab-cleanup-grid">
-      {% for item in cleanup_records %}
-      <div class="surface lab-cleanup-item">
-        <span class="lab-cleanup-icon">{{ icon('trash') }}</span>
-        <span class="lab-cleanup-item-main">
-          <strong>{{ item.skill_name }}</strong>
-          <small class="muted">{{ item.source_filename }} · {{ item.displayed_at|beijing_time }}</small>
-        </span>
-        <strong class="lab-cleanup-size">{{ item.reclaimed_label }}</strong>
-        <span class="state {{ 'waiting' if item.status == 'pending' else 'succeeded' }}">
-          <span class="state-dot"></span>{{ item.status_label }}
-        </span>
-      </div>
-      {% endfor %}
-    </div>
-    {% else %}
-    <div class="surface lab-empty">
-      <strong>暂无清理记录</strong>
-      <p>删除 Skill Lab 会话后，回收空间和清理时间会显示在这里。</p>
-    </div>
-    {% endif %}
-  </section>
   {% endif %}
 </div>
 {% endblock %}

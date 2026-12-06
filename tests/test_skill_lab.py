@@ -135,7 +135,7 @@ class SkillLabTests(unittest.TestCase):
         )
         self.assertTrue(storage["total_label"])
 
-    def test_dashboard_summarizes_active_and_reclaimed_storage(self):
+    def test_dashboard_summarizes_current_storage_after_cleanup(self):
         session = self.import_demo()
         session_id = session["session_id"]
         session_dir = self.root / "skill-lab" / session_id
@@ -168,10 +168,7 @@ class SkillLabTests(unittest.TestCase):
         dashboard = skill_lab.get_dashboard()
         self.assertEqual(dashboard["storage"]["session_count"], 0)
         self.assertEqual(dashboard["storage"]["active_bytes"], 0)
-        self.assertEqual(dashboard["storage"]["cleanup_count"], 1)
-        self.assertEqual(dashboard["storage"]["reclaimed_bytes"], before["total_bytes"])
-        self.assertEqual(dashboard["cleanup_records"][0]["session_id"], session_id)
-        self.assertEqual(dashboard["cleanup_records"][0]["status_label"], "已完成")
+        self.assertEqual(dashboard["sessions"], [])
 
     def test_startup_completes_pending_cleanup_record_after_session_rename(self):
         session = self.import_demo()
@@ -780,8 +777,9 @@ class SkillLabTests(unittest.TestCase):
         self.assertIn("导入 Skill 安装包", listing.body.decode("utf-8"))
         self.assertIn("存储统计", listing.body.decode("utf-8"))
         self.assertIn("当前占用", listing.body.decode("utf-8"))
-        self.assertIn("累计已回收", listing.body.decode("utf-8"))
-        self.assertIn("清理记录", listing.body.decode("utf-8"))
+        self.assertIn("当前会话", listing.body.decode("utf-8"))
+        self.assertNotIn("累计已回收", listing.body.decode("utf-8"))
+        self.assertNotIn("清理记录", listing.body.decode("utf-8"))
 
         session = self.import_demo()
         detail_request = Request({

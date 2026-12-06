@@ -568,30 +568,15 @@ def list_sessions(limit=30):
 
 def get_dashboard(limit=30):
     sessions = _collect_sessions()
-    cleanup = store.skill_lab_cleanup_summary()
-    records = store.list_skill_lab_cleanup_records(limit=10)
-    for record in records:
-        record["reclaimed_label"] = _format_bytes(record["reclaimed_bytes"])
-        if record["status"] == "pending":
-            record["reclaimed_label"] = "预计回收 " + record["reclaimed_label"]
-        record["status_label"] = "清理中" if record["status"] == "pending" else "已完成"
-        record["displayed_at"] = record["completed_at"] or record["requested_at"]
     active_bytes = sum(item["storage_bytes"] for item in sessions)
     storage = {
         "session_count": len(sessions),
         "active_bytes": active_bytes,
         "active_label": _format_bytes(active_bytes),
-        "reclaimed_bytes": cleanup["reclaimed_bytes"],
-        "reclaimed_label": _format_bytes(cleanup["reclaimed_bytes"]),
-        "cleanup_count": cleanup["cleanup_count"],
-        "pending_bytes": cleanup["pending_bytes"],
-        "pending_label": _format_bytes(cleanup["pending_bytes"]),
-        "pending_count": cleanup["pending_count"],
     }
     return {
         "sessions": sessions[:max(1, min(int(limit), 100))],
         "storage": storage,
-        "cleanup_records": records,
     }
 
 
