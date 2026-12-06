@@ -75,9 +75,9 @@ Agent Task 使用以下定义：
     "poc-architecture-analysis",
     "poc-final-report"
   ],
-  "prompt": "根据上游材料自主选择 Skill，完成仓库调研和架构报告。",
+  "prompt": "自主选择 Skill，完成仓库调研和架构报告。",
   "inputs": [
-    {"name": "source", "required": true}
+    {"name": "source", "required": false}
   ],
   "outputs": [
     {"name": "analysis", "path": "poc/analysis.md"},
@@ -95,7 +95,7 @@ Agent Task 使用以下定义：
 - `skills` 必须包含 1–10 个不重复的 Skill 名称。
 - Agent 只能通过 Registry 调用配置的 Skill。
 - `inputs` / `outputs` 是 Agent Task 对 Workflow 暴露的具名 I/O 契约。
-- `input_bindings` 从前置 Skill Task 或 Agent Task 的具名输出中选择来源，支持多来源绑定。
+- `input_bindings` 从前置 Skill Task 或 Agent Task 的具名输出中选择来源，支持多来源绑定；必需输入必须有可用的前置输出。
 - Agent 的具名输出会在完成时校验、归档，并成为下游 Task 的绑定候选。
 - `output_files` 仍用于收集其他非具名文件；Skill 内部中间文件留在当前 Workspace，不自动成为 Workflow 输出。
 
@@ -145,7 +145,7 @@ Agent Task 的具名输入输出与 Skill Task 使用同一套 Artifact、Bindin
 1. 按照 [示例安装说明](../examples/agent-task-poc/README.md)，安装三个 PoC Skill。
 2. 重启 Web 进程，让 `/skills` 重新扫描。
 3. 新建 Workflow，添加一个 Agent Task。
-4. 选择三个 PoC Skill，设置 Prompt 和 `poc/*.md` 输出规则。
+4. 选择三个 PoC Skill，设置 Prompt、具名输入输出；如有额外交付文件，再配置 `output_files`。
 5. 运行后检查：
    - 三个 Skill 按实际调用顺序出现在执行轨迹中。
    - 每个 Skill 都有 started 和 completed 状态。

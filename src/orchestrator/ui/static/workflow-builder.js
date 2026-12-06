@@ -45,7 +45,7 @@
         upstream.has(gate.id) && gate.type === "approval"
         && gate.depends_on.length === 1 && gate.depends_on[0] === producerId
       ).map(gate => gate.id);
-      // Approval Tasks only depend on one Skill, so direct gates are sibling candidates.
+      // Approval Tasks proxy outputs from their direct upstream Task.
       for (const sourceId of approvals.length ? approvals : [producerId]) {
         for (const output of outputs) {
           if (!candidates.some(item => item.from_task === sourceId && item.output === output.name)) {
@@ -137,7 +137,7 @@
     }
     const bindings = new Map();
     for (const binding of task.input_bindings || []) {
-      if (!inputNames.has(String(binding.input || "").toLocaleLowerCase()))
+      if (!inputs.some(input => input.name === binding.input))
         return label + "：绑定了未声明的输入 " + (binding.input || "") + "。";
       if (!bindings.has(binding.input)) bindings.set(binding.input, []);
       bindings.get(binding.input).push(binding);
